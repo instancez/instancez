@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -193,83 +194,19 @@ func bodySizeLimit(sizeFn func() string) gin.HandlerFunc {
 	}
 }
 
-// verifySignedJWT parses tokenStr and resolves its signing key from keys by
-// the kid header claim, RSA or HMAC depending on the token's alg. Shared by
-// jwtAuth (Authorization header) and apiKeyGuard (apikey header) — both
-// verify the same kind of token, just read from different headers.
+// verifySignedJWT is shared by jwtAuth and the auth handler.
 func verifySignedJWT(ctx context.Context, keys *app.JWTKeyManager, tokenStr string) (*jwt.Token, error) {
-	return jwt.Parse(tokenStr, func(token *jwt.Token) (any, error) {
-		kid, _ := token.Header["kid"].(string)
-		key, err := keys.Get(ctx, kid)
-		if err != nil {
-			return nil, err
-		}
-		switch token.Method.(type) {
-		case *jwt.SigningMethodRSA:
-			if key.PublicKey == nil {
-				return nil, fmt.Errorf("no RSA public key for kid %s", kid)
-			}
-			return key.PublicKey, nil
-		case *jwt.SigningMethodHMAC:
-			if len(key.Secret) == 0 {
-				return nil, fmt.Errorf("no HMAC secret for kid %s", kid)
-			}
-			return key.Secret, nil
-		default:
-			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
-		}
-	},
-		jwt.WithExpirationRequired(),
-		jwt.WithValidMethods([]string{"RS256", "HS256"}),
-		// Clock-skew allowance, matching PostgREST/Supabase exp validation.
-		jwt.WithLeeway(app.JWTVerifyLeeway))
+	return app.VerifySignedJWT(ctx, keys, tokenStr)
 }
 
-// API key tiers. The publishable key (inz_publishable_…) is the client-safe
-// value that gates every request and maps to the anon role; the secret key
-// (inz_secret_…) is the server-side key that maps to service_role and unlocks
-// the admin surface. Both are opaque env-passed strings, not JWTs, matched by
-// constant-time compare.
-const (
-	tierNone        = ""
-	tierPublishable = "publishable"
-	tierSecret      = "secret"
-)
-
-// keyTier classifies a presented key against the configured publishable and
-// secret keys, returning tierNone for an empty or unrecognized value. The env
-// is read per call to match the rest of the middleware's key handling and to
-// pick up a rotated value without a restart.
-func keyTier(key string) string {
-	if key == "" {
-		return tierNone
-	}
-	if sk := os.Getenv("INSTANCEZ_SECRET_KEY"); sk != "" && constantTimeEqual(key, sk) {
-		return tierSecret
-	}
-	if pk := os.Getenv("INSTANCEZ_PUBLISHABLE_KEY"); pk != "" && constantTimeEqual(key, pk) {
-		return tierPublishable
-	}
-	return tierNone
-}
-
-// jwtAuth resolves the request's Postgres role. The secret key in the apikey
-// header maps straight to service_role. Otherwise the role comes from the
-// Authorization: Bearer user token, with the signing key resolved per-request
-// from the JWTKeyManager via the kid header claim.
-//
-// User-token claims follow GoTrue: sub is a string UUID, role is one of
-// "anon" | "authenticated", aud is "authenticated". The raw encoded token is
-// stashed on the session so the auth.jwt() SQL helper can read it.
+// jwtAuth resolves the request's Postgres role: the secret apikey maps to
+// service_role, otherwise the role comes from the bearer token via app.ResolveSession.
 func jwtAuth(keys *app.JWTKeyManager, required bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// The secret key is the server-side bypass credential: it maps to
-		// service_role and the admin surface with no bearer token involved.
-		if keyTier(c.GetHeader("apikey")) == tierSecret {
-			c.Set(contextKeySession, domain.Session{
-				Role:            "service_role",
-				IsAuthenticated: true,
-			})
+		apikey := c.GetHeader("apikey")
+		if app.KeyTier(apikey) == app.KeySecret {
+			session, _, _ := app.ResolveSession(c.Request.Context(), keys, apikey, "")
+			c.Set(contextKeySession, session)
 			c.Set("is_admin", true)
 			c.Next()
 			return
@@ -282,22 +219,15 @@ func jwtAuth(keys *app.JWTKeyManager, required bool) gin.HandlerFunc {
 				c.Abort()
 				return
 			}
-			// Anonymous access allowed — pin role to 'anon' so RLS helpers
-			// return a deterministic value.
-			c.Set(contextKeySession, domain.Session{
-				Role:            "anon",
-				IsAuthenticated: false,
-			})
+			c.Set(contextKeySession, domain.Session{Role: "anon", IsAuthenticated: false})
 			c.Next()
 			return
 		}
 
 		tokenStr := strings.TrimPrefix(header, "Bearer ")
 
-		// supabase-js echoes the publishable key into the bearer slot on
-		// unauthenticated requests. It carries no user identity, so it resolves
-		// to anon rather than going through JWT verification.
-		if keyTier(tokenStr) == tierPublishable {
+		// supabase-js echoes the publishable key into the bearer slot on unauthenticated requests.
+		if app.KeyTier(tokenStr) == app.KeyPublishable {
 			if required {
 				problemJSON(c, 401, "unauthorized", "Missing or invalid Authorization header")
 				c.Abort()
@@ -307,31 +237,35 @@ func jwtAuth(keys *app.JWTKeyManager, required bool) gin.HandlerFunc {
 			c.Next()
 			return
 		}
-
-		token, err := verifySignedJWT(c.Request.Context(), keys, tokenStr)
-
-		// A token that fails verification is a 401, even on anon-allowed
-		// routes. The anon role is for requests with no user credentials at all
-		// (the publishable-key branch above); a present-but-bad user token is an
-		// error, not a silent downgrade that returns anon rows with a 200.
-		if err != nil || !token.Valid {
+		// The secret key is not a bearer credential on REST routes.
+		if app.KeyTier(tokenStr) == app.KeySecret {
 			problemJSON(c, 401, "unauthorized", "Invalid or expired token")
 			c.Abort()
 			return
 		}
 
-		claims, ok := token.Claims.(jwt.MapClaims)
-		if !ok {
-			problemJSON(c, 401, "unauthorized", "Invalid token claims")
+		session, _, err := app.ResolveSession(c.Request.Context(), keys, apikey, tokenStr)
+		switch {
+		case errors.Is(err, app.ErrMissingSub):
+			if required {
+				problemJSON(c, 401, "unauthorized", "Invalid token: missing sub claim")
+				c.Abort()
+				return
+			}
+			c.Set(contextKeySession, domain.Session{Role: "anon", IsAuthenticated: false})
+			c.Next()
+			return
+		case errors.Is(err, app.ErrUnsupportedRole):
+			problemJSON(c, 401, "unauthorized", "Invalid token: unsupported role")
+			c.Abort()
+			return
+		case err != nil:
+			problemJSON(c, 401, "unauthorized", "Invalid or expired token")
 			c.Abort()
 			return
 		}
 
-		// GoTrue contract: sub is a UUID string. We no longer accept number
-		// sub values — legacy tokens signed before the UUID migration won't
-		// validate, which is intentional (users re-login).
-		userID, _ := claims["sub"].(string)
-		if userID == "" {
+		if session.UserID == "" {
 			if required {
 				problemJSON(c, 401, "unauthorized", "Invalid token: missing sub claim")
 				c.Abort()
@@ -341,34 +275,8 @@ func jwtAuth(keys *app.JWTKeyManager, required bool) gin.HandlerFunc {
 			c.Next()
 			return
 		}
-
-		role, _ := claims["role"].(string)
-		if role == "" {
-			// No role claim resolves to anon, the way PostgREST treats a
-			// token that doesn't name a role. Defaulting up to authenticated
-			// would hand out more access than the token asked for.
-			role = "anon"
-		}
-		// A verified bearer token may only assume anon or authenticated.
-		// service_role is never carried on the wire — it comes solely from the
-		// secret key (keyTier → tierSecret, handled above). Rejecting any other
-		// role means a signature-valid token cannot escalate to a BYPASSRLS role.
-		if role != "anon" && role != "authenticated" {
-			problemJSON(c, 401, "unauthorized", "Invalid token: unsupported role")
-			c.Abort()
-			return
-		}
-		email, _ := claims["email"].(string)
-
-		session := domain.Session{
-			UserID:          userID,
-			Role:            role,
-			Email:           email,
-			JWT:             tokenStr,
-			IsAuthenticated: role != "anon",
-		}
 		c.Set(contextKeySession, session)
-		c.Set(contextKeyUserID, userID)
+		c.Set(contextKeyUserID, session.UserID)
 		c.Next()
 	}
 }
@@ -380,7 +288,7 @@ func jwtAuth(keys *app.JWTKeyManager, required bool) gin.HandlerFunc {
 func apiKeyOptional(keys *app.JWTKeyManager) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		key := c.GetHeader("apikey")
-		if keys == nil || key == "" || keyTier(key) != tierNone {
+		if keys == nil || key == "" || app.KeyTier(key) != app.KeyNone {
 			c.Next()
 			return
 		}
@@ -400,7 +308,7 @@ func apiKeyGuard(keys *app.JWTKeyManager) gin.HandlerFunc {
 			return
 		}
 		key := c.GetHeader("apikey")
-		if keyTier(key) != tierNone {
+		if app.KeyTier(key) != app.KeyNone {
 			c.Next()
 			return
 		}
@@ -424,12 +332,12 @@ func adminKeyAuth() gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		if keyTier(c.GetHeader("apikey")) == tierSecret {
+		if app.KeyTier(c.GetHeader("apikey")) == app.KeySecret {
 			c.Next()
 			return
 		}
 		if h := c.GetHeader("Authorization"); strings.HasPrefix(h, "Bearer ") &&
-			keyTier(strings.TrimPrefix(h, "Bearer ")) == tierSecret {
+			app.KeyTier(strings.TrimPrefix(h, "Bearer ")) == app.KeySecret {
 			c.Next()
 			return
 		}
