@@ -229,6 +229,7 @@ func planFromScratchStatements(cfg *domain.Config, roles domain.Roles) []string 
 	// key, service tokens, JWKS). It is needed even when user-facing auth is
 	// off, so it is always emitted. The other auth tables stay gated on cfg.Auth.
 	ddl = append(ddl, generateJWTKeysTable()...)
+	ddl = append(ddl, realtimeProvisioning(roles)...)
 
 	// Users table (core auth columns).
 	if cfg.Auth != nil {
@@ -260,12 +261,14 @@ func planFromScratchStatements(cfg *domain.Config, roles domain.Roles) []string 
 		ddl = append(ddl, generateRLSPolicies(name, cfg.Tables[name])...)
 	}
 	ddl = append(ddl, generateStorageRLSAll(cfg.Storage)...)
+	ddl = append(ddl, generateRealtimePolicies(cfg.Realtime)...)
 
 	// Backfill grants on tables created earlier in this same migration —
 	// ALTER DEFAULT PRIVILEGES applies to objects created after the ALTER,
 	// but the underlying behavior in some Postgres versions can race with
 	// CREATE TABLE in the same session, so we issue an explicit catch-up.
 	ddl = append(ddl, generateExistingObjectGrants(schemas, roles)...)
+	ddl = append(ddl, realtimeMaintainStatement)
 
 	return ddl
 }
@@ -299,6 +302,7 @@ func planUpdateStatements(oldCfg, newCfg *domain.Config, roles domain.Roles) []s
 	// Always re-assert auth.jwt_keys (idempotent) so an app deployed without it
 	// heals on its next migration. This covers apps whose config has no auth block.
 	ddl = append(ddl, generateJWTKeysTable()...)
+	ddl = append(ddl, realtimeProvisioning(roles)...)
 
 	// Before any table DDL: a new column default may call auth.uid().
 	if newCfg.Auth != nil || usesAuthDefault(newCfg) {
@@ -348,9 +352,11 @@ func planUpdateStatements(oldCfg, newCfg *domain.Config, roles domain.Roles) []s
 		ddl = append(ddl, generateRLSPolicies(name, newCfg.Tables[name])...)
 	}
 	ddl = append(ddl, generateStorageRLSAll(newCfg.Storage)...)
+	ddl = append(ddl, generateRealtimePolicies(newCfg.Realtime)...)
 
 	// Catch-up grants on any newly-added tables.
 	ddl = append(ddl, generateExistingObjectGrants(schemas, roles)...)
+	ddl = append(ddl, realtimeMaintainStatement)
 
 	return ddl
 }
@@ -494,7 +500,11 @@ func (m *Migrator) Harden(ctx context.Context, cfg *domain.Config) error {
 	}
 	// Best effort, so a busy table cannot crash-loop boot.
 	m.healStorageList(ctx)
-	stmts := append(generateJWTKeysTable(), generatePrivilegeRevokes(m.roles)...)
+	stmts := append(generateJWTKeysTable(), realtimeProvisioning(m.roles)...)
+	stmts = append(stmts, generatePrivilegeRevokes(m.roles)...)
+	if cfg != nil {
+		stmts = append(stmts, generateRealtimePolicies(cfg.Realtime)...)
+	}
 	stmts = append(stmts, generateSeedReadGrants(m.roles)...)
 	if cfg != nil && cfg.Auth != nil {
 		stmts = append(stmts, authHealDDL...)
@@ -711,12 +721,14 @@ func idempotentProvisioning(cfg *domain.Config, roles domain.Roles) []string {
 	var ddl []string
 	ddl = append(ddl, generateSchemaGrants(orderedSchemas(cfg), roles)...)
 	ddl = append(ddl, generateJWTKeysTable()...)
+	ddl = append(ddl, realtimeProvisioning(roles)...)
 	if cfg.Auth != nil {
 		ddl = append(ddl, generateAuthTables(cfg.Auth)...)
 		ddl = append(ddl, generateRLSFunctions()...)
 	}
 	ddl = append(ddl, generateStorageTables(cfg)...)
 	ddl = append(ddl, generateStorageRLSAll(cfg.Storage)...)
+	ddl = append(ddl, generateRealtimePolicies(cfg.Realtime)...)
 	return ddl
 }
 
@@ -736,11 +748,11 @@ func recordMigration(ctx context.Context, tx domain.Tx, checksum, planSQL, confi
 	return err
 }
 
-// isReservedSchema reports whether a schema is engine-owned (auth, storage).
+// isReservedSchema reports whether a schema is engine-owned (auth, storage, realtime).
 // The seed role used by run_sql gets no write access to these, only the
 // read grants in generateSeedReadGrants.
 func isReservedSchema(s string) bool {
-	return s == "auth" || s == "storage"
+	return s == "auth" || s == "storage" || s == "realtime"
 }
 
 // generateSchemaGrants emits per-schema USAGE + default privileges for the

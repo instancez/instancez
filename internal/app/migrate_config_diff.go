@@ -57,6 +57,7 @@ func diffConfigs(old, new *domain.Config) configDiff {
 	diff.Destroys = append(diff.Destroys, tableNames...)
 
 	diff.Removals = append(diff.Removals, diffRemovedGuards(old, new)...)
+	diff.Removals = append(diff.Removals, diffRemovedRealtimePolicies(old, new)...)
 	diff.Removals = append(diff.Removals, diffRemovedStorageRLS(old, new)...)
 	diff.Removals = append(diff.Removals, diffRemovedRPCFunctions(old, new)...)
 

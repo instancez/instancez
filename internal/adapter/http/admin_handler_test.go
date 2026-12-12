@@ -1008,6 +1008,12 @@ func TestContainsDestructive(t *testing.T) {
 		{"grant with delete privilege", "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO anon;", false},
 		{"alter default privileges with delete", "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO anon;", false},
 		{"foreign key on delete cascade", "user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE", false},
+		{"drop inside $$ body", "CREATE FUNCTION f() RETURNS void AS $$ BEGIN DROP TABLE x; END $$ LANGUAGE plpgsql;", false},
+		{"drop inside tagged body", "CREATE FUNCTION f() RETURNS void AS $fn$ BEGIN DROP TABLE x; END $fn$ LANGUAGE plpgsql;", false},
+		{"body plus top-level drop", "DROP TABLE y; CREATE FUNCTION f() RETURNS void AS $$ SELECT 1 $$ LANGUAGE sql;", true},
+		{"top-level drop after body", "CREATE FUNCTION f() RETURNS void AS $a$ SELECT 1 $a$ LANGUAGE sql; ALTER TABLE t DROP COLUMN c;", true},
+		{"unterminated body is conservative", "CREATE FUNCTION f() AS $$ SELECT 1", true},
+		{"unterminated tagged body", "CREATE FUNCTION f() AS $fn$ SELECT 1 $$", true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
