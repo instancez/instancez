@@ -28,7 +28,7 @@ func TestWireJSONGolden(t *testing.T) {
 		Limits: &Limits{MaxConnections: 200, MessagesPerSecond: 100, MaxPayload: 3072000, ChannelsPerConnection: 100},
 	}
 	wantRes := `{"v":1,"messages":[{"event":"postgres_changes","data":{"a":1},"to":[{"c":"c1","t":"realtime:room","j":"1","i":[31337]}]}],` +
-		`"channels":[{"op":"set","conn":"c1","topic":"realtime:room","join_ref":"1","grant":{"private":true,"read":true,"write":false,"presence":false,"self":false,"ack":false,"exp":5,"vsn":"2.0.0","fanout":"local","limits":{"max_connections":0,"messages_per_second":100,"max_payload":3072000,"channels_per_connection":0}}},` +
+		`"channels":[{"op":"set","conn":"c1","topic":"realtime:room","join_ref":"1","grant":{"private":true,"read":true,"write":false,"presence":false,"self":false,"ack":false,"exp":5,"vsn":"2.0.0","fanout":"local","limits":{"messages_per_second":100,"max_payload":3072000}}},` +
 		`{"op":"fanout","topic":"realtime:room","private":true,"fanout":"serve"}],` +
 		`"reject":{"status":401,"error":"API key is missing"},` +
 		`"limits":{"max_connections":200,"messages_per_second":100,"max_payload":3072000,"channels_per_connection":100}}`

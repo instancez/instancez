@@ -2,8 +2,11 @@ package realtime
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -11,10 +14,16 @@ var errBadHost = errors.New("invalid host")
 
 // NormalizeHost lowers the host, strips port and trailing dot, and rejects IP literals.
 func NormalizeHost(h string) (string, error) {
+	for i := 0; i < len(h); i++ {
+		if h[i] >= 0x80 {
+			return "", errBadHost
+		}
+	}
 	h = strings.ToLower(h)
 	if i := strings.LastIndexByte(h, ':'); i >= 0 {
 		port := h[i+1:]
-		if strings.Contains(h[:i], ":") || port == "" || len(port) > 5 || !allDigits(port) {
+		n, perr := strconv.ParseUint(port, 10, 16)
+		if strings.Contains(h[:i], ":") || perr != nil || n == 0 || port[0] == '0' {
 			return "", errBadHost
 		}
 		h = h[:i]
@@ -60,9 +69,37 @@ func allDigits(s string) bool {
 	return s != ""
 }
 
+// HostPolicy entries must be normalized; build it with NewHostPolicy.
 type HostPolicy struct {
 	Suffixes, Exact []string
 	Single          string
+}
+
+// NewHostPolicy normalizes entries and errors on any invalid one.
+func NewHostPolicy(suffixes, exact []string, single string) (HostPolicy, error) {
+	var p HostPolicy
+	for _, s := range suffixes {
+		n, err := NormalizeHost(strings.Trim(strings.TrimSpace(s), "."))
+		if err != nil {
+			return HostPolicy{}, fmt.Errorf("host suffix %q: %w", s, err)
+		}
+		p.Suffixes = append(p.Suffixes, "."+n)
+	}
+	for _, e := range exact {
+		n, err := NormalizeHost(strings.TrimSpace(e))
+		if err != nil {
+			return HostPolicy{}, fmt.Errorf("host %q: %w", e, err)
+		}
+		p.Exact = append(p.Exact, n)
+	}
+	if single != "" {
+		n, err := NormalizeHost(strings.TrimSpace(single))
+		if err != nil {
+			return HostPolicy{}, fmt.Errorf("single host %q: %w", single, err)
+		}
+		p.Single = n
+	}
+	return p, nil
 }
 
 func (p HostPolicy) Allow(host string) bool {
@@ -71,32 +108,15 @@ func (p HostPolicy) Allow(host string) bool {
 		return false
 	}
 	if p.Single != "" {
-		return h == normalizeEntry(p.Single)
+		return h == p.Single
 	}
-	for _, e := range p.Exact {
-		if h == normalizeEntry(e) {
-			return true
-		}
+	if slices.Contains(p.Exact, h) {
+		return true
 	}
 	for _, s := range p.Suffixes {
-		s = strings.ToLower(strings.TrimSpace(s))
-		if s == "" {
-			continue
-		}
-		if s[0] != '.' {
-			s = "." + s
-		}
 		if len(h) > len(s) && strings.HasSuffix(h, s) {
 			return true
 		}
 	}
 	return false
-}
-
-func normalizeEntry(e string) string {
-	n, err := NormalizeHost(strings.TrimSpace(e))
-	if err != nil {
-		return ""
-	}
-	return n
 }

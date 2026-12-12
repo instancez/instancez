@@ -6,31 +6,51 @@ import (
 )
 
 func TestHostAllowlist(t *testing.T) {
-	p := HostPolicy{Suffixes: []string{".instancez.app"}, Exact: []string{"Custom.Example.com"}}
-	long254 := strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 62) + ".instancez.app"
+	p, err := NewHostPolicy([]string{".instancez.app"}, []string{"Custom.Example.com"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	long := func(n int) string {
+		return strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", n) + ".instancez.app"
+	}
+	long253, long254 := long(47), long(48)
+	if len(long253) != 253 || len(long254) != 254 {
+		t.Fatal(len(long253), len(long254))
+	}
 	cases := map[string]bool{
-		"a.instancez.app":          true,
-		"A.InstanceZ.APP":          true,
-		"a.instancez.app.":         true,
-		"a.instancez.app:8443":     true,
-		"a.b.instancez.app":        true,
-		"custom.example.com":       true,
-		"instancez.app":            false,
-		".instancez.app":           false,
-		"evil-instancez.app":       false,
-		"instancez.app.evil.com":   false,
-		"other.example.com":        false,
-		"":                         false,
-		"a.instancez.app:":         false,
-		"a.instancez.app:abc":      false,
-		"a_b.instancez.app":        false,
-		"-a.instancez.app":         false,
-		"a-.instancez.app":         false,
-		"a..instancez.app":         false,
-		"a.instancez.app/x":        false,
-		"a@evil.com.instancez.app": false,
-		"é.instancez.app":          false,
-		long254:                    false,
+		"a.instancez.app":                          true,
+		"A.InstanceZ.APP":                          true,
+		"a.instancez.app.":                         true,
+		"a.instancez.app:8443":                     true,
+		"a.b.instancez.app":                        true,
+		"custom.example.com":                       true,
+		"instancez.app":                            false,
+		".instancez.app":                           false,
+		"evil-instancez.app":                       false,
+		"instancez.app.evil.com":                   false,
+		"other.example.com":                        false,
+		"":                                         false,
+		"a.instancez.app:":                         false,
+		"a.instancez.app:abc":                      false,
+		"a_b.instancez.app":                        false,
+		"-a.instancez.app":                         false,
+		"a-.instancez.app":                         false,
+		"a..instancez.app":                         false,
+		"a.instancez.app/x":                        false,
+		"a@evil.com.instancez.app":                 false,
+		"é.instancez.app":                          false,
+		long253:                                    true,
+		long254:                                    false,
+		"a.instancez.app:0":                        false,
+		"a.instancez.app:65536":                    false,
+		"a.instancez.app:99999":                    false,
+		"a.instancez.app:080":                      false,
+		"a.instancez.app:65535":                    true,
+		"\u212a.instancez.app":                     false,
+		"a\u0130.instancez.app":                    false,
+		"\uff41.instancez.app":                     false,
+		"10.0.0.1.nip.io":                          false,
+		"a.instancez.app\u00a0":                    false,
 		strings.Repeat("a", 64) + ".instancez.app": false,
 	}
 	for h, want := range cases {
@@ -41,21 +61,47 @@ func TestHostAllowlist(t *testing.T) {
 }
 
 func TestHostPolicySingleAndEmpty(t *testing.T) {
-	s := HostPolicy{Single: "proj.example.com"}
+	s, _ := NewHostPolicy(nil, nil, "proj.example.com")
 	if !s.Allow("PROJ.example.com:80") || s.Allow("x.example.com") {
 		t.Error("single host policy wrong")
 	}
 	if (HostPolicy{}).Allow("a.example.com") {
 		t.Error("empty policy must deny")
 	}
-	if (HostPolicy{Suffixes: []string{""}}).Allow("a.example.com") {
-		t.Error("empty suffix must not match")
+}
+
+func TestHostPolicyNip(t *testing.T) {
+	p, _ := NewHostPolicy([]string{"nip.io"}, nil, "")
+	if !p.Allow("10.0.0.1.nip.io") {
+		t.Error("matching suffix must allow")
+	}
+	q, _ := NewHostPolicy([]string{".instancez.app"}, nil, "")
+	if q.Allow("10.0.0.1.nip.io") {
+		t.Error("non-matching suffix must deny")
+	}
+}
+
+func TestNewHostPolicy(t *testing.T) {
+	for _, s := range []string{"", ".", ".1", "1", "127.0.0.1", "bad_x", "\u212a.app", ".-a.com"} {
+		if _, err := NewHostPolicy([]string{s}, nil, ""); err == nil {
+			t.Errorf("suffix %q must error", s)
+		}
+	}
+	if _, err := NewHostPolicy(nil, []string{"::1"}, ""); err == nil {
+		t.Error("exact IP must error")
+	}
+	if _, err := NewHostPolicy(nil, nil, "1.2.3.4"); err == nil {
+		t.Error("single IP must error")
+	}
+	p, err := NewHostPolicy([]string{" .Instancez.App. ", "app"}, nil, "")
+	if err != nil || !p.Allow("x.instancez.app") || !p.Allow("x.app") {
+		t.Fatal(p, err)
 	}
 }
 
 func TestHostRejectsIPLiterals(t *testing.T) {
-	p := HostPolicy{Suffixes: []string{".1", ".0", ".local", "1"}, Exact: []string{"127.0.0.1", "::1", "localhost"}}
-	for _, h := range []string{"127.0.0.1", "169.254.169.254", "[::1]", "[::1]:80", "::1", "0x7f.1", "2130706433", "1.2.3.4:80", "metadata.google.internal.1", "fe80::1%eth0", "::ffff:127.0.0.1"} {
+	p, _ := NewHostPolicy([]string{"local"}, []string{"localhost"}, "")
+	for _, h := range []string{"127.0.0.1", "169.254.169.254", "[::1]", "[::1]:80", "::1", "0x7f.1", "2130706433", "1.2.3.4:80", "metadata.google.internal.1", "fe80::1%eth0", "\u212a.example.com", "::ffff:127.0.0.1"} {
 		if p.Allow(h) {
 			t.Errorf("%q must be rejected", h)
 		}

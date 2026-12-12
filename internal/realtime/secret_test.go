@@ -27,7 +27,7 @@ func TestDeriveHostSecretVectors(t *testing.T) {
 }
 
 func TestDeriveHostSecretErrors(t *testing.T) {
-	for _, c := range [][2]string{{"", "a.com"}, {"m", ""}, {"m", "127.0.0.1"}, {"m", "bad_host.com"}} {
+	for _, c := range [][2]string{{"", "a.com"}, {"m", ""}, {"m", "127.0.0.1"}, {"m", "bad_host.com"}, {"m", "\u212a.instancez.app"}, {"m", "a.b:0"}} {
 		if s, err := DeriveHostSecret(c[0], c[1]); err == nil || s != "" {
 			t.Errorf("%v: want error, got %q", c, s)
 		}

@@ -61,10 +61,10 @@ type Outbound struct {
 }
 
 type Limits struct {
-	MaxConnections        int `json:"max_connections"`
-	MessagesPerSecond     int `json:"messages_per_second"`
-	MaxPayload            int `json:"max_payload"`
-	ChannelsPerConnection int `json:"channels_per_connection"`
+	MaxConnections        int `json:"max_connections,omitempty"`
+	MessagesPerSecond     int `json:"messages_per_second,omitempty"`
+	MaxPayload            int `json:"max_payload,omitempty"`
+	ChannelsPerConnection int `json:"channels_per_connection,omitempty"`
 }
 
 type Grant struct {
