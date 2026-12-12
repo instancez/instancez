@@ -19,6 +19,9 @@ func ExpandShorthands(cfg *domain.Config) {
 	}
 	resolve := domain.ResolverOver(cfg.Tables)
 	for name, t := range cfg.Tables {
+		if t.Realtime.Disabled() {
+			t.Realtime = nil
+		}
 		if t.Timestamps {
 			if err := expandTimestamps(name, &t); err != nil {
 				cfg.ExpandErrors = append(cfg.ExpandErrors, err)

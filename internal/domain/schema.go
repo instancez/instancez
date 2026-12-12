@@ -22,6 +22,7 @@ type Config struct {
 	Storage   map[string]Bucket       `yaml:"storage" json:"storage"`
 	RPC       map[string]Function     `yaml:"rpc" json:"rpc"`
 	Functions map[string]CodeFunction `yaml:"functions" json:"functions"`
+	Realtime  *Realtime               `yaml:"realtime,omitempty" json:"realtime,omitempty"`
 	// FunctionsBundle is a pointer to the pre-built functions bundle that
 	// `serve` consumes at runtime (it never builds). For self-hosted deployments,
 	// `inz bundle` builds the bundle (vendoring node_modules), uploads it, and
@@ -255,6 +256,9 @@ type Table struct {
 	// RLSEnabled nil means "infer from RLS"; see EffectiveRLSEnabled.
 	RLSEnabled *bool       `yaml:"rls_enabled,omitempty" json:"rls_enabled,omitempty"`
 	RLS        []RLSPolicy `yaml:"rls" json:"rls"`
+
+	// Realtime turns on change events for this table; nil means off.
+	Realtime *TableRealtime `yaml:"realtime,omitempty" json:"realtime,omitempty"`
 
 	// Timestamps adds created_at/updated_at; expanded and cleared at load.
 	Timestamps bool `yaml:"timestamps,omitempty" json:"timestamps,omitempty"`

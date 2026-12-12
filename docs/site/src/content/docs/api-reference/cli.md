@@ -228,6 +228,10 @@ The dashboard's Advisor page, under Security in the sidebar, runs the same scan.
 | `cors-null-origin` | medium | `null` in `server.cors.origins`. |
 | `unknown-key` | medium | A key that is not a known setting (usually a typo), so it has no effect. |
 | `max-limit-disabled` | medium | `server.max_limit: -1` (no row limit). |
+| `realtime-no-pk` | medium | `realtime` on a table without a primary key. |
+| `realtime-rls-disabled` | high | `realtime` on a table with RLS off, so every client receives every row. |
+| `realtime-old-full-rls` | low | `old: full` on an RLS table; DELETE events are still trimmed to the primary key. |
+| `realtime-policy-always-true` | high | A `realtime.policies` entry whose `using` or `with_check` is always true. |
 
 Sign-in rules (`bucket-authed-write`, `policy-authed-read-sensitive`) read expressions with a small tokenizer, not a SQL parser. They skip string literals, quoted identifiers and comments. Known limits (most err toward not flagging):
 

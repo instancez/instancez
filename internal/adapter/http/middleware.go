@@ -13,7 +13,6 @@ import (
 	"os"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -185,7 +184,7 @@ func bodySizeLimit(sizeFn func() string) gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		limit := parseSizeBytes(sizeFn())
+		limit := domain.ParseSizeBytes(sizeFn())
 		if limit <= 0 {
 			limit = 1 << 20 // 1MB default
 		}
@@ -579,30 +578,6 @@ func problemJSON(c *gin.Context, status int, errType, detail string) {
 		code = "PGRST000"
 	}
 	pgJSON(c, status, code, detail, "", "")
-}
-
-// parseSizeBytes parses "1MB", "500KB", etc. into bytes.
-func parseSizeBytes(s string) int64 {
-	s = strings.TrimSpace(strings.ToUpper(s))
-	multipliers := map[string]int64{
-		"KB": 1024,
-		"MB": 1024 * 1024,
-		"GB": 1024 * 1024 * 1024,
-		"TB": 1024 * 1024 * 1024 * 1024,
-	}
-	for suffix, mult := range multipliers {
-		if strings.HasSuffix(s, suffix) {
-			numStr := strings.TrimSuffix(s, suffix)
-			if n, err := strconv.ParseFloat(strings.TrimSpace(numStr), 64); err == nil {
-				return int64(n * float64(mult))
-			}
-		}
-	}
-	// Try plain number as bytes
-	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
-		return n
-	}
-	return 0
 }
 
 // computeHMACSignature computes HMAC-SHA256 for webhook signing.
