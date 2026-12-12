@@ -1,8 +1,9 @@
 // Usage: node gen_vectors.mjs [path/to/realtime-js/dist/main/lib/serializer.js] > vectors.json
 import { pathToFileURL } from 'node:url'
 import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const defaultPath = '../../../../test/integration/supabase-js/node_modules/@supabase/realtime-js/dist/main/lib/serializer.js'
+const defaultPath = fileURLToPath(new URL('../../../../test/integration/supabase-js/node_modules/@supabase/realtime-js/dist/main/lib/serializer.js', import.meta.url))
 const mod = await import(pathToFileURL(resolve(process.argv[2] ?? defaultPath)).href)
 const Serializer = mod.default?.default ?? mod.default
 const s = new Serializer()
@@ -41,7 +42,7 @@ const out = cases.map((c) => {
     meta: Object.keys(c.extra).length ? JSON.stringify(c.extra) : '',
     payload_hex: isRaw
       ? Buffer.from(c.payload).toString('hex')
-      : Buffer.from(JSON.stringify(c.payload ?? {})).toString('hex'),
+      : Buffer.from(JSON.stringify(c.payload)).toString('hex'),
     frame_hex: hex,
   }
 })

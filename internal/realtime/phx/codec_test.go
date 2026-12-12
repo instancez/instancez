@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -21,18 +22,9 @@ type vector struct {
 	FrameHx   string `json:"frame_hex"`
 }
 
-func (v vector) frame(t *testing.T) []byte {
+func unhex(t *testing.T, s string) []byte {
 	t.Helper()
-	b, err := hex.DecodeString(v.FrameHx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return b
-}
-
-func (v vector) payload(t *testing.T) []byte {
-	t.Helper()
-	b, err := hex.DecodeString(v.PayloadHx)
+	b, err := hex.DecodeString(s)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,11 +48,9 @@ func loadVectors(t *testing.T) map[string]vector {
 	return m
 }
 
-func str(s string) *string { return &s }
-
 func assertBinaryVector(t *testing.T, v vector) {
 	t.Helper()
-	m, err := Decode(V2, v.frame(t), true)
+	m, err := Decode(V2, unhex(t, v.FrameHx), true)
 	if err != nil {
 		t.Fatalf("%s: %v", v.Name, err)
 	}
@@ -76,7 +66,7 @@ func assertBinaryVector(t *testing.T, v vector) {
 	if m.Bin.UserEvent != v.UserEvent || m.Bin.JSON != v.JSON || string(m.Bin.Meta) != v.Meta {
 		t.Errorf("%s: bin = %+v", v.Name, m.Bin)
 	}
-	if !bytes.Equal(m.Bin.Payload, v.payload(t)) {
+	if !bytes.Equal(m.Bin.Payload, unhex(t, v.PayloadHx)) {
 		t.Errorf("%s: payload = %x", v.Name, m.Bin.Payload)
 	}
 }
@@ -164,7 +154,7 @@ func TestDecodeBinaryKind3Raw(t *testing.T)  { assertBinaryVector(t, loadVectors
 func TestDecodeBinaryEmptyPayload(t *testing.T) {
 	v := loadVectors(t)["empty"]
 	assertBinaryVector(t, v)
-	m, _ := Decode(V2, v.frame(t), true)
+	m, _ := Decode(V2, unhex(t, v.FrameHx), true)
 	if len(m.Bin.Payload) != 0 {
 		t.Fatalf("payload = %x", m.Bin.Payload)
 	}
@@ -187,21 +177,21 @@ func TestDecodeBinaryUnicode(t *testing.T) {
 
 func TestDecodeBinaryTruncated(t *testing.T) {
 	for name, v := range loadVectors(t) {
-		frame := v.frame(t)
+		frame := unhex(t, v.FrameHx)
 		hdrEnd := 7 + len(v.JoinRef) + len(v.Ref) + len(v.Topic) + len(v.UserEvent) + len(v.Meta)
 		for n := 0; n < hdrEnd; n++ {
 			if _, err := Decode(V2, frame[:n], true); err != ErrMalformed {
 				t.Fatalf("%s prefix %d: err = %v", name, n, err)
 			}
 		}
-		if _, err := Decode(V2, frame[:hdrEnd], true); err != nil {
-			t.Fatalf("%s header-only should decode: %v", name, err)
+		if _, err := Decode(V2, frame[:hdrEnd], true); (err != nil) == !v.JSON {
+			t.Fatalf("%s header-only: raw decodes, empty json is malformed; json=%v err=%v", name, v.JSON, err)
 		}
 	}
 }
 
 func TestDecodeBinarySizeOverrun(t *testing.T) {
-	frame := loadVectors(t)["json"].frame(t)
+	frame := unhex(t, loadVectors(t)["json"].FrameHx)
 	for idx := 1; idx <= 5; idx++ {
 		bad := append([]byte(nil), frame...)
 		bad[idx] = 255
@@ -212,7 +202,7 @@ func TestDecodeBinarySizeOverrun(t *testing.T) {
 }
 
 func TestDecodeBinaryBadEncodingByte(t *testing.T) {
-	bad := loadVectors(t)["json"].frame(t)
+	bad := unhex(t, loadVectors(t)["json"].FrameHx)
 	bad[6] = 2
 	if _, err := Decode(V2, bad, true); err != ErrMalformed {
 		t.Fatalf("err = %v", err)
@@ -220,7 +210,7 @@ func TestDecodeBinaryBadEncodingByte(t *testing.T) {
 }
 
 func TestDecodeBinaryOnV1(t *testing.T) {
-	if _, err := Decode(V1, loadVectors(t)["json"].frame(t), true); err != ErrMalformed {
+	if _, err := Decode(V1, unhex(t, loadVectors(t)["json"].FrameHx), true); err != ErrMalformed {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -262,7 +252,7 @@ func TestDecodeBinaryZeroLengthRefs(t *testing.T) {
 }
 
 func TestDecodeBinaryPayloadIsCopy(t *testing.T) {
-	frame := loadVectors(t)["raw"].frame(t)
+	frame := unhex(t, loadVectors(t)["raw"].FrameHx)
 	m, _ := Decode(V2, frame, true)
 	frame[len(frame)-1] = 0x42
 	if m.Bin.Payload[len(m.Bin.Payload)-1] == 0x42 {
@@ -289,7 +279,7 @@ func TestEncodeKind4RoundTripWithRealtimeJSVectors(t *testing.T) {
 		if v.Meta != "" {
 			meta = json.RawMessage(v.Meta)
 		}
-		out, err := EncodeUserBroadcast(v.Topic, v.UserEvent, meta, v.payload(t), v.JSON)
+		out, err := EncodeUserBroadcast(v.Topic, v.UserEvent, meta, unhex(t, v.PayloadHx), v.JSON)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -297,7 +287,7 @@ func TestEncodeKind4RoundTripWithRealtimeJSVectors(t *testing.T) {
 			t.Fatalf("%s: kind = %d", name, out[0])
 		}
 		topic, event, gotMeta, isJSON, payload := decodeUserBroadcastRef(out)
-		if topic != v.Topic || event != v.UserEvent || gotMeta != v.Meta || isJSON != v.JSON || !bytes.Equal(payload, v.payload(t)) {
+		if topic != v.Topic || event != v.UserEvent || gotMeta != v.Meta || isJSON != v.JSON || !bytes.Equal(payload, unhex(t, v.PayloadHx)) {
 			t.Errorf("%s: %q %q %q %v %x", name, topic, event, gotMeta, isJSON, payload)
 		}
 	}
@@ -327,25 +317,25 @@ func TestEncodeKind4EmptyAndNilPayload(t *testing.T) {
 func TestEncodeKind4Over255(t *testing.T) {
 	long := strings.Repeat("a", 256)
 	ok := strings.Repeat("a", 255)
-	if _, err := EncodeUserBroadcast(ok, ok, json.RawMessage(strings.Repeat(" ", 255)), nil, true); err != nil {
+	if _, err := EncodeUserBroadcast(ok, ok, json.RawMessage(strings.Repeat(" ", 255)), nil, false); err != nil {
 		t.Fatalf("255 should pass: %v", err)
 	}
-	if _, err := EncodeUserBroadcast(long, "e", nil, nil, true); err == nil {
+	if _, err := EncodeUserBroadcast(long, "e", nil, nil, false); !errors.Is(err, ErrFieldTooLong) {
 		t.Error("topic 256 accepted")
 	}
-	if _, err := EncodeUserBroadcast("t", long, nil, nil, true); err == nil {
+	if _, err := EncodeUserBroadcast("t", long, nil, nil, false); err == nil {
 		t.Error("event 256 accepted")
 	}
-	if _, err := EncodeUserBroadcast("t", "e", json.RawMessage(long), nil, true); err == nil {
+	if _, err := EncodeUserBroadcast("t", "e", json.RawMessage(long), nil, false); err == nil {
 		t.Error("meta 256 accepted")
 	}
-	if _, err := EncodeUserBroadcast(strings.Repeat("é", 128), "e", nil, nil, true); err == nil {
+	if _, err := EncodeUserBroadcast(strings.Repeat("é", 128), "e", nil, nil, false); err == nil {
 		t.Error("128 two-byte runes (256 bytes) accepted")
 	}
 }
 
 func TestEncodeTextV1V2Golden(t *testing.T) {
-	m := Msg{JoinRef: str("1"), Ref: str("2"), Topic: "realtime:a", Event: "phx_reply", Payload: json.RawMessage(`{"status":"ok"}`)}
+	m := Msg{JoinRef: ptr("1"), Ref: ptr("2"), Topic: "realtime:a", Event: "phx_reply", Payload: json.RawMessage(`{"status":"ok"}`)}
 	v2, err := EncodeText(V2, m)
 	if err != nil || string(v2) != `["1","2","realtime:a","phx_reply",{"status":"ok"}]` {
 		t.Fatalf("v2 = %s %v", v2, err)
@@ -410,4 +400,33 @@ func FuzzDecode(f *testing.F) {
 			t.Fatal("payload longer than input")
 		}
 	})
+}
+
+func TestDecodeBinaryInvalidJSON(t *testing.T) {
+	good := loadVectors(t)["persist_true"]
+	frame := unhex(t, good.FrameHx)
+	bad := append(bytes.Clone(frame[:len(frame)-len(unhex(t, good.PayloadHx))]), "notjson"...)
+	if _, err := Decode(V2, bad, true); err != ErrMalformed {
+		t.Errorf("invalid json payload: err = %v", err)
+	}
+	empty := frame[:len(frame)-len(unhex(t, good.PayloadHx))]
+	if _, err := Decode(V2, empty, true); err != ErrMalformed {
+		t.Errorf("empty json payload: err = %v", err)
+	}
+	badMeta := []byte{3, 0, 0, 1, 1, 4, 1, 't', 'e', 'n', 'o', 'p', 'e', '{', '}'}
+	if _, err := Decode(V2, badMeta, true); err != ErrMalformed {
+		t.Errorf("invalid meta: err = %v", err)
+	}
+	rawOK := []byte{3, 0, 0, 1, 1, 0, 0, 't', 'e', 'n', 'o', 't', 'j', 's', 'o', 'n'}
+	if _, err := Decode(V2, rawOK, true); err != nil {
+		t.Errorf("raw payload must not be json-validated: %v", err)
+	}
+}
+
+func TestEncodeKind4InvalidJSONPayload(t *testing.T) {
+	for _, p := range [][]byte{nil, {}, []byte("notjson")} {
+		if _, err := EncodeUserBroadcast("t", "e", nil, p, true); err == nil {
+			t.Errorf("payload %q accepted", p)
+		}
+	}
 }

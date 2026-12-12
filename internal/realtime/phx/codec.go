@@ -23,7 +23,10 @@ const (
 	maxFieldLen           = 255
 )
 
-var ErrMalformed = errors.New("malformed message")
+var (
+	ErrMalformed    = errors.New("malformed message")
+	ErrFieldTooLong = errors.New("field exceeds 255 bytes")
+)
 
 type Msg struct {
 	JoinRef, Ref *string
@@ -95,21 +98,17 @@ func decodeUserBroadcastPush(b []byte) (Msg, error) {
 		return Msg{}, ErrMalformed
 	}
 	off := pushHeaderLen
-	field := func(n int) ([]byte, bool) {
-		if len(b)-off < n {
-			return nil, false
-		}
-		f := b[off : off+n]
-		off += n
-		return f, true
-	}
 	var parts [5][]byte
 	for i := range parts {
-		f, ok := field(int(b[1+i]))
-		if !ok || !utf8.Valid(f) {
+		n := int(b[1+i])
+		if len(b)-off < n || !utf8.Valid(b[off:off+n]) {
 			return Msg{}, ErrMalformed
 		}
-		parts[i] = f
+		parts[i] = b[off : off+n]
+		off += n
+	}
+	if len(parts[4]) > 0 && !json.Valid(parts[4]) || enc == encodingJSON && !json.Valid(b[off:]) {
+		return Msg{}, ErrMalformed
 	}
 	m := Msg{Topic: string(parts[2]), Event: "broadcast"}
 	if len(parts[0]) > 0 {
@@ -139,13 +138,7 @@ func EncodeText(vsn string, m Msg) ([]byte, error) {
 	}
 	switch vsn {
 	case V1:
-		return json.Marshal(struct {
-			JoinRef *string         `json:"join_ref"`
-			Ref     *string         `json:"ref"`
-			Topic   string          `json:"topic"`
-			Event   string          `json:"event"`
-			Payload json.RawMessage `json:"payload"`
-		}{m.JoinRef, m.Ref, m.Topic, m.Event, payload})
+		return json.Marshal(wireObject{m.JoinRef, m.Ref, &m.Topic, &m.Event, payload})
 	case V2:
 		return json.Marshal([]any{m.JoinRef, m.Ref, m.Topic, m.Event, payload})
 	}
@@ -153,10 +146,11 @@ func EncodeText(vsn string, m Msg) ([]byte, error) {
 }
 
 func EncodeUserBroadcast(topic, event string, meta json.RawMessage, payload []byte, jsonPayload bool) ([]byte, error) {
-	for name, f := range map[string]int{"topic": len(topic), "event": len(event), "meta": len(meta)} {
-		if f > maxFieldLen {
-			return nil, fmt.Errorf("%s length %d exceeds %d", name, f, maxFieldLen)
-		}
+	if len(topic) > maxFieldLen || len(event) > maxFieldLen || len(meta) > maxFieldLen {
+		return nil, ErrFieldTooLong
+	}
+	if jsonPayload && !json.Valid(payload) {
+		return nil, fmt.Errorf("invalid JSON payload")
 	}
 	enc := byte(encodingBinary)
 	if jsonPayload {
