@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -24,6 +23,7 @@ const (
 var (
 	ErrNoCredentials   = errors.New("no credentials")
 	ErrMalformedJWT    = errors.New("malformed jwt")
+	ErrMissingClaims   = errors.New("jwt missing exp claim")
 	ErrBadSignature    = errors.New("invalid jwt signature")
 	ErrMissingSub      = errors.New("missing sub claim")
 	ErrUnsupportedRole = errors.New("unsupported role")
@@ -38,17 +38,13 @@ func KeyTier(key string) KeyKind {
 	if key == "" {
 		return KeyNone
 	}
-	if sk := os.Getenv("INSTANCEZ_SECRET_KEY"); sk != "" && constantTimeEqual(key, sk) {
+	if sk := os.Getenv("INSTANCEZ_SECRET_KEY"); sk != "" && subtle.ConstantTimeCompare([]byte(key), []byte(sk)) == 1 {
 		return KeySecret
 	}
-	if pk := os.Getenv("INSTANCEZ_PUBLISHABLE_KEY"); pk != "" && constantTimeEqual(key, pk) {
+	if pk := os.Getenv("INSTANCEZ_PUBLISHABLE_KEY"); pk != "" && subtle.ConstantTimeCompare([]byte(key), []byte(pk)) == 1 {
 		return KeyPublishable
 	}
 	return KeyNone
-}
-
-func constantTimeEqual(a, b string) bool {
-	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
 // VerifySignedJWT resolves the signing key by the token's kid header, RSA or HMAC by alg.
@@ -81,7 +77,6 @@ func VerifySignedJWT(ctx context.Context, keys *JWTKeyManager, tokenStr string) 
 
 // ResolveSession maps an apikey and bearer token to a session; a bad JWT never falls back to anon.
 func ResolveSession(ctx context.Context, keys *JWTKeyManager, apikey, bearer string) (domain.Session, jwt.MapClaims, error) {
-	bearer = strings.TrimSpace(bearer)
 	apiTier := KeyTier(apikey)
 	if apiTier == KeySecret {
 		return serviceRole(), nil, nil
@@ -100,14 +95,10 @@ func ResolveSession(ctx context.Context, keys *JWTKeyManager, apikey, bearer str
 	}
 
 	token, err := VerifySignedJWT(ctx, keys, bearer)
-	claims, _ := tokenClaims(token)
+	claims := tokenClaims(token)
 	if err != nil || !token.Valid {
 		return domain.Session{}, claims, classifyJWTError(err, claims)
 	}
-	if claims == nil {
-		return domain.Session{}, nil, ErrMalformedJWT
-	}
-
 	userID, _ := claims["sub"].(string)
 	role, _ := claims["role"].(string)
 	if role == "" {
@@ -135,12 +126,12 @@ func serviceRole() domain.Session {
 
 func anon() domain.Session { return domain.Session{Role: "anon"} }
 
-func tokenClaims(token *jwt.Token) (jwt.MapClaims, bool) {
+func tokenClaims(token *jwt.Token) jwt.MapClaims {
 	if token == nil {
-		return nil, false
+		return nil
 	}
-	c, ok := token.Claims.(jwt.MapClaims)
-	return c, ok
+	c, _ := token.Claims.(jwt.MapClaims)
+	return c
 }
 
 func classifyJWTError(err error, claims jwt.MapClaims) error {
@@ -151,7 +142,9 @@ func classifyJWTError(err error, claims jwt.MapClaims) error {
 			ago = time.Since(exp.Time)
 		}
 		return &ExpiredError{Ago: ago}
-	case errors.Is(err, jwt.ErrTokenMalformed), errors.Is(err, jwt.ErrTokenRequiredClaimMissing):
+	case errors.Is(err, jwt.ErrTokenRequiredClaimMissing):
+		return ErrMissingClaims
+	case errors.Is(err, jwt.ErrTokenMalformed):
 		return ErrMalformedJWT
 	default:
 		return ErrBadSignature

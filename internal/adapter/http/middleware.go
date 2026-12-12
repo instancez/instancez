@@ -1,7 +1,6 @@
 package http
 
 import (
-	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -19,7 +18,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/instancez/instancez/internal/app"
 	"github.com/instancez/instancez/internal/domain"
 )
@@ -194,11 +192,6 @@ func bodySizeLimit(sizeFn func() string) gin.HandlerFunc {
 	}
 }
 
-// verifySignedJWT is shared by jwtAuth and the auth handler.
-func verifySignedJWT(ctx context.Context, keys *app.JWTKeyManager, tokenStr string) (*jwt.Token, error) {
-	return app.VerifySignedJWT(ctx, keys, tokenStr)
-}
-
 // jwtAuth resolves the request's Postgres role: the secret apikey maps to
 // service_role, otherwise the role comes from the bearer token via app.ResolveSession.
 func jwtAuth(keys *app.JWTKeyManager, required bool) gin.HandlerFunc {
@@ -238,7 +231,7 @@ func jwtAuth(keys *app.JWTKeyManager, required bool) gin.HandlerFunc {
 			return
 		}
 		// The secret key is not a bearer credential on REST routes.
-		if app.KeyTier(tokenStr) == app.KeySecret {
+		if tokenStr == "" || app.KeyTier(tokenStr) == app.KeySecret {
 			problemJSON(c, 401, "unauthorized", "Invalid or expired token")
 			c.Abort()
 			return
@@ -246,26 +239,17 @@ func jwtAuth(keys *app.JWTKeyManager, required bool) gin.HandlerFunc {
 
 		session, _, err := app.ResolveSession(c.Request.Context(), keys, apikey, tokenStr)
 		switch {
-		case errors.Is(err, app.ErrMissingSub):
-			if required {
-				problemJSON(c, 401, "unauthorized", "Invalid token: missing sub claim")
-				c.Abort()
-				return
-			}
-			c.Set(contextKeySession, domain.Session{Role: "anon", IsAuthenticated: false})
-			c.Next()
-			return
 		case errors.Is(err, app.ErrUnsupportedRole):
 			problemJSON(c, 401, "unauthorized", "Invalid token: unsupported role")
 			c.Abort()
 			return
-		case err != nil:
+		case err != nil && !errors.Is(err, app.ErrMissingSub):
 			problemJSON(c, 401, "unauthorized", "Invalid or expired token")
 			c.Abort()
 			return
 		}
 
-		if session.UserID == "" {
+		if session.UserID == "" || errors.Is(err, app.ErrMissingSub) {
 			if required {
 				problemJSON(c, 401, "unauthorized", "Invalid token: missing sub claim")
 				c.Abort()
