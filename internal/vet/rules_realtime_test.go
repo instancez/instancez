@@ -70,3 +70,14 @@ func TestRealtimeRuleSeverities(t *testing.T) {
 		t.Errorf("old-full finding missing: %+v", r.Findings)
 	}
 }
+
+func TestRealtimeUnknownKeyFlagged(t *testing.T) {
+	src := tbl("    rls_enabled: true\n    realtime: {olf: full}\n", idField, "      - operations: [select]\n        using: \"auth.uid() = id\"\n")
+	r, err := runQuiet([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(r.Findings, func(f Finding) bool { return f.Rule == "unknown-key" && f.Path == "tables.posts.realtime" }) {
+		t.Fatalf("unknown-key missing: %+v", r.Findings)
+	}
+}

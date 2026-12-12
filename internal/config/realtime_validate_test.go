@@ -80,7 +80,7 @@ func TestRealtimeOldFull(t *testing.T) {
 
 func TestRealtimeOldInvalid(t *testing.T) {
 	wantErr(t, "    realtime:\n      old: some\n", "tables.t.realtime.old")
-	wantErr(t, "    realtime:\n      olf: full\n", "tables.t.realtime.olf")
+	wantErr(t, "    realtime:\n      olf: full\n", "tables.t.realtime")
 	if _, err := ParseBytes([]byte(rtTable+"    realtime: maybe\n"), "x"); err == nil {
 		t.Fatal("string realtime must fail to parse")
 	}
@@ -97,6 +97,41 @@ func TestRealtimeLimitsZeroNegativeGarbage(t *testing.T) {
 		wantErr(t, "realtime:\n  limits:\n    max_payload: "+v+"\n", "realtime.limits.max_payload")
 	}
 	wantNoErr(t, "realtime:\n  limits:\n    messages_per_second: 1\n")
+	for _, k := range []string{"messages_per_second", "channels_per_connection", "max_changes_per_tx", "max_connections"} {
+		wantErr(t, "realtime:\n  limits:\n    "+k+": 0\n", "realtime.limits."+k)
+	}
+	wantErr(t, "realtime:\n  limits:\n    max_payload: \"\"\n", "realtime.limits.max_payload")
+	wantNoErr(t, "realtime:\n  limits: {}\n")
+}
+
+func TestRealtimeLimitsZeroEmptyJSON(t *testing.T) {
+	for _, lim := range []string{`{"messages_per_second":0}`, `{"max_connections":0}`, `{"max_payload":""}`} {
+		cfg, err := UnmarshalConfigJSON([]byte(`{"version":1,"project":{"name":"t"},"realtime":{"limits":` + lim + `}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := joinErrs(Validate(cfg)); !strings.Contains(got, "realtime.limits.") {
+			t.Errorf("%s: want limits error, got %q", lim, got)
+		}
+	}
+	cfg, _ := UnmarshalConfigJSON([]byte(`{"version":1,"project":{"name":"t"},"realtime":{"limits":{}}}`))
+	if got := joinErrs(Validate(cfg)); strings.Contains(got, "realtime.limits") {
+		t.Errorf("empty limits flagged: %q", got)
+	}
+}
+
+func TestRealtimeUnknownKeyInUnknownKeys(t *testing.T) {
+	cfg := rtParse(t, "    realtime:\n      olf: full\n")
+	if got := joinErrs(cfg.UnknownKeys); !strings.Contains(got, `tables.t.realtime: unknown key "olf"`) {
+		t.Fatalf("yaml: %q", got)
+	}
+	jc, err := UnmarshalConfigJSON([]byte(`{"tables":{"t":{"realtime":{"olf":"full"}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := joinErrs(jc.UnknownKeys); !strings.Contains(got, `unknown key "olf"`) {
+		t.Fatalf("json: %q", got)
+	}
 }
 
 func TestRealtimeMaxPayloadBounds(t *testing.T) {
@@ -197,6 +232,20 @@ func TestRealtimeMarshalRoundTrip(t *testing.T) {
 	}
 }
 
+func TestRealtimeFalseMarshalsFalse(t *testing.T) {
+	b, _ := json.Marshal(domain.TableRealtime{})
+	if string(b) != "true" {
+		t.Fatal(string(b))
+	}
+	var r domain.TableRealtime
+	if err := json.Unmarshal([]byte("false"), &r); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := json.Marshal(r); string(b) != "false" {
+		t.Fatalf("off must marshal false, got %s", b)
+	}
+}
+
 func TestRealtimeJSONRoundTrip(t *testing.T) {
 	cases := []struct{ in, wantOld, wantOut string }{
 		{`true`, "", `"realtime":true`},
@@ -253,5 +302,8 @@ func TestRealtimeJSONSchema(t *testing.T) {
 	if alts, ok := got.([]any); !ok || len(alts) < 2 {
 		t.Fatalf("realtime must be bool|object, got %v", got)
 	}
-	dig(t, s, "properties", "realtime", "properties", "policies", "items", "properties", "with_check")
+	ops := dig(t, s, "properties", "realtime", "properties", "policies", "items", "properties", "operations")
+	if m, _ := ops.(map[string]any)["minItems"].(float64); m != 1 {
+		t.Fatalf("operations minItems = %v", m)
+	}
 }

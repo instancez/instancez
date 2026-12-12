@@ -21,18 +21,11 @@ func validateTableRealtime(path string, r *domain.TableRealtime) domain.Validati
 		return nil
 	}
 	var errs domain.ValidationErrors
-	for _, k := range r.UnknownKeys() {
-		errs = append(errs, &domain.ValidationError{
-			Path:       path + "." + k,
-			Message:    fmt.Sprintf("unknown key %q", k),
-			Suggestion: "Supported: old",
-		})
-	}
-	if !slices.Contains([]string{"", "pk", "full"}, r.Old) {
+	if r.Old != "" && !slices.Contains(domain.RealtimeOldModes, r.Old) {
 		errs = append(errs, &domain.ValidationError{
 			Path:       path + ".old",
 			Message:    fmt.Sprintf("invalid value %q", r.Old),
-			Suggestion: "Supported: pk, full",
+			Suggestion: "Supported: " + strings.Join(domain.RealtimeOldModes, ", "),
 		})
 	}
 	return errs
@@ -46,27 +39,27 @@ func validateRealtime(r *domain.Realtime) domain.ValidationErrors {
 	l := r.Limits
 	for _, c := range []struct {
 		key string
-		val int
+		val *int
 	}{
 		{"messages_per_second", l.MessagesPerSecond},
 		{"channels_per_connection", l.ChannelsPerConnection},
 		{"max_changes_per_tx", l.MaxChangesPerTx},
 		{"max_connections", l.MaxConnections},
 	} {
-		if c.val < 0 {
+		if c.val != nil && *c.val < 1 {
 			errs = append(errs, &domain.ValidationError{
 				Path:       "realtime.limits." + c.key,
-				Message:    fmt.Sprintf("must be at least 1, got %d", c.val),
+				Message:    fmt.Sprintf("must be at least 1, got %d", *c.val),
 				Suggestion: "Remove the key to use the default",
 			})
 		}
 	}
-	if l.MaxPayload != "" {
-		n := domain.ParseSizeBytes(l.MaxPayload)
-		if !realtimeSizeRE.MatchString(l.MaxPayload) || n < 1 || n > maxRealtimePayloadBytes {
+	if l.MaxPayload != nil {
+		n := domain.ParseSizeBytes(*l.MaxPayload)
+		if !realtimeSizeRE.MatchString(*l.MaxPayload) || n < 1 || n > maxRealtimePayloadBytes {
 			errs = append(errs, &domain.ValidationError{
 				Path:       "realtime.limits.max_payload",
-				Message:    fmt.Sprintf("invalid size %q: must be between 1B and 16MB", l.MaxPayload),
+				Message:    fmt.Sprintf("invalid size %q: must be between 1B and 16MB", *l.MaxPayload),
 				Suggestion: "Example: 3000KB",
 			})
 		}

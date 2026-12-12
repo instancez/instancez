@@ -2,6 +2,8 @@ package domain
 
 import "testing"
 
+func ptr[T any](v T) *T { return &v }
+
 func TestParseSizeBytesSuffixB(t *testing.T) {
 	tests := []struct {
 		in   string
@@ -27,11 +29,11 @@ func TestEffectiveLimitsDefaults(t *testing.T) {
 	if got := (&Realtime{}).EffectiveLimits(); got != want {
 		t.Fatalf("empty: %+v", got)
 	}
-	got := (&Realtime{Limits: RealtimeLimits{MessagesPerSecond: 5, MaxPayload: "1MB", MaxConnections: -3}}).EffectiveLimits()
+	got := (&Realtime{Limits: RealtimeLimits{MessagesPerSecond: ptr(5), MaxPayload: ptr("1MB"), MaxConnections: ptr(-3)}}).EffectiveLimits()
 	if got.MessagesPerSecond != 5 || got.MaxPayloadBytes != 1<<20 || got.MaxConnections != 200 {
 		t.Fatalf("override: %+v", got)
 	}
-	if got := (&Realtime{Limits: RealtimeLimits{MaxPayload: "junk"}}).EffectiveLimits(); got.MaxPayloadBytes != 3072000 {
+	if got := (&Realtime{Limits: RealtimeLimits{MaxPayload: ptr("junk")}}).EffectiveLimits(); got.MaxPayloadBytes != 3072000 {
 		t.Fatalf("junk payload: %+v", got)
 	}
 }

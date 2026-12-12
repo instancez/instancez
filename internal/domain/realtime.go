@@ -16,11 +16,11 @@ type Realtime struct {
 }
 
 type RealtimeLimits struct {
-	MessagesPerSecond     int    `yaml:"messages_per_second,omitempty" json:"messages_per_second,omitempty"`
-	MaxPayload            string `yaml:"max_payload,omitempty" json:"max_payload,omitempty"`
-	ChannelsPerConnection int    `yaml:"channels_per_connection,omitempty" json:"channels_per_connection,omitempty"`
-	MaxChangesPerTx       int    `yaml:"max_changes_per_tx,omitempty" json:"max_changes_per_tx,omitempty"`
-	MaxConnections        int    `yaml:"max_connections,omitempty" json:"max_connections,omitempty"`
+	MessagesPerSecond     *int    `yaml:"messages_per_second,omitempty" json:"messages_per_second,omitempty"`
+	MaxPayload            *string `yaml:"max_payload,omitempty" json:"max_payload,omitempty"`
+	ChannelsPerConnection *int    `yaml:"channels_per_connection,omitempty" json:"channels_per_connection,omitempty"`
+	MaxChangesPerTx       *int    `yaml:"max_changes_per_tx,omitempty" json:"max_changes_per_tx,omitempty"`
+	MaxConnections        *int    `yaml:"max_connections,omitempty" json:"max_connections,omitempty"`
 }
 
 type RealtimePolicy struct {
@@ -31,6 +31,9 @@ type RealtimePolicy struct {
 	Type       string   `yaml:"type,omitempty" json:"type,omitempty"`
 }
 
+// RealtimeOldModes are the accepted old: values besides empty.
+var RealtimeOldModes = []string{"pk", "full"}
+
 // TableRealtime is a table's realtime: setting; Old is "" (pk) or "full".
 type TableRealtime struct {
 	Old string `yaml:"old,omitempty" json:"old,omitempty"`
@@ -40,7 +43,12 @@ type TableRealtime struct {
 }
 
 // UnknownKeys lists map keys the decoder did not recognize.
-func (r *TableRealtime) UnknownKeys() []string { return r.unknown }
+func (r *TableRealtime) UnknownKeys() []string {
+	if r == nil {
+		return nil
+	}
+	return r.unknown
+}
 
 func (r *TableRealtime) fromAny(v any) error {
 	switch x := v.(type) {
@@ -87,6 +95,9 @@ func (r *TableRealtime) UnmarshalJSON(b []byte) error {
 func (r *TableRealtime) Disabled() bool { return r != nil && r.off }
 
 func (r TableRealtime) shape() any {
+	if r.off {
+		return false
+	}
 	if r.Old == "" {
 		return true
 	}
@@ -113,7 +124,7 @@ type EffectiveLimits struct {
 	MaxConnections        int
 }
 
-const defaultMaxPayload = "3000KB"
+const defaultMaxPayloadBytes = 3000 << 10
 
 // EffectiveLimits fills unset limits with the defaults.
 func (r *Realtime) EffectiveLimits() EffectiveLimits {
@@ -121,15 +132,17 @@ func (r *Realtime) EffectiveLimits() EffectiveLimits {
 	if r != nil {
 		l = r.Limits
 	}
-	pick := func(v, def int) int {
-		if v > 0 {
-			return v
+	pick := func(v *int, def int) int {
+		if v != nil && *v > 0 {
+			return *v
 		}
 		return def
 	}
-	payload := int(ParseSizeBytes(l.MaxPayload))
-	if payload <= 0 {
-		payload = int(ParseSizeBytes(defaultMaxPayload))
+	payload := defaultMaxPayloadBytes
+	if l.MaxPayload != nil {
+		if n := int(ParseSizeBytes(*l.MaxPayload)); n > 0 {
+			payload = n
+		}
 	}
 	return EffectiveLimits{
 		MessagesPerSecond:     pick(l.MessagesPerSecond, 100),
