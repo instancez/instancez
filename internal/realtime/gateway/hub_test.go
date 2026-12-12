@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -360,7 +361,7 @@ func TestGrantExpiryTimerSendsSystemAndClose(t *testing.T) {
 	c := e.dial("p1.example.com")
 	c.join("realtime:room", "1")
 	conn := e.onlyConn("p1.example.com")
-	if _, ok := conn.grantFor("realtime:room"); !ok {
+	if _, ok := conn.Grant("realtime:room"); !ok {
 		t.Fatal("grant missing")
 	}
 	e.clk.Advance(29 * time.Second)
@@ -380,7 +381,7 @@ func TestGrantExpiryTimerSendsSystemAndClose(t *testing.T) {
 	if f := frames[1].Frame; f.Event != "phx_leave" || f.Topic != "realtime:room" || deref(f.JoinRef) != "1" || f.Ref != nil {
 		t.Errorf("leave frame %+v", f)
 	}
-	if _, ok := conn.grantFor("realtime:room"); ok {
+	if _, ok := conn.Grant("realtime:room"); ok {
 		t.Error("grant must be gone")
 	}
 	if len(e.hub.HostChannels("p1.example.com")) != 0 {
@@ -446,8 +447,8 @@ func TestFanoutOpScopedToHost(t *testing.T) {
 		}}, nil
 	})
 	a.send(`["1","2","realtime:room","access_token",{}]`)
-	eventually(t, "fanout applied", func() bool { g, _ := ca.grantFor("realtime:room"); return g.Fanout == "serve" })
-	if g, _ := cb.grantFor("realtime:room"); g.Fanout != "local" {
+	eventually(t, "fanout applied", func() bool { g, _ := ca.Grant("realtime:room"); return g.Fanout == "serve" })
+	if g, _ := cb.Grant("realtime:room"); g.Fanout != "local" {
 		t.Errorf("other host changed: %q", g.Fanout)
 	}
 }
@@ -462,11 +463,11 @@ func TestStaleDelDoesNotRemoveNewerJoin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := conn.grantFor("realtime:room"); !ok {
+	if _, ok := conn.Grant("realtime:room"); !ok {
 		t.Error("stale del removed the new grant")
 	}
 	_, _ = e.hub.Send(context.Background(), "", realtime.Batch{V: 1, Host: "p1.example.com", Channels: []realtime.ChannelOp{{Op: "del", Conn: conn.id, Topic: "realtime:room", JoinRef: "2"}}})
-	if _, ok := conn.grantFor("realtime:room"); ok {
+	if _, ok := conn.Grant("realtime:room"); ok {
 		t.Error("matching del must remove")
 	}
 }
@@ -894,4 +895,85 @@ func TestSendRacesWithConnChurn(t *testing.T) {
 	close(stop)
 	wg.Wait()
 	e.up.waitKind(t, "disconnect", 20)
+}
+
+func countMsgs(rec *recHandler, msg string) int {
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	n := 0
+	for _, a := range rec.attr {
+		if a["msg"] == msg {
+			n++
+		}
+	}
+	return n
+}
+
+func TestSlowConsumerClosedOnce(t *testing.T) {
+	rec := &recHandler{}
+	e := newEnv(t, func(c *Config, _ *env) { c.Logger = slog.New(rec) })
+	e.dial("p1.example.com")
+	id := e.onlyConn("p1.example.com").id
+	data := json.RawMessage(`{"event":"big","payload":{"p":"` + strings.Repeat("x", 256*1024) + `"}}`)
+	to := make([]realtime.Recipient, 3000)
+	for i := range to {
+		to[i] = realtime.Recipient{Conn: id, Topic: "realtime:r", JoinRef: "1"}
+	}
+	before := runtime.NumGoroutine()
+	if _, err := e.hub.Send(context.Background(), "", realtime.Batch{V: 1, Host: "p1.example.com", Messages: []realtime.Outbound{{Event: "broadcast", Data: data, To: to}}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := countMsgs(rec, "slow consumer, closing"); n != 1 {
+		t.Errorf("%d slow consumer warnings", n)
+	}
+	if !strings.Contains(e.prom(), `instancez_realtime_messages_dropped_total{reason="queue_full"} 1`+"\n") {
+		t.Errorf("queue_full must be counted once:\n%s", e.prom())
+	}
+	if d := runtime.NumGoroutine() - before; d > 20 {
+		t.Errorf("goroutine delta %d", d)
+	}
+}
+
+func TestNoForwardAfterOverflow(t *testing.T) {
+	e, c, g := fillBacklog(t)
+	c.send(frameN(queueCap + 1))
+	eventually(t, "closing", func() bool { return e.onlyConn("p1.example.com").closing.Load() })
+	go func() {
+		for {
+			if _, _, err := c.ws.Read(c.ctx); err != nil {
+				return
+			}
+		}
+	}()
+	for i := 0; i < 5; i++ {
+		_ = c.ws.Write(c.ctx, websocket.MessageText, []byte(frameN(i)))
+		_ = c.ws.Write(c.ctx, websocket.MessageText, []byte(`[null,"h","phoenix","heartbeat",{}]`))
+	}
+	close(g.release)
+	e.up.waitKind(t, "disconnect", 1)
+	if n := len(e.up.kind("frame")); n != 1 {
+		t.Errorf("%d frames forwarded, want only the in-flight one", n)
+	}
+}
+
+func TestSlotReleasedBeforeDisconnectForward(t *testing.T) {
+	e := newEnv(t, func(c *Config, _ *env) { c.MaxConnsPerHost = 1 })
+	block := make(chan struct{})
+	e.up.setHandler(func(ctx context.Context, ev realtime.Event) (realtime.Result, error) {
+		if ev.Kind == "disconnect" {
+			select {
+			case <-block:
+			case <-ctx.Done():
+			}
+		}
+		return realtime.Result{V: 1}, nil
+	})
+	t.Cleanup(func() { close(block) })
+	c := e.dial("p1.example.com")
+	_ = c.ws.Close(websocket.StatusNormalClosure, "")
+	e.up.waitKind(t, "disconnect", 1)
+	eventually(t, "slot free while disconnect forward is stuck", func() bool {
+		n, _, err := e.client("p1.example.com", "apikey=k&vsn=2.0.0")
+		return err == nil && n != nil
+	})
 }

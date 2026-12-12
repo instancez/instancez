@@ -35,12 +35,12 @@ func (c *Conn) setGrant(topic, joinRef string, g realtime.Grant) {
 // delGrant ignores a del whose join_ref is not the current join.
 func (c *Conn) delGrant(topic, joinRef string) {
 	c.chanMu.Lock()
-	defer c.chanMu.Unlock()
 	cur, ok := c.chans[topic]
-	if !ok || joinRef != "" && cur.joinRef != joinRef {
-		return
+	if ok && (joinRef == "" || cur.joinRef == joinRef) {
+		c.removeLocked(topic, cur)
 	}
-	c.removeLocked(topic, cur)
+	c.chanMu.Unlock()
+	c.nudge()
 }
 
 func (c *Conn) removeLocked(topic string, cs *chanState) {
@@ -51,7 +51,7 @@ func (c *Conn) removeLocked(topic string, cs *chanState) {
 	}
 }
 
-func (c *Conn) grantFor(topic string) (realtime.Grant, bool) {
+func (c *Conn) Grant(topic string) (realtime.Grant, bool) {
 	c.chanMu.Lock()
 	defer c.chanMu.Unlock()
 	cs, ok := c.chans[topic]

@@ -26,7 +26,13 @@ type assembled struct {
 	bc        *broadcastParts
 	bcErr     error
 	v1Payload []byte
-	kind4     map[string][]byte
+	kind4     map[string]kind4Frame
+	warned    bool
+}
+
+type kind4Frame struct {
+	data []byte
+	err  error
 }
 
 type broadcastParts struct {
@@ -73,35 +79,25 @@ func (a *assembled) data() []byte {
 	return a.m.Data
 }
 
+var (
+	v1Seps = [5]string{`{"join_ref":`, `,"ref":`, `,"topic":`, `,"event":`, `,"payload":`}
+	v2Seps = [5]string{`[`, `,`, `,`, `,`, `,`}
+)
+
 func (a *assembled) head(buf []byte, vsn string, r realtime.Recipient) []byte {
+	seps := &v2Seps
 	if vsn == phx.V1 {
-		buf = append(buf, `{"join_ref":`...)
-	} else {
-		buf = append(buf, '[')
+		seps = &v1Seps
 	}
+	buf = append(buf, seps[0]...)
 	buf = appendOptString(buf, r.JoinRef)
-	if vsn == phx.V1 {
-		buf = append(buf, `,"ref":`...)
-	} else {
-		buf = append(buf, ',')
-	}
+	buf = append(buf, seps[1]...)
 	buf = appendOptString(buf, r.Ref)
-	if vsn == phx.V1 {
-		buf = append(buf, `,"topic":`...)
-	} else {
-		buf = append(buf, ',')
-	}
+	buf = append(buf, seps[2]...)
 	buf = appendJSONString(buf, r.Topic)
-	if vsn == phx.V1 {
-		buf = append(buf, `,"event":`...)
-	} else {
-		buf = append(buf, ',')
-	}
+	buf = append(buf, seps[3]...)
 	buf = append(buf, a.eventJSON...)
-	if vsn == phx.V1 {
-		return append(buf, `,"payload":`...)
-	}
-	return append(buf, ',')
+	return append(buf, seps[4]...)
 }
 
 func tail(buf []byte, vsn string) []byte {
@@ -133,22 +129,22 @@ func (a *assembled) broadcast(vsn string, r realtime.Recipient) (outFrame, error
 		buf := a.head(make([]byte, 0, 80+len(a.v1Payload)+len(r.Topic)), vsn, r)
 		return outFrame{data: tail(append(buf, a.v1Payload...), vsn)}, nil
 	}
-	if f, ok := a.kind4[r.Topic]; ok {
-		return outFrame{data: f, binary: true}, nil
+	k, ok := a.kind4[r.Topic]
+	if !ok {
+		payload, isJSON := []byte(a.bc.payload), true
+		if a.bc.isBin {
+			payload, isJSON = a.bc.bin, false
+		}
+		k.data, k.err = phx.EncodeUserBroadcast(r.Topic, a.bc.event, a.m.Meta, payload, isJSON)
+		if a.kind4 == nil {
+			a.kind4 = map[string]kind4Frame{}
+		}
+		a.kind4[r.Topic] = k
 	}
-	payload, isJSON := []byte(a.bc.payload), true
-	if a.bc.isBin {
-		payload, isJSON = a.bc.bin, false
+	if k.err != nil {
+		return outFrame{}, k.err
 	}
-	f, err := phx.EncodeUserBroadcast(r.Topic, a.bc.event, a.m.Meta, payload, isJSON)
-	if err != nil {
-		return outFrame{}, err
-	}
-	if a.kind4 == nil {
-		a.kind4 = map[string][]byte{}
-	}
-	a.kind4[r.Topic] = f
-	return outFrame{data: f, binary: true}, nil
+	return outFrame{data: k.data, binary: true}, nil
 }
 
 func parseBroadcast(m realtime.Outbound) (*broadcastParts, error) {

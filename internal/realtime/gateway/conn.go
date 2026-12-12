@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -65,6 +66,8 @@ type Conn struct {
 
 	malformed []time.Time
 
+	closing atomic.Bool
+
 	reasonMu sync.Mutex
 	reason   string
 }
@@ -72,8 +75,6 @@ type Conn struct {
 func (c *Conn) ID() string   { return c.id }
 func (c *Conn) Host() string { return c.host }
 func (c *Conn) Vsn() string  { return c.vsn }
-
-func (c *Conn) Grant(topic string) (realtime.Grant, bool) { return c.grantFor(topic) }
 
 type bucket struct {
 	tokens float64
@@ -117,8 +118,17 @@ func (c *Conn) finalReason() string {
 	return c.reason
 }
 
-// closeConn flushes queued frames, then closes the socket.
+// startClose reports whether the caller is the first to close this conn.
+func (c *Conn) startClose() bool { return c.closing.CompareAndSwap(false, true) }
+
+// closeConn flushes queued frames, then closes the socket once.
 func (c *Conn) closeConn(reason string, code websocket.StatusCode, text string) {
+	if c.startClose() {
+		c.sendClose(reason, code, text)
+	}
+}
+
+func (c *Conn) sendClose(reason string, code websocket.StatusCode, text string) {
 	c.setReason(reason)
 	select {
 	case c.out <- outItem{closing: true, closeCode: code, closeText: text}:
@@ -170,6 +180,9 @@ func (c *Conn) readLoop() {
 }
 
 func (c *Conn) handle(typ websocket.MessageType, data []byte) {
+	if c.closing.Load() {
+		return
+	}
 	m, err := phx.Decode(c.vsn, data, typ == websocket.MessageBinary)
 	if err != nil {
 		c.onMalformed(typ, data)
@@ -273,6 +286,9 @@ func (c *Conn) pushSystem(message, topic, joinRef string) {
 }
 
 func (c *Conn) deliver(a *assembled, r realtime.Recipient) {
+	if c.closing.Load() {
+		return
+	}
 	f, err := a.frame(c.vsn, r)
 	if err != nil {
 		reason := "malformed"
@@ -280,7 +296,8 @@ func (c *Conn) deliver(a *assembled, r realtime.Recipient) {
 			reason = "binary_on_v1"
 		}
 		c.hub.metrics.Inc("instancez_realtime_messages_dropped_total", reason)
-		if reason == "malformed" {
+		if reason == "malformed" && !a.warned {
+			a.warned = true
 			c.log.Warn("dropping unencodable message", "event", a.m.Event, "topic", r.Topic, "reason", err.Error())
 		}
 		return
@@ -294,13 +311,18 @@ func (c *Conn) deliver(a *assembled, r realtime.Recipient) {
 		c.hub.metrics.Inc("instancez_realtime_messages_total", "out", msgType(a.m.Event))
 		c.hub.metrics.Add("instancez_realtime_bytes_total", int64(len(f.data)), "out")
 	default:
-		c.hub.metrics.Inc("instancez_realtime_messages_dropped_total", "queue_full")
-		c.log.Warn("slow consumer, closing", "reason", "limit")
-		c.closeConn("limit", websocket.StatusPolicyViolation, "slow consumer")
+		if c.startClose() {
+			c.hub.metrics.Inc("instancez_realtime_messages_dropped_total", "queue_full")
+			c.log.Warn("slow consumer, closing", "reason", "limit")
+			c.sendClose("limit", websocket.StatusPolicyViolation, "slow consumer")
+		}
 	}
 }
 
 func (c *Conn) enqueue(m phx.Msg) {
+	if c.closing.Load() {
+		return
+	}
 	c.qmu.Lock()
 	if len(c.queue) >= queueCap {
 		c.queue = nil
@@ -326,7 +348,7 @@ func (c *Conn) enqueue(m phx.Msg) {
 func (c *Conn) drain() {
 	for {
 		c.qmu.Lock()
-		if len(c.queue) == 0 || c.ctx.Err() != nil {
+		if len(c.queue) == 0 || c.ctx.Err() != nil || c.closing.Load() {
 			c.queue, c.draining = nil, false
 			c.qmu.Unlock()
 			return
@@ -341,12 +363,12 @@ func (c *Conn) drain() {
 
 func (c *Conn) process(m phx.Msg) {
 	if m.Event == "broadcast" {
-		g, ok := c.grantFor(m.Topic)
+		g, ok := c.Grant(m.Topic)
 		if !ok {
 			c.replyError(m, `{"reason":"unmatched topic"}`)
 			return
 		}
-		if limit := cmpOr(g.Limits.MaxPayload, c.maxPayload); limit > 0 && payloadSize(m) > limit {
+		if limit := cmp.Or(g.Limits.MaxPayload, c.maxPayload); limit > 0 && payloadSize(m) > limit {
 			c.hub.metrics.Inc("instancez_realtime_rate_limited_total", "payload")
 			if g.Ack {
 				c.replyError(m, `{"error":"payload_size_exceeded"}`)
@@ -360,13 +382,6 @@ func (c *Conn) process(m phx.Msg) {
 		}
 	}
 	c.forward(m)
-}
-
-func cmpOr(a, b int) int {
-	if a != 0 {
-		return a
-	}
-	return b
 }
 
 func payloadSize(m phx.Msg) int {

@@ -2,6 +2,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -236,7 +237,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	registered = true
-	c.maxPayload = cmpOr(limits.MaxPayload, defaultMaxPayload)
+	c.maxPayload = cmp.Or(limits.MaxPayload, defaultMaxPayload)
 	ws.SetReadLimit(int64(c.maxPayload + readSlack))
 	h.start(c, ws)
 }
@@ -298,6 +299,7 @@ func (h *Hub) teardown(c *Conn) {
 	h.metrics.Gauge("instancez_realtime_connections", -1)
 	h.metrics.Inc("instancez_realtime_disconnects_total", reason)
 	c.log.Info("disconnect", "reason", reason)
+	h.release(c.host)
 
 	ev := c.event("disconnect")
 	ev.Reason = reason
@@ -306,7 +308,6 @@ func (h *Hub) teardown(c *Conn) {
 	if _, err := h.cfg.Upstream.Event(ctx, ev); err != nil {
 		c.log.Warn("disconnect forward failed", "reason", "upstream_error")
 	}
-	h.release(c.host)
 }
 
 // lookup finds a conn bound to host; foreign is true when it exists on another host.

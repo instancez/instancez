@@ -193,3 +193,16 @@ func TestAssembleSharedPayloadEncodedOncePerVsn(t *testing.T) {
 		t.Error("v2 broadcast for the same topic must reuse one encoded frame")
 	}
 }
+
+func TestAssembleBroadcastEncodeErrorCachedPerTopic(t *testing.T) {
+	m := realtime.Outbound{Event: "broadcast", Data: json.RawMessage(`{"event":"x","payload":1}`), Meta: json.RawMessage(`"` + strings.Repeat("m", 300) + `"`)}
+	a := newAssembled(m)
+	for i := 0; i < 3; i++ {
+		if _, err := a.frame(phx.V2, realtime.Recipient{Topic: "t"}); !errors.Is(err, phx.ErrFieldTooLong) {
+			t.Fatalf("call %d: %v", i, err)
+		}
+	}
+	if len(a.kind4) != 1 {
+		t.Errorf("error must be cached once per topic, cache has %d", len(a.kind4))
+	}
+}
