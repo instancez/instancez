@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/instancez/instancez/internal/realtime"
 )
 
 type metricKey struct{ method, path, status string }
@@ -46,6 +47,10 @@ func metricMethod(m string) string {
 // metricsMiddleware records request metrics, keyed by route template (not raw path).
 func metricsMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		if c.Request.URL.Path == "/realtime/v1/websocket" {
+			c.Next()
+			return
+		}
 		m := globalMetrics
 		m.activeRequests.Add(1)
 		start := time.Now()
@@ -104,6 +109,7 @@ func handleMetrics(c *gin.Context) {
 	m.mu.Unlock()
 	sb.WriteString("\n# HELP instancez_http_active_requests Current active requests\n# TYPE instancez_http_active_requests gauge\n")
 	fmt.Fprintf(&sb, "instancez_http_active_requests %d\n", m.activeRequests.Load())
+	realtime.Default.WriteProm(&sb)
 	c.Header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	c.String(200, sb.String())
 }
