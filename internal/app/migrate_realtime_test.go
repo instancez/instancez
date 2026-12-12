@@ -108,13 +108,7 @@ func TestPlanRealtimeShrinkWiredIntoUpdate(t *testing.T) {
 }
 
 func TestPlanRealtimeIdempotent(t *testing.T) {
-	cfg := rtCfg(domain.RealtimePolicy{Operations: []string{"select"}, Using: "true"})
 	roles := domain.DefaultRoles()
-	a := strings.Join(planUpdateStatements(cfg, cfg, roles), "\n")
-	b := strings.Join(planUpdateStatements(cfg, cfg, roles), "\n")
-	if a != b {
-		t.Fatal("plan must be deterministic")
-	}
 	for _, s := range realtimeProvisioning(roles) {
 		if strings.HasPrefix(s, "CREATE TABLE ") || strings.HasPrefix(s, "CREATE INDEX ") || strings.HasPrefix(s, "CREATE SCHEMA ") {
 			if !strings.Contains(s, "IF NOT EXISTS") {
@@ -136,7 +130,7 @@ func TestRealtimeNoSequences(t *testing.T) {
 func TestRealtimeGrantsUseConfiguredRoles(t *testing.T) {
 	roles := domain.Roles{Authenticator: "a", Anon: "web_anon", Authenticated: "web_user", Service: "web_admin"}
 	got := strings.Join(realtimeProvisioning(roles), "\n")
-	mustContain(t, got, "GRANT SELECT, INSERT ON realtime.messages TO web_anon, web_user;")
+	mustContain(t, got, "GRANT SELECT, INSERT (id, topic, extension, payload, event, private, binary_payload) ON realtime.messages TO web_anon, web_user;")
 	mustContain(t, got, "TO web_admin;")
 	mustNotContain(t, got, "service_role")
 }

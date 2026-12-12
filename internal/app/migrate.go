@@ -502,10 +502,8 @@ func (m *Migrator) Harden(ctx context.Context, cfg *domain.Config) error {
 	m.healStorageList(ctx)
 	stmts := append(generateJWTKeysTable(), realtimeProvisioning(m.roles)...)
 	stmts = append(stmts, generatePrivilegeRevokes(m.roles)...)
-	if cfg != nil {
-		stmts = append(stmts, generateRealtimePolicies(cfg.Realtime)...)
-	}
 	stmts = append(stmts, generateSeedReadGrants(m.roles)...)
+	stmts = append(stmts, realtimeEnableRLS)
 	if cfg != nil && cfg.Auth != nil {
 		stmts = append(stmts, authHealDDL...)
 	}
@@ -722,13 +720,13 @@ func idempotentProvisioning(cfg *domain.Config, roles domain.Roles) []string {
 	ddl = append(ddl, generateSchemaGrants(orderedSchemas(cfg), roles)...)
 	ddl = append(ddl, generateJWTKeysTable()...)
 	ddl = append(ddl, realtimeProvisioning(roles)...)
+	ddl = append(ddl, realtimeEnableRLS)
 	if cfg.Auth != nil {
 		ddl = append(ddl, generateAuthTables(cfg.Auth)...)
 		ddl = append(ddl, generateRLSFunctions()...)
 	}
 	ddl = append(ddl, generateStorageTables(cfg)...)
 	ddl = append(ddl, generateStorageRLSAll(cfg.Storage)...)
-	ddl = append(ddl, generateRealtimePolicies(cfg.Realtime)...)
 	return ddl
 }
 

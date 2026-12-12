@@ -12,11 +12,7 @@ var realtimeStateTables = []string{"gateways", "subscriptions", "bindings", "bin
 
 // generateRealtimeSchema emits the realtime schema, state tables, messages and table grants.
 func generateRealtimeSchema(roles domain.Roles) []string {
-	qualified := make([]string, len(realtimeStateTables))
-	for i, t := range realtimeStateTables {
-		qualified[i] = "realtime." + t
-	}
-	all := strings.Join(qualified, ", ")
+	all := "realtime." + strings.Join(realtimeStateTables, ", realtime.")
 	apiRoles := apiRoleList(roles)
 	users := roles.Anon + ", " + roles.Authenticated
 	return []string{
@@ -108,7 +104,7 @@ func generateRealtimeSchema(roles domain.Roles) []string {
 		fmt.Sprintf(`GRANT USAGE ON SCHEMA realtime TO %s;`, apiRoles),
 		fmt.Sprintf(`REVOKE ALL ON %s FROM %s;`, all, users),
 		fmt.Sprintf(`GRANT ALL ON %s TO %s;`, all, roles.Service),
-		fmt.Sprintf(`GRANT SELECT, INSERT ON realtime.messages TO %s;`, users),
+		fmt.Sprintf(`GRANT SELECT, INSERT (id, topic, extension, payload, event, private, binary_payload) ON realtime.messages TO %s;`, users),
 	}
 }
 
@@ -124,10 +120,10 @@ DECLARE
   d date := ts::date;
   part text := 'messages_' || to_char(ts, 'YYYY_MM_DD');
 BEGIN
-  IF to_regclass('realtime.' || part) IS NOT NULL THEN RETURN; END IF;
-  IF ts < timezone('utc', now()) - interval '30 days' OR ts > timezone('utc', now()) + interval '30 days' THEN
+  IF ts IS NULL OR ts < timezone('utc', now()) - interval '30 days' OR ts > timezone('utc', now()) + interval '30 days' THEN
     RAISE EXCEPTION 'realtime partition out of range: %', ts USING ERRCODE = '22008';
   END IF;
+  IF to_regclass('realtime.' || part) IS NOT NULL THEN RETURN; END IF;
   PERFORM pg_advisory_xact_lock(hashtext('realtime.partition'));
   EXECUTE format('CREATE TABLE IF NOT EXISTS realtime.%I PARTITION OF realtime.messages FOR VALUES FROM (%L) TO (%L)',
     part, d, d + 1);
@@ -181,8 +177,7 @@ BEGIN
   write_ok := '{}';
   FOR i IN 1 .. coalesce(array_length(p_write, 1), 0) LOOP
     BEGIN
-      INSERT INTO realtime.messages (topic, extension, private, skip_broadcast, expires_at)
-      VALUES (p_topic, p_write[i], true, true, '-infinity'::timestamp);
+      INSERT INTO realtime.messages (topic, extension, private) VALUES (p_topic, p_write[i], true);
       write_ok := write_ok || true;
     EXCEPTION WHEN insufficient_privilege THEN
       write_ok := write_ok || false;
@@ -206,17 +201,17 @@ func generateRealtimeFunctionGrants(roles domain.Roles) []string {
 
 const realtimeMaintainStatement = `SELECT realtime.maintain();`
 
+// realtimeEnableRLS enables RLS only when off, so boot never relocks the table.
+const realtimeEnableRLS = `DO $$ BEGIN
+IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid = 'realtime.messages'::regclass) THEN
+  ALTER TABLE realtime.messages ENABLE ROW LEVEL SECURITY;
+END IF;
+END $$;`
+
 func realtimeProvisioning(roles domain.Roles) []string {
 	ddl := generateRealtimeSchema(roles)
 	ddl = append(ddl, generateRealtimeFunctions()...)
 	return append(ddl, generateRealtimeFunctionGrants(roles)...)
-}
-
-func realtimePolicyExtensions(p domain.RealtimePolicy) string {
-	if len(p.Extensions) == 0 {
-		return "broadcast,presence"
-	}
-	return strings.Join(p.Extensions, ",")
 }
 
 func realtimePolicyName(op string, i int) string {
@@ -234,7 +229,11 @@ func generateRealtimePolicies(rt *domain.Realtime) []string {
 		if p.Type == "restrictive" {
 			kind = "RESTRICTIVE"
 		}
-		ext := fmt.Sprintf("extension = ANY ('{%s}')", realtimePolicyExtensions(p))
+		exts := "broadcast,presence"
+		if len(p.Extensions) > 0 {
+			exts = strings.Join(p.Extensions, ",")
+		}
+		ext := fmt.Sprintf("extension = ANY ('{%s}')", exts)
 		for _, op := range p.Operations {
 			var clause string
 			switch op {
