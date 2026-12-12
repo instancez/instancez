@@ -62,3 +62,15 @@ func assertJSON(t *testing.T, v any, want string) {
 		t.Errorf("json mismatch\n got: %s\nwant: %s", got, want)
 	}
 }
+
+func TestFrameBinaryFieldsAdditive(t *testing.T) {
+	ref := "3"
+	f := Frame{Ref: &ref, Topic: "realtime:r", Event: "broadcast", Payload: json.RawMessage(`{"type":"broadcast","event":"bin"}`), PayloadB64: "AAEC", Binary: true}
+	assertJSON(t, f, `{"join_ref":null,"ref":"3","topic":"realtime:r","event":"broadcast","payload":{"type":"broadcast","event":"bin"},"payload_b64":"AAEC","binary":true}`)
+	plain := Frame{Topic: "t", Event: "e", Payload: json.RawMessage(`{}`)}
+	assertJSON(t, plain, `{"join_ref":null,"ref":null,"topic":"t","event":"e","payload":{}}`)
+	var back Frame
+	if err := json.Unmarshal([]byte(`{"topic":"t","event":"broadcast","payload":{},"payload_b64":"AA==","binary":true}`), &back); err != nil || !back.Binary || back.PayloadB64 != "AA==" {
+		t.Fatal(back, err)
+	}
+}

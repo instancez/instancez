@@ -30,6 +30,9 @@ type Frame struct {
 	Topic   string          `json:"topic"`
 	Event   string          `json:"event"`
 	Payload json.RawMessage `json:"payload"`
+	// PayloadB64 and Binary carry a binary broadcast payload; Payload then holds type, event and meta.
+	PayloadB64 string `json:"payload_b64,omitempty"`
+	Binary     bool   `json:"binary,omitempty"`
 }
 
 type Event struct {
