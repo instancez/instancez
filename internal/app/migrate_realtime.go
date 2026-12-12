@@ -159,6 +159,20 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
     RETURNING id)
   SELECT array_agg(id) FROM ins $$;`,
 
+		`CREATE OR REPLACE FUNCTION realtime._seal_probe() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+  NEW.skip_broadcast := true;
+  NEW.expires_at := '-infinity'::timestamp;
+  RETURN NEW;
+END $$;`,
+
+		`DO $$ BEGIN
+IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'realtime.messages'::regclass AND tgname = 'inz_rt_probe') THEN
+  CREATE TRIGGER inz_rt_probe BEFORE INSERT ON realtime.messages FOR EACH ROW
+    WHEN (current_setting('realtime.probe_write', true) = 'on') EXECUTE FUNCTION realtime._seal_probe();
+END IF;
+END $$;`,
+
 		`CREATE OR REPLACE FUNCTION realtime.authorize(p_topic text, p_read text[], p_write text[],
   OUT read_ok boolean[], OUT write_ok boolean[])
 LANGUAGE plpgsql SET search_path = pg_catalog AS $$
@@ -175,6 +189,7 @@ BEGIN
                    WHERE m.inserted_at = probe_ts AND m.id = ANY (ids) AND m.extension = p_read[k])
     FROM generate_subscripts(p_read, 1) k ORDER BY k);
   write_ok := '{}';
+  PERFORM set_config('realtime.probe_write', 'on', true);
   FOR i IN 1 .. coalesce(array_length(p_write, 1), 0) LOOP
     BEGIN
       INSERT INTO realtime.messages (topic, extension, private) VALUES (p_topic, p_write[i], true);
@@ -183,6 +198,7 @@ BEGIN
       write_ok := write_ok || false;
     END;
   END LOOP;
+  PERFORM set_config('realtime.probe_write', 'off', true);
 END $$;`,
 	}
 }

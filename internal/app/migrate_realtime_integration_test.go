@@ -4,11 +4,14 @@ package app_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/instancez/instancez/internal/app"
 	"github.com/instancez/instancez/internal/domain"
@@ -240,23 +243,30 @@ func TestAuthorizeRollsBackProbes(t *testing.T) {
 	}
 }
 
+func deniedWith42501(t *testing.T, req domain.RequestDB, s domain.Session, sql string) bool {
+	t.Helper()
+	tx := rtBegin(t, req, s)
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	_, err := tx.Exec(context.Background(), sql)
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "42501"
+}
+
 func TestRealtimeGrants(t *testing.T) {
 	_, req := rtSetup(t, rtConfig())
 	ctx := context.Background()
 	denied := func(s domain.Session, sql string) {
 		t.Helper()
-		tx := rtBegin(t, req, s)
-		if _, err := tx.Exec(ctx, sql); err == nil {
-			t.Errorf("%s must be denied: %s", s.Role, sql)
+		if !deniedWith42501(t, req, s, sql) {
+			t.Errorf("%s must get insufficient_privilege: %s", s.Role, sql)
 		}
-		_ = tx.Rollback(ctx)
 	}
 	state := []string{"gateways", "subscriptions", "bindings", "binding_gen", "presence"}
 	for _, tbl := range state {
 		for _, s := range []domain.Session{rtAnon, rtAuthed} {
-			denied(s, "SELECT * FROM realtime."+tbl)
-			denied(s, "INSERT INTO realtime."+tbl+" SELECT * FROM realtime."+tbl)
-			denied(s, "UPDATE realtime."+tbl+" SET "+firstColumn(tbl)+" = "+firstColumn(tbl))
+			denied(s, "SELECT 1 FROM realtime."+tbl)
+			denied(s, "INSERT INTO realtime."+tbl+" DEFAULT VALUES")
+			denied(s, "UPDATE realtime."+tbl+" SET "+firstColumn(tbl)+" = 'x'")
 			denied(s, "DELETE FROM realtime."+tbl)
 		}
 		tx := rtBegin(t, req, rtService)
@@ -268,16 +278,34 @@ func TestRealtimeGrants(t *testing.T) {
 	for _, s := range []domain.Session{rtAnon, rtAuthed} {
 		denied(s, "SELECT realtime.maintain()")
 		denied(s, "DELETE FROM realtime.messages")
-		denied(s, "UPDATE realtime.messages SET topic = topic")
-		denied(s, "SELECT * FROM realtime.messages_"+utcDay(0))
+		denied(s, "UPDATE realtime.messages SET topic = 'x'")
+		denied(s, "SELECT 1 FROM realtime.messages_"+utcDay(0))
 		denied(s, "INSERT INTO realtime.messages_"+utcDay(0)+" (topic, extension) VALUES ('t', 'broadcast')")
 		for _, col := range []string{"inserted_at", "expires_at", "skip_broadcast", "updated_at"} {
-			denied(s, "INSERT INTO realtime.messages (topic, extension, "+col+") SELECT 't', 'broadcast', "+col+" FROM realtime.messages")
+			denied(s, "INSERT INTO realtime.messages (topic, extension, "+col+") VALUES ('t', 'broadcast', DEFAULT)")
 		}
 	}
 	tx := rtBegin(t, req, rtService)
 	if _, err := tx.Exec(ctx, "SELECT realtime.maintain()"); err != nil {
 		t.Errorf("service_role maintain: %v", err)
+	}
+}
+
+func TestRealtimeGrantCheckDetectsLeak(t *testing.T) {
+	owner, req := rtSetup(t, rtConfig())
+	stmts := []string{"INSERT INTO realtime.gateways DEFAULT VALUES", "UPDATE realtime.gateways SET id = 'x'"}
+	for _, q := range stmts {
+		if !deniedWith42501(t, req, rtAnon, q) {
+			t.Fatalf("baseline must be denied: %s", q)
+		}
+	}
+	if _, err := owner.Exec(context.Background(), "GRANT INSERT, UPDATE ON realtime.gateways TO anon"); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range stmts {
+		if deniedWith42501(t, req, rtAnon, q) {
+			t.Errorf("check must notice a leaked grant: %s", q)
+		}
 	}
 }
 
@@ -322,16 +350,40 @@ func TestEnsurePartitionNull(t *testing.T) {
 }
 
 func TestRealtimeProbeRowsNeverReplayable(t *testing.T) {
-	owner, req := rtSetup(t, rtConfig(domain.RealtimePolicy{Operations: []string{"select"}, Using: "true"}))
-	tx := rtBegin(t, req, rtAuthed)
-	if _, err := tx.Exec(context.Background(), `SELECT set_config('realtime.probe_ts', timezone('utc', clock_timestamp())::text, true), realtime._probe('room:1', '{broadcast}')`); err != nil {
-		t.Fatal(err)
+	owner, req := rtSetup(t, rtConfig(domain.RealtimePolicy{Operations: []string{"select", "insert"}, Using: "true", WithCheck: "true"}))
+	ctx := context.Background()
+	for name, q := range map[string]string{
+		"read probe":  `SELECT set_config('realtime.probe_ts', timezone('utc', clock_timestamp())::text, true), realtime._probe('room:1', '{broadcast}')`,
+		"write probe": `SELECT realtime.authorize('room:1', '{}', '{broadcast,presence}')`,
+	} {
+		tx := rtBegin(t, req, rtAuthed)
+		if _, err := tx.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
 	}
-	if err := tx.Commit(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	row, err := owner.QueryRow(context.Background(), `SELECT count(*) AS n FROM realtime.messages WHERE COALESCE(expires_at, 'infinity') > timezone('utc', now())`)
-	if err != nil || fmt.Sprint(row["n"]) != "0" {
+	row, err := owner.QueryRow(ctx, `SELECT count(*) AS total,
+		count(*) FILTER (WHERE COALESCE(expires_at, 'infinity') > timezone('utc', now()) OR NOT skip_broadcast) AS live
+		FROM realtime.messages`)
+	if err != nil || fmt.Sprint(row["total"]) != "3" || fmt.Sprint(row["live"]) != "0" {
 		t.Errorf("committed probe rows must be expired and skip_broadcast, got %v %v", row, err)
+	}
+}
+
+func TestRealtimeClientSendNotSealed(t *testing.T) {
+	owner, req := rtSetup(t, rtConfig(domain.RealtimePolicy{Operations: []string{"insert"}, WithCheck: "true"}))
+	ctx := context.Background()
+	tx := rtBegin(t, req, rtAuthed)
+	if _, err := tx.Exec(ctx, `INSERT INTO realtime.messages (topic, extension, private) VALUES ('room:1', 'broadcast', true)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	row, err := owner.QueryRow(ctx, `SELECT skip_broadcast, expires_at IS NULL AS open FROM realtime.messages`)
+	if err != nil || row["skip_broadcast"] != false || row["open"] != true {
+		t.Errorf("normal sends must stay live, got %v %v", row, err)
 	}
 }
