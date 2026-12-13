@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -64,6 +65,7 @@ type dispatchState struct {
 	bindings map[bindKey]*bindEntry
 	metaCfg  *domain.Config
 	metas    map[tableKey]TableMeta
+	warned   map[tableKey]time.Time
 }
 
 func (e *Engine) tableMetas(cfg *domain.Config) map[tableKey]TableMeta {
@@ -113,6 +115,7 @@ type change struct {
 	typ  string
 	row  map[string]json.RawMessage
 	pk   []string
+	rls  bool
 }
 
 type match struct {
@@ -147,9 +150,10 @@ func (e *Engine) runDispatch(ctx context.Context, rows []domain.Captured, gens [
 	limit := cfg.Realtime.EffectiveLimits().MaxChangesPerTx
 	now := e.d.Now()
 	var (
-		changes []change
-		tables  []tableKey
-		over    bool
+		changes   []change
+		tables    []tableKey
+		over      bool
+		overTotal int
 	)
 	addTable := func(tk tableKey) {
 		if _, ok := metas[tk]; ok && !slices.Contains(tables, tk) {
@@ -163,13 +167,14 @@ func (e *Engine) runDispatch(ctx context.Context, rows []domain.Captured, gens [
 			over = true
 		case 'I', 'U', 'D':
 			over = over || r.Total > limit
+			overTotal = max(overTotal, r.Total)
 			if r.TS.IsZero() {
 				r.TS = now
 			}
 			if meta, ok := metas[tk]; ok {
 				typ := typeOfKind(r.Kind)
 				e.d.Metrics.Inc("instancez_realtime_changes_total", meta.Table, typ)
-				changes = append(changes, change{c: r, tk: tk, meta: meta, typ: typ})
+				changes = append(changes, change{c: r, tk: tk, meta: meta, typ: typ, rls: meta.RLS && r.Kind != 'D' && len(meta.PK) > 0})
 			}
 		default:
 			continue
@@ -186,7 +191,7 @@ func (e *Engine) runDispatch(ctx context.Context, rows []domain.Captured, gens [
 		return err
 	}
 	if over {
-		e.sendTooMany(ctx, tables, subs, limit, metas)
+		e.sendTooMany(ctx, tables, subs, limit, metas, overTotal)
 		return nil
 	}
 	matches, need := e.matchChanges(changes, subs)
@@ -203,10 +208,10 @@ func (e *Engine) runDispatch(ctx context.Context, rows []domain.Captured, gens [
 }
 
 func needsRLS(ch *change, s *boundSub) bool {
-	return ch.meta.RLS && ch.c.Kind != 'D' && len(ch.meta.PK) > 0 && s.sess.Role != domain.JWTRoleService
+	return ch.rls && s.sess.Role != domain.JWTRoleService
 }
 
-func (e *Engine) sendTooMany(ctx context.Context, tables []tableKey, subs map[tableKey][]*boundSub, limit int, metas map[tableKey]TableMeta) {
+func (e *Engine) sendTooMany(ctx context.Context, tables []tableKey, subs map[tableKey][]*boundSub, limit int, metas map[tableKey]TableMeta, total int) {
 	chans := map[string]*boundSub{}
 	for _, tk := range tables {
 		e.d.Metrics.Inc("instancez_realtime_changes_total", metas[tk].Table, "too_many")
@@ -219,7 +224,11 @@ func (e *Engine) sendTooMany(ctx context.Context, tables []tableKey, subs map[ta
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
-	msg := fmt.Sprintf("TooManyChanges: more than %d changes in one transaction exceed max_changes_per_tx; refetch", limit)
+	count := "more than " + strconv.Itoa(limit)
+	if total > limit {
+		count = strconv.Itoa(total)
+	}
+	msg := fmt.Sprintf("TooManyChanges: %s changes in one transaction exceed max_changes_per_tx (%d); refetch", count, limit)
 	var out []RoutedMsg
 	for _, k := range keys {
 		s := chans[k]
@@ -257,7 +266,7 @@ func (ch *change) filterRow() (map[string]json.RawMessage, error) {
 		return nil, err
 	}
 	ch.row = row
-	if ch.c.Kind == 'D' && !ch.meta.OldFull && (len(ch.meta.PK) > 0 || ch.meta.RLS) {
+	if ch.c.Kind == 'D' && (ch.meta.RLS || !ch.meta.OldFull && len(ch.meta.PK) > 0) {
 		ch.row = map[string]json.RawMessage{}
 		for _, pk := range ch.meta.PK {
 			if v, ok := row[pk]; ok {
@@ -307,7 +316,7 @@ func (e *Engine) matchChanges(changes []change, subs map[tableKey][]*boundSub) (
 		if len(hits) == 0 {
 			continue
 		}
-		if ch.meta.RLS && ch.c.Kind != 'D' && len(ch.meta.PK) > 0 {
+		if ch.rls {
 			vals, ok := ch.pkValues()
 			if !ok {
 				continue
@@ -381,6 +390,7 @@ func genSig(gens []domain.Gen, tk tableKey) string {
 
 func (e *Engine) loadBindings(ctx context.Context, lt *lazyTx, metas map[tableKey]TableMeta, tables []tableKey, gens []domain.Gen) (map[tableKey][]*boundSub, error) {
 	host, now := hostOf(ctx), e.d.Now()
+	useCache := host != ""
 	out := map[tableKey][]*boundSub{}
 	sigs := map[tableKey]string{}
 	var miss []tableKey
@@ -389,7 +399,7 @@ func (e *Engine) loadBindings(ctx context.Context, lt *lazyTx, metas map[tableKe
 	for _, tk := range tables {
 		sig := genSig(gens, tk)
 		sigs[tk] = sig
-		if en := d.bindings[bindKey{host, tk}]; sig != "" && en != nil && en.sig == sig && now.Sub(en.at) < bindingCacheTTL {
+		if en := d.bindings[bindKey{host, tk}]; useCache && sig != "" && en != nil && en.sig == sig && now.Sub(en.at) < bindingCacheTTL {
 			out[tk] = en.subs
 			continue
 		}
@@ -407,7 +417,7 @@ func (e *Engine) loadBindings(ctx context.Context, lt *lazyTx, metas map[tableKe
 		}
 		for _, tk := range miss {
 			out[tk] = fresh[tk]
-			if sigs[tk] != "" {
+			if useCache && sigs[tk] != "" {
 				d.bindings[bindKey{host, tk}] = &bindEntry{sig: sigs[tk], at: now, subs: fresh[tk]}
 			}
 		}
@@ -438,11 +448,6 @@ func (e *Engine) queryBindings(ctx context.Context, lt *lazyTx, metas map[tableK
 		return nil, err
 	}
 	out := map[tableKey][]*boundSub{}
-	type filterKey struct {
-		tk     tableKey
-		filter string
-	}
-	filters := map[filterKey]*Filter{}
 	for _, r := range rows {
 		rs, rt := str(r["schema_name"]), str(r["table_name"])
 		var base *boundSub
@@ -455,20 +460,12 @@ func (e *Engine) queryBindings(ctx context.Context, lt *lazyTx, metas map[tableK
 					break
 				}
 			}
-			fk := filterKey{tk, str(r["filter"])}
-			f, seen := filters[fk]
-			if !seen {
-				parsed, err := ParseFilter(fk.filter, metas[tk].colType)
-				if err == nil {
-					f = &parsed
-				}
-				filters[fk] = f
-			}
-			if f == nil {
+			f, err := ParseFilter(str(r["filter"]), metas[tk].colType)
+			if err != nil {
 				continue
 			}
 			s := *base
-			s.filter = *f
+			s.filter = f
 			out[tk] = append(out[tk], &s)
 		}
 	}

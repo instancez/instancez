@@ -31,7 +31,6 @@ type rlsKey struct {
 }
 
 type pkSet struct {
-	keys []string
 	vals [][]string
 	idx  map[string]int
 }
@@ -59,8 +58,7 @@ func (n *rlsNeed) add(ident string, sess domain.Session, tk tableKey, vals []str
 	if _, ok := set.idx[key]; ok {
 		return
 	}
-	set.idx[key] = len(set.keys)
-	set.keys = append(set.keys, key)
+	set.idx[key] = len(set.vals)
 	set.vals = append(set.vals, vals)
 }
 
@@ -138,11 +136,12 @@ func (e *Engine) rlsChunk(ctx context.Context, lt *lazyTx, metas map[tableKey]Ta
 			sql, ok := rlsSQL(metas[tk])
 			set := need.sets[rlsKey{id, tk}]
 			if !ok {
-				e.d.Metrics.Add("instancez_realtime_rls_checks_total", int64(len(set.keys)), "error")
+				e.warnRLSUnsupported(tk)
+				e.d.Metrics.Add("instancez_realtime_rls_checks_total", int64(len(set.vals)), "error")
 				continue
 			}
-			for off := 0; off < len(set.keys); off += maxPKsPerStmt {
-				end := min(off+maxPKsPerStmt, len(set.keys))
+			for off := 0; off < len(set.vals); off += maxPKsPerStmt {
+				end := min(off+maxPKsPerStmt, len(set.vals))
 				ords := make([]string, end-off)
 				for i := range ords {
 					ords[i] = fmt.Sprint(i)
@@ -193,7 +192,7 @@ func (e *Engine) rlsChunk(ctx context.Context, lt *lazyTx, metas map[tableKey]Ta
 			allowed[o.key] = map[string]bool{}
 		}
 		for n := range ok {
-			allowed[o.key][set.keys[o.off+n]] = true
+			allowed[o.key][pkKeyOf(set.vals[o.off+n])] = true
 		}
 		allow += int64(len(ok))
 		deny += int64(o.size - len(ok))
@@ -231,4 +230,20 @@ func sortedTables(n *rlsNeed, ident string) []tableKey {
 	}
 	slices.SortFunc(out, func(a, b tableKey) int { return strings.Compare(a.Schema+"."+a.Table, b.Schema+"."+b.Table) })
 	return out
+}
+
+// warnRLSUnsupported logs a table whose primary key cannot be probed, at most once a minute per table.
+func (e *Engine) warnRLSUnsupported(tk tableKey) {
+	d := &e.disp
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.warned == nil {
+		d.warned = map[tableKey]time.Time{}
+	}
+	now := e.d.Now()
+	if last, ok := d.warned[tk]; ok && now.Sub(last) < time.Minute {
+		return
+	}
+	d.warned[tk] = now
+	e.d.Logger.Warn("realtime rls check skipped: unsupported primary key type", "table", tk.Table)
 }

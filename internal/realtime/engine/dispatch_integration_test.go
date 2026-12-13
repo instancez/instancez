@@ -298,20 +298,21 @@ func TestDeleteFilterNonPKOldPKNoMatch(t *testing.T) {
 	}
 }
 
-func TestDeleteFilterNonPKOldFullMatches(t *testing.T) {
+func TestRegressionRLSDeleteNonPKFilterNeverMatches(t *testing.T) {
 	d := dSetup(t, dConfig(0))
 	eng := d.eng("gw1", d.req)
-	d.join(eng, "c1", d.tokenFor(userA), testPK, tbl("oldfull", bnd{"filter": "room=eq.1"}))
+	d.join(eng, "probe", d.tokenFor(userB), testPK, tbl("oldfull", bnd{"filter": "room=eq.1"}))
+	d.join(eng, "svc", "", testSK, tbl("oldfull", bnd{"filter": "room=eq.1"}))
+	d.join(eng, "pk", "", testSK, tbl("oldfull", bnd{"filter": "id=eq.1"}))
 	d.dispatch(eng, ins1("oldfull", 1, userA))
 	d.reset()
 	d.dispatch(eng, `DELETE FROM oldfull WHERE id = 1`)
-	evs := d.events()
-	if len(evs) != 1 {
-		t.Fatalf("want 1 event, got %d", len(evs))
+	if d.conns() != "pk" {
+		t.Fatalf("non-pk filters must not reveal a deleted rls row, got %q", d.conns())
 	}
-	old := evs[0].data["old_record"].(map[string]any)
+	old := d.events()[0].data["old_record"].(map[string]any)
 	if len(old) != 1 || old["id"] != float64(1) {
-		t.Fatalf("rls table delete must trim to pk: %v", old)
+		t.Fatalf("old_record = %v", old)
 	}
 }
 
@@ -533,7 +534,7 @@ func TestDispatchOverCapSendsOneSystemError(t *testing.T) {
 	}
 	d.dispatch(eng, sqls...)
 	evs := d.events()
-	if len(evs) != 1 || evs[0].event != "system" || !strings.Contains(evs[0].raw, "TooManyChanges: more than 5 changes") {
+	if len(evs) != 1 || evs[0].event != "system" || !strings.Contains(evs[0].raw, "TooManyChanges: 10 changes in one transaction exceed max_changes_per_tx (5); refetch") {
 		t.Fatalf("events = %v", evs)
 	}
 }

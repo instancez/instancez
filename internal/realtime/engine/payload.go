@@ -76,13 +76,13 @@ func newTableMetas(cfg *domain.Config) map[tableKey]TableMeta {
 
 // oldModeFor picks the old-row shape for a change of the given kind.
 func oldModeFor(t TableMeta, kind byte) OldMode {
-	switch {
-	case t.OldFull && kind == 'D' && t.RLS:
-		return OldPKForRLSDelete
-	case t.OldFull:
-		return OldFull
+	if !t.OldFull {
+		return OldPK
 	}
-	return OldPK
+	if kind == 'D' && t.RLS {
+		return OldPKForRLSDelete
+	}
+	return OldFull
 }
 
 func typeOfKind(kind byte) string {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -139,7 +140,7 @@ func (f *dfix) run(rows ...domain.Captured) {
 		names = append(names, k)
 	}
 	slices.Sort(names)
-	f.e.Dispatch(context.Background(), rows, gens(names...))
+	f.e.Dispatch(WithHost(context.Background(), "h"), rows, gens(names...))
 }
 
 type sent struct {
@@ -292,7 +293,7 @@ func TestDispatchTooManyChanges(t *testing.T) {
 		bnd2{conn: "c3", topic: "realtime:c", id: 1, table: "full"},
 	)
 	over := cap2(1, 'I', "messages", msgRow(1), "")
-	over.Total = 1001
+	over.Total = 5000
 	marker := domain.Captured{Seq: 2, Kind: 'X', Schema: "public", Table: "plain", Total: 1001}
 	f.run(over, marker)
 	s := f.sent()
@@ -303,7 +304,7 @@ func TestDispatchTooManyChanges(t *testing.T) {
 		if m.event != "system" || m.data["status"] != "error" || m.data["extension"] != "postgres_changes" {
 			t.Fatalf("bad push %+v", m)
 		}
-		if msg := m.data["message"].(string); !strings.HasPrefix(msg, "TooManyChanges: more than 1000 changes") || !strings.HasSuffix(msg, "refetch") {
+		if msg := m.data["message"].(string); msg != "TooManyChanges: 5000 changes in one transaction exceed max_changes_per_tx (1000); refetch" {
 			t.Fatalf("message %q", msg)
 		}
 	}
@@ -322,6 +323,16 @@ func TestDispatchTooManyChanges(t *testing.T) {
 		if !strings.Contains(prom.String(), want) {
 			t.Errorf("missing metric %s", want)
 		}
+	}
+}
+
+func TestDispatchTooManyChangesMarkerOnlyCountUnknown(t *testing.T) {
+	f := newDfix(t, bnd2{conn: "c1", topic: "realtime:a", id: 1, table: "plain"})
+	f.run(domain.Captured{Seq: 1, Kind: 'X', Schema: "public", Table: "plain", Total: 1001})
+	s := f.sent()
+	want := "TooManyChanges: more than 1000 changes in one transaction exceed max_changes_per_tx (1000); refetch"
+	if len(s) != 1 || s[0].data["message"] != want {
+		t.Fatalf("sent %+v", s)
 	}
 }
 
@@ -446,7 +457,7 @@ func TestDispatchRLSChunksPKs(t *testing.T) {
 		stmts = len(s)
 		return allowAllOrds(s), nil
 	}
-	f.e.Dispatch(context.Background(), rows, gens("messages"))
+	f.e.Dispatch(WithHost(context.Background(), "h"), rows, gens("messages"))
 	if stmts != 2 {
 		t.Fatalf("statements = %d, want 2", stmts)
 	}
@@ -493,11 +504,21 @@ func TestDispatchDeleteFilterSeesTrimmedOld(t *testing.T) {
 	if got := recipientConns(f.sent()); strings.Join(got, ",") != "c2" {
 		t.Fatalf("non-pk filter must not match with old: pk, got %v", got)
 	}
-	f2 := newDfix(t, bnd2{conn: "c1", topic: "realtime:a", id: 1, table: "full", filter: "room=eq.1", role: "service_role"})
-	f2.run(cap2(1, 'D', "full", "", old))
-	s := f2.sent()
-	if len(s) != 1 || len(s[0].data["old_record"].(map[string]any)) != 1 {
-		t.Fatalf("old: full filter matches on full row, payload trimmed on rls: %+v", s)
+}
+
+func TestRegressionRLSDeleteFilterSeesPKOnly(t *testing.T) {
+	old := `{"id":7,"body":"x","room":1}`
+	f := newDfix(t,
+		bnd2{conn: "c1", topic: "realtime:a", id: 1, table: "full", filter: "room=eq.1", role: "service_role"},
+		bnd2{conn: "c2", topic: "realtime:b", id: 1, table: "full", filter: "room=eq.2", role: "service_role"},
+		bnd2{conn: "c3", topic: "realtime:c", id: 1, table: "full", filter: "id=eq.7", role: "service_role"},
+	)
+	f.run(cap2(1, 'D', "full", "", old))
+	if got := recipientConns(f.sent()); strings.Join(got, ",") != "c3" {
+		t.Fatalf("a non-pk filter must not probe a hidden deleted row, got %v", got)
+	}
+	if old := f.sent()[0].data["old_record"].(map[string]any); len(old) != 1 {
+		t.Fatalf("old_record %v", old)
 	}
 }
 
@@ -533,22 +554,22 @@ func TestDispatchBindingCache(t *testing.T) {
 	if f.bindCall != 1 {
 		t.Fatalf("same gen must hit the cache, binding queries = %d", f.bindCall)
 	}
-	f.e.Dispatch(context.Background(), []domain.Captured{row}, []domain.Gen{{Schema: "public", Table: "plain", Gen: 2}})
+	f.e.Dispatch(WithHost(context.Background(), "h"), []domain.Captured{row}, []domain.Gen{{Schema: "public", Table: "plain", Gen: 2}})
 	if f.bindCall != 2 {
 		t.Fatalf("new gen must reload, binding queries = %d", f.bindCall)
 	}
-	f.e.Dispatch(context.Background(), []domain.Captured{row}, []domain.Gen{{Schema: "public", Table: "plain", Gen: 2}, {Schema: "*", Table: "*", Gen: 1}})
+	f.e.Dispatch(WithHost(context.Background(), "h"), []domain.Captured{row}, []domain.Gen{{Schema: "public", Table: "plain", Gen: 2}, {Schema: "*", Table: "*", Gen: 1}})
 	if f.bindCall != 3 {
 		t.Fatalf("a wildcard gen change must reload, binding queries = %d", f.bindCall)
 	}
 	now := time.Now().Add(6 * time.Second)
 	f.e.d.Now = func() time.Time { return now }
-	f.e.Dispatch(context.Background(), []domain.Captured{row}, []domain.Gen{{Schema: "public", Table: "plain", Gen: 2}, {Schema: "*", Table: "*", Gen: 1}})
+	f.e.Dispatch(WithHost(context.Background(), "h"), []domain.Captured{row}, []domain.Gen{{Schema: "public", Table: "plain", Gen: 2}, {Schema: "*", Table: "*", Gen: 1}})
 	if f.bindCall != 4 {
 		t.Fatalf("lease cache ttl is 5s, binding queries = %d", f.bindCall)
 	}
-	f.e.Dispatch(context.Background(), []domain.Captured{row}, nil)
-	f.e.Dispatch(context.Background(), []domain.Captured{row}, nil)
+	f.e.Dispatch(WithHost(context.Background(), "h"), []domain.Captured{row}, nil)
+	f.e.Dispatch(WithHost(context.Background(), "h"), []domain.Captured{row}, nil)
 	if f.bindCall != 6 {
 		t.Fatalf("no gens means no caching, binding queries = %d", f.bindCall)
 	}
@@ -565,7 +586,7 @@ func TestDispatchBindingQueryFailureIsSwallowed(t *testing.T) {
 
 func TestDispatchEmptyAndNilConfig(t *testing.T) {
 	f := newDfix(t)
-	f.e.Dispatch(context.Background(), nil, nil)
+	f.e.Dispatch(WithHost(context.Background(), "h"), nil, nil)
 	f.cfg = nil
 	f.run(cap2(1, 'I', "plain", msgRow(1), ""))
 	if f.bindCall != 0 {
@@ -608,5 +629,50 @@ func TestDispatchStampsMissingTimestamp(t *testing.T) {
 	s := f.sent()
 	if len(s) != 1 || strings.HasPrefix(s[0].data["commit_timestamp"].(string), "0001") {
 		t.Fatalf("%+v", s)
+	}
+}
+
+func TestDispatchCacheSkippedWithoutHost(t *testing.T) {
+	f := newDfix(t, bnd2{conn: "c1", topic: "realtime:a", id: 1, table: "plain"})
+	row := cap2(1, 'I', "plain", msgRow(1), "")
+	f.e.Dispatch(context.Background(), []domain.Captured{row}, gens("plain"))
+	f.e.Dispatch(context.Background(), []domain.Captured{row}, gens("plain"))
+	if f.bindCall != 2 || len(f.e.disp.bindings) != 0 {
+		t.Fatalf("empty host must not use the cache: queries=%d entries=%d", f.bindCall, len(f.e.disp.bindings))
+	}
+}
+
+func TestDispatchCacheIsolatedPerHost(t *testing.T) {
+	f := newDfix(t, bnd2{conn: "c1", topic: "realtime:a", id: 1, table: "plain"})
+	row := cap2(1, 'I', "plain", msgRow(1), "")
+	for _, h := range []string{"a.example", "b.example", "a.example", "b.example"} {
+		f.e.Dispatch(WithHost(context.Background(), h), []domain.Captured{row}, gens("plain"))
+	}
+	if f.bindCall != 2 {
+		t.Fatalf("each host loads once, queries = %d", f.bindCall)
+	}
+	f.bind = nil
+	f.e.Dispatch(WithHost(context.Background(), "a.example"), []domain.Captured{row}, gens("plain"))
+	f.sender.batches = nil
+	f.e.Dispatch(WithHost(context.Background(), "c.example"), []domain.Captured{row}, gens("plain"))
+	if len(f.sent()) != 0 || f.bindCall != 3 {
+		t.Fatal("a third host must not see another host's cached bindings")
+	}
+}
+
+func TestDispatchUnsafePKTypeDeniedAndLoggedOnce(t *testing.T) {
+	f := newDfix(t, bnd2{conn: "c1", topic: "realtime:a", user: testUA, id: 1})
+	var logs strings.Builder
+	f.e.d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	m := f.cfg.Tables["messages"]
+	m.Fields = []domain.Field{{Name: "id", Type: `weird"type`, PrimaryKey: true}, {Name: "body", Type: "text"}}
+	f.cfg.Tables["messages"] = m
+	f.run(cap2(1, 'I', "messages", msgRow(1), ""))
+	f.run(cap2(2, 'I', "messages", msgRow(1), ""))
+	if len(f.sent()) != 0 {
+		t.Fatal("unprobeable pk must fail closed")
+	}
+	if n := strings.Count(logs.String(), "unsupported primary key type"); n != 1 || !strings.Contains(logs.String(), "messages") {
+		t.Fatalf("want one warning naming the table, got %d: %s", n, logs.String())
 	}
 }
