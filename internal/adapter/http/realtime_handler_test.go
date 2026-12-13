@@ -417,3 +417,35 @@ func TestShutdownDrainsHub(t *testing.T) {
 		t.Fatal("socket not closed by shutdown")
 	}
 }
+
+func respondLog(t *testing.T, reqCtx context.Context, err error) (code int, logs string) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/realtime/v1/_events", nil).WithContext(reqCtx)
+	var buf bytes.Buffer
+	respond(c, slog.New(slog.NewTextHandler(&buf, nil)), "event", "localhost", nil, err)
+	return w.Code, buf.String()
+}
+
+func TestRespondClientGoneIsNotWarned(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	dbErr := &domain.DatabaseError{Op: "tx_exec", Err: context.Canceled}
+	code, logs := respondLog(t, ctx, dbErr)
+	if code != http.StatusInternalServerError {
+		t.Fatalf("code = %d", code)
+	}
+	if strings.Contains(logs, "level=WARN") {
+		t.Fatalf("canceled request logged a warning: %s", logs)
+	}
+}
+
+func TestRespondEngineErrorStillWarns(t *testing.T) {
+	dbErr := &domain.DatabaseError{Op: "tx_exec", Err: fmt.Errorf("boom")}
+	code, logs := respondLog(t, context.Background(), dbErr)
+	if code != http.StatusInternalServerError || !strings.Contains(logs, "level=WARN") {
+		t.Fatalf("code=%d logs=%s", code, logs)
+	}
+}

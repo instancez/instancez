@@ -244,6 +244,9 @@ func respond(c *gin.Context, logger *slog.Logger, what, host string, res any, er
 	switch {
 	case errors.Is(err, realtime.ErrContractVersion):
 		abortVersion(c)
+	case err != nil && c.Request.Context().Err() != nil:
+		logger.Debug("realtime "+what+" canceled", "host", host)
+		c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
 	case err != nil:
 		logger.Warn("realtime "+what+" failed", "host", host, "reason", "engine_error", "error_type", fmt.Sprintf("%T", err))
 		c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
