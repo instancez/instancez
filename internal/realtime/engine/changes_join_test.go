@@ -136,8 +136,8 @@ func TestBindingErrorMessages(t *testing.T) {
 
 func TestBindingIDStable(t *testing.T) {
 	a := BindingID("*", "public", "todos", "id=eq.1", nil)
-	if a != BindingID("*", "public", "todos", "id=eq.1", nil) || a != BindingID("*", "public", "todos", "id=eq.1", []string{}) {
-		t.Fatal("id must be deterministic and treat empty select as nil")
+	if a != BindingID("*", "public", "todos", "id=eq.1", nil) {
+		t.Fatal("id must be deterministic")
 	}
 	for _, other := range []int{
 		BindingID("INSERT", "public", "todos", "id=eq.1", nil), BindingID("*", "other", "todos", "id=eq.1", nil),
@@ -151,19 +151,14 @@ func TestBindingIDStable(t *testing.T) {
 
 func TestBindingIDNeverZero(t *testing.T) {
 	const max = 1<<27 - 1
-	seen := 0
 	for i := range 200000 {
 		id := BindingID("*", "public", fmt.Sprintf("t%d", i), "", nil)
 		if id < 1 || id > max {
 			t.Fatalf("id %d out of 1..%d", id, max)
 		}
-		seen++
 	}
 	if id := BindingID("", "", "", "", nil); id < 1 || id > max {
 		t.Fatalf("empty binding id %d", id)
-	}
-	if seen == 0 {
-		t.Fatal("no ids")
 	}
 }
 
@@ -249,7 +244,7 @@ func TestBindingWildcardTableAndSchema(t *testing.T) {
 		ins("*", "other", "*"),
 		ins("*", "*", "*"),
 		ins("INSERT", "*", "todos2"),
-		bnd{"event": "*", "schema": "*", "table": "*", "select": []string{"id"}},
+		bnd{"event": "*", "schema": "other", "table": "todos2", "select": []string{"id"}},
 	)
 	status, resp := replyOf(t, res)
 	if status != "ok" || pgSystem(t, res)["status"] != "ok" {
@@ -260,7 +255,7 @@ func TestBindingWildcardTableAndSchema(t *testing.T) {
 	for _, r := range rows {
 		got = append(got, [2]string{r["schema_name"].(string), r["table_name"].(string)})
 	}
-	want := [][2]string{{"public", "*"}, {"other", "*"}, {"*", "*"}, {"*", "todos2"}, {"*", "*"}}
+	want := [][2]string{{"public", "*"}, {"other", "*"}, {"*", "*"}, {"*", "todos2"}, {"other", "todos2"}}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("stored %v want %v", got, want)
 	}
@@ -275,6 +270,11 @@ func TestBindingWildcardFilterNeedsColumnOnEveryTable(t *testing.T) {
 	res := f.joinBindings(false, bnd{"event": "*", "schema": "other", "table": "*", "filter": "body=eq.x"})
 	if sys := pgSystem(t, res); sys["status"] != "error" || sys["message"] != "invalid column for filter body" {
 		t.Fatalf("system = %v", sys)
+	}
+	f = newFix(t)
+	res = f.joinBindings(false, bnd{"event": "*", "schema": "*", "table": "*", "select": []string{"id"}})
+	if sys := pgSystem(t, res); sys["status"] != "error" || sys["message"] != "invalid column for select id" {
+		t.Fatalf("int8 vs uuid id must be rejected: %v", sys)
 	}
 	f = newFix(t)
 	res = f.joinBindings(false, bnd{"event": "*", "schema": "*", "table": "todos2", "select": []string{"id"}})
@@ -380,11 +380,33 @@ func TestBindingStoreFailurePropagates(t *testing.T) {
 	}
 }
 
+func TestBindingMixedColumnTypesRejected(t *testing.T) {
+	f := newFix(t)
+	f.cfg = bindingsCfg()
+	f.cfg.Tables["notes"] = domain.Table{Schema: "other", Realtime: &domain.TableRealtime{}, Fields: []domain.Field{{Name: "id", Type: "bigint", PrimaryKey: true}}}
+	f.cfg.Tables["tags"] = domain.Table{Schema: "other", Realtime: &domain.TableRealtime{}, Fields: []domain.Field{{Name: "id", Type: "text", PrimaryKey: true}}}
+	res := f.event(joinEv(testPK, "realtime:room", map[string]any{"config": map[string]any{"postgres_changes": []bnd{
+		{"event": "*", "schema": "other", "table": "*", "filter": "id=eq.1"}}}}))
+	if sys := pgSystem(t, res); sys["status"] != "error" || sys["message"] != "invalid column for filter id" || len(f.stored()) != 0 {
+		t.Fatalf("system = %v", sys)
+	}
+}
+
+func TestBindingParseErrorTruncated(t *testing.T) {
+	f := newFix(t)
+	f.cfg = bindingsCfg()
+	res := f.event(joinEv(testPK, "realtime:room", map[string]any{"config": map[string]any{"postgres_changes": []any{strings.Repeat("x", 5000)}}}))
+	msg, _ := pgSystem(t, res)["message"].(string)
+	if len(msg) == 0 || len(msg) > 400 || !strings.HasSuffix(msg, "...") {
+		t.Fatalf("message len %d", len(msg))
+	}
+}
+
 func TestTypnameOf(t *testing.T) {
 	for in, want := range map[string]string{
 		"BIGSERIAL": "int8", "bigint": "int8", "serial": "int4", "integer": "int4", "int": "int4", "smallint": "int2",
 		"boolean": "bool", "text": "text", "VARCHAR(20)": "varchar", "uuid": "uuid", "timestamptz": "timestamptz",
-		"timestamp with time zone": "timestamptz", "numeric(10,2)": "numeric", "double precision": "float8",
+		"timestamp with time zone": "timestamptz", "numeric(10,2)": "numeric", "double precision": "float8", "float": "float8",
 		"real": "float4", "jsonb": "jsonb", "text[]": "_text", "bigint[]": "_int8", "geometry": "geometry",
 	} {
 		if got := typnameOf(in); got != want {

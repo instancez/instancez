@@ -31,9 +31,6 @@ func RegisterChanges(e *Engine) { e.OnJoin(e.joinChanges) }
 
 // BindingID is stable per binding and always in 1..2^27-1, so clients can test it for truthiness.
 func BindingID(event, schema, table, filter string, sel []string) int {
-	if len(sel) == 0 {
-		sel = nil
-	}
 	b, _ := json.Marshal(struct {
 		Event  string   `json:"event"`
 		Schema string   `json:"schema"`
@@ -62,13 +59,6 @@ type bindingRow struct {
 	TableName  string   `json:"table_name"`
 	Filter     string   `json:"filter"`
 	Columns    []string `json:"columns"`
-}
-
-func deref0(s *string) string {
-	if s == nil {
-		return ""
-	}
-	return *s
 }
 
 func (b bindingIn) echo(id int) map[string]any {
@@ -128,24 +118,19 @@ func (e *Engine) validateBindings(raw []json.RawMessage) (echo []map[string]any,
 	if e.d.Config != nil {
 		cfg = e.d.Config()
 	}
-	decoded := true
 	for i, r := range raw {
 		var b bindingIn
 		if err := json.Unmarshal(r, &b); err != nil || string(r) == "null" {
-			decoded = false
-			if msg == "" {
-				msg = "Error parsing `postgres_changes` params: " + string(r)
-			}
-			continue
+			return nil, nil, "Error parsing `postgres_changes` params: " + truncate(string(r), 256)
 		}
-		schema, table := deref0(b.Schema), deref0(b.Table)
+		schema, table := deref(b.Schema), deref(b.Table)
 		if b.Table == nil || table == "" {
 			table = "*"
 		}
 		if len(b.Select) == 0 {
 			b.Select = nil
 		}
-		filter := deref0(b.Filter)
+		filter := deref(b.Filter)
 		id := BindingID(b.Event, schema, table, filter, b.Select)
 		echo = append(echo, b.echo(id))
 		rows = append(rows, bindingRow{Ord: i, ID: id, Event: b.Event, SchemaName: schema, TableName: table, Filter: filter, Columns: b.Select})
@@ -153,13 +138,17 @@ func (e *Engine) validateBindings(raw []json.RawMessage) (echo []map[string]any,
 			msg = checkBinding(cfg, b, schema, table, filter)
 		}
 	}
-	if !decoded {
-		echo = nil
-	}
 	if msg != "" {
 		rows = nil
 	}
 	return echo, rows, msg
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return strings.ToValidUTF8(s[:n], "") + "..."
 }
 
 func checkBinding(cfg *domain.Config, b bindingIn, schema, table, filter string) string {
@@ -177,21 +166,19 @@ func checkBinding(cfg *domain.Config, b bindingIn, schema, table, filter string)
 		resolve = domain.ResolverOver(cfg.Tables)
 	}
 	colType := func(col string) (string, bool) {
-		if len(tables) == 0 {
-			return "", false
-		}
 		var typ string
 		for i, t := range tables {
 			f, ok := t.GetField(col)
 			if !ok {
 				return "", false
 			}
-			// ponytail: wildcard scopes use the first table's column type.
-			if i == 0 {
-				typ = typnameOf(domain.EffectiveType(f, resolve))
+			ft := typnameOf(domain.EffectiveType(f, resolve))
+			if i > 0 && ft != typ {
+				return "", false
 			}
+			typ = ft
 		}
-		return typ, true
+		return typ, len(tables) > 0
 	}
 	if _, err := ParseFilter(filter, colType); err != nil {
 		return err.Error()
@@ -206,7 +193,7 @@ func checkBinding(cfg *domain.Config, b bindingIn, schema, table, filter string)
 
 func unableToSubscribe(b bindingIn, schema, table string) string {
 	filters, sel := "[]", "nil"
-	if f := deref0(b.Filter); f != "" {
+	if f := deref(b.Filter); f != "" {
 		filters = "[" + f + "]"
 	}
 	if b.Select != nil {
@@ -247,11 +234,11 @@ func typnameOf(sqlType string) string {
 		t = strings.TrimSpace(t[:i])
 	}
 	switch t {
-	case "bigint", "bigserial", "serial8":
+	case "bigint", "bigserial":
 		return "int8"
-	case "integer", "int", "serial", "serial4":
+	case "integer", "int", "serial":
 		return "int4"
-	case "smallint", "smallserial", "serial2":
+	case "smallint", "smallserial":
 		return "int2"
 	case "boolean":
 		return "bool"
@@ -259,7 +246,7 @@ func typnameOf(sqlType string) string {
 		return "timestamptz"
 	case "timestamp without time zone":
 		return "timestamp"
-	case "double precision":
+	case "double precision", "float":
 		return "float8"
 	case "real":
 		return "float4"
