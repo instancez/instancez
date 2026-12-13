@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -368,7 +367,7 @@ func (c *Conn) process(m phx.Msg) {
 			c.replyError(m, `{"reason":"unmatched topic"}`)
 			return
 		}
-		if limit := cmp.Or(g.Limits.MaxPayload, c.maxPayload); limit > 0 && payloadSize(m) > limit {
+		if limit := c.payloadLimit(g); limit > 0 && payloadSize(m) > limit {
 			c.hub.metrics.Inc("instancez_realtime_rate_limited_total", "payload")
 			if g.Ack {
 				c.replyError(m, `{"error":"payload_size_exceeded"}`)
@@ -382,12 +381,8 @@ func (c *Conn) process(m phx.Msg) {
 			}
 		}
 		if c.hub.filter.Load() != nil {
-			fm, handled := c.fastPrepare(m)
-			if handled {
-				return
-			}
-			if fm != nil {
-				c.hub.fastSend(c, fm)
+			if fm := c.fastPrepare(m); fm != nil {
+				c.fastDeliver(fm)
 				return
 			}
 		}

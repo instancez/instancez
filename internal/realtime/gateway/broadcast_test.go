@@ -15,6 +15,33 @@ import (
 	"github.com/instancez/instancez/internal/realtime/phx"
 )
 
+func TestFastPathInvalidFramesSpendTokens(t *testing.T) {
+	r := newRig(t, withClock())
+	g := fastGrant
+	g.Ack = true
+	s := r.conn("a.example.com", "s", phx.V2, g)
+	for i := 0; i < int(bucketBurst); i++ {
+		if !r.send(s, jsonBC(room, "1", "", "{}")) {
+			t.Fatalf("invalid frame %d not rejected inline", i)
+		}
+	}
+	if len(s.frames()) != int(bucketBurst) {
+		t.Fatal("burst replies missing")
+	}
+	if r.send(s, jsonBC(room, "1", "", "{}")) || len(s.frames()) != 0 {
+		t.Fatal("invalid frames over the bucket must queue, not reply")
+	}
+	t.Run("queued frames keep reply order", func(t *testing.T) {
+		r.e.clk.Advance(time.Second)
+		s.qmu.Lock()
+		s.queue = append(s.queue, phx.Msg{})
+		s.qmu.Unlock()
+		if r.send(s, jsonBC(room, "1", "", "{}")) || len(s.frames()) != 0 {
+			t.Fatal("error reply overtook the queue")
+		}
+	})
+}
+
 const room = "realtime:room"
 
 var fastGrant = realtime.Grant{Read: true, Write: true, Fanout: "local"}
@@ -125,6 +152,9 @@ func TestFastPathEligibility(t *testing.T) {
 		{"no write", func(g *realtime.Grant) { g.Write = false }, "", false},
 		{"persist true", func(*realtime.Grant) {}, `{"persist":true}`, false},
 		{"persist ttl", func(*realtime.Grant) {}, `{"persist":{"ttl":5}}`, false},
+		{"persist escaped key", func(*realtime.Grant) {}, `{"pers\u0069st":true}`, false},
+		{"persist garbage meta", func(*realtime.Grant) {}, `[1`, false},
+		{"other meta", func(*realtime.Grant) {}, `{"x":1}`, true},
 		{"persist false", func(*realtime.Grant) {}, `{"persist":false}`, false},
 		{"fanout serve", func(g *realtime.Grant) { g.Fanout = "serve" }, "", false},
 		{"fanout unset", func(g *realtime.Grant) { g.Fanout = "" }, "", false},
@@ -149,6 +179,16 @@ func TestFastPathEligibility(t *testing.T) {
 			}
 		})
 	}
+	t.Run("persist inside json payload meta", func(t *testing.T) {
+		r := newRig(t)
+		s := r.conn("a.example.com", "s", phx.V2, fastGrant)
+		rx := r.conn("a.example.com", "r", phx.V2, readGrant())
+		m := jsonBC(room, "1", "e", "{}")
+		m.Payload = json.RawMessage(`{"type":"broadcast","event":"e","payload":{},"meta":{"persist":{"ttl":5}}}`)
+		if r.send(s, m) || len(rx.frames()) != 0 {
+			t.Error("persist in payload.meta took the fast path")
+		}
+	})
 	t.Run("no grant", func(t *testing.T) {
 		r := newRig(t)
 		s := fakeConn(r.h, "a.example.com", "s", phx.V2)
@@ -343,8 +383,8 @@ func TestFastPathEncodesOncePerVsn(t *testing.T) {
 			})
 		}
 		small, large := measure(5), measure(200)
-		// deliver's metrics calls cost 2 allocs each; an encode per recipient would make it 3
-		if perRecipient := (large - small) / 195; perRecipient > 2.5 {
+		// deliver metrics cost 2 allocs per recipient; an encode would make it 3
+		if perRecipient := (large - small) / 195; perRecipient > 2.2 {
 			t.Errorf("%.2f allocs per recipient (%v for 5, %v for 200)", perRecipient, small, large)
 		}
 	})

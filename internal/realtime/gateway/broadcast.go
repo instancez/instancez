@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"bytes"
 	"cmp"
 	"encoding/json"
 	"time"
@@ -26,14 +25,11 @@ type fastMsg struct {
 // FastPath fans local broadcasts out in-process; anything it cannot prove safe goes to serve.
 func FastPath(h *Hub) BroadcastFilter {
 	return func(c *Conn, m phx.Msg) bool {
-		fm, handled := c.fastPrepare(m)
-		if handled {
-			return true
-		}
+		fm := c.fastPrepare(m)
 		if fm == nil || !c.tryInline() {
 			return false
 		}
-		h.fastSend(c, fm)
+		c.fastDeliver(fm)
 		return true
 	}
 }
@@ -46,25 +42,23 @@ func (c *Conn) tryInline() bool {
 }
 
 func (b *bucket) tryTake(now time.Time) bool {
-	tokens := min(bucketBurst, b.tokens+now.Sub(b.last).Seconds()*bucketRate)
-	b.last = now
-	if tokens < 1 {
-		b.tokens = tokens
+	prev := *b
+	if b.take(now) > 0 {
+		*b = prev
 		return false
 	}
-	b.tokens = tokens - 1
 	return true
 }
 
 func (c *Conn) payloadLimit(g realtime.Grant) int { return cmp.Or(g.Limits.MaxPayload, c.maxPayload) }
 
-// fastPrepare returns a fastMsg when the frame may take the fast path; handled is true when it was rejected locally.
-func (c *Conn) fastPrepare(m phx.Msg) (fm *fastMsg, handled bool) {
+// fastPrepare returns a fastMsg when the frame is eligible for the fast path.
+func (c *Conn) fastPrepare(m phx.Msg) *fastMsg {
 	g, _, ok := c.grantRef(m.Topic)
 	if !ok || !g.Write || g.Fanout != "local" || (g.Exp > 0 && g.Exp <= c.hub.cfg.Now().Unix()) {
-		return nil, false
+		return nil
 	}
-	fm = &fastMsg{topic: m.Topic, grant: g, msg: m}
+	fm := &fastMsg{topic: m.Topic, grant: g, msg: m}
 	var meta []byte
 	if b := m.Bin; b != nil {
 		fm.event, fm.payload, fm.isJSON, meta = b.UserEvent, b.Payload, b.JSON, b.Meta
@@ -75,26 +69,44 @@ func (c *Conn) fastPrepare(m phx.Msg) (fm *fastMsg, handled bool) {
 			Meta    json.RawMessage `json:"meta"`
 		}
 		if json.Unmarshal(m.Payload, &p) != nil {
-			return nil, false
+			return nil
 		}
 		fm.event, fm.payload, fm.isJSON, meta = p.Event, p.Payload, true, p.Meta
 		if len(fm.payload) == 0 {
 			fm.payload = []byte("null")
 		}
 	}
-	if bytes.Contains(meta, []byte(`"persist"`)) {
-		return nil, false
+	if hasPersist(meta) {
+		return nil
 	}
+	return fm
+}
+
+// hasPersist is true for any meta that names persist or cannot be read.
+func hasPersist(meta []byte) bool {
+	if len(meta) == 0 || string(meta) == "null" {
+		return false
+	}
+	var keys map[string]json.RawMessage
+	if json.Unmarshal(meta, &keys) != nil {
+		return true
+	}
+	_, ok := keys["persist"]
+	return ok
+}
+
+// fastDeliver rejects invalid frames locally and fans out the rest.
+func (c *Conn) fastDeliver(fm *fastMsg) {
 	if n := len(fm.event); n == 0 || n > maxEventLen {
 		c.fastReject(fm, `{"error":"invalid_event"}`)
-		return nil, true
+		return
 	}
-	if limit := c.payloadLimit(g); limit > 0 && payloadSize(m) > limit {
+	if limit := c.payloadLimit(fm.grant); limit > 0 && payloadSize(fm.msg) > limit {
 		c.hub.metrics.Inc("instancez_realtime_rate_limited_total", "payload")
 		c.fastReject(fm, `{"error":"payload_size_exceeded"}`)
-		return nil, true
+		return
 	}
-	return fm, false
+	c.hub.fastSend(c, fm)
 }
 
 func (c *Conn) fastReject(fm *fastMsg, response string) {
