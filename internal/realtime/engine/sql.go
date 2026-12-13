@@ -12,17 +12,6 @@ const (
   extract(epoch FROM token_exp)::bigint AS token_exp, self, ack, presence_enabled
 FROM realtime.subscriptions WHERE conn_id = $1 AND topic = $2`
 
-	sqlBumpBindingGen = `WITH d AS (DELETE FROM realtime.bindings WHERE conn_id = $1 AND topic = ANY($2::text[]) RETURNING schema_name, table_name)
-INSERT INTO realtime.binding_gen (schema_name, table_name)
-SELECT DISTINCT schema_name, table_name FROM d
-ON CONFLICT (schema_name, table_name) DO UPDATE SET gen = realtime.binding_gen.gen + 1`
-
-	sqlDeletePresence = `DELETE FROM realtime.presence WHERE conn_id = $1 AND topic = ANY($2::text[])
-RETURNING topic, key, phx_ref, meta::text AS meta`
-
-	sqlDeleteSubs = `DELETE FROM realtime.subscriptions WHERE conn_id = $1 AND topic = ANY($2::text[])
-RETURNING topic, private, join_ref`
-
 	sqlInsertSub = `INSERT INTO realtime.subscriptions
   (conn_id, topic, private, join_ref, gateway_id, boot, vsn, role, user_id, email, claims, token_exp,
    self, ack, presence_enabled, presence_key, can_read, can_write, can_persist, can_presence_read, can_presence_write)
@@ -34,13 +23,14 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, '')::uuid, NULLIF($10, ''), $
   can_read = $8, can_write = $9, can_persist = $10, can_presence_read = $11, can_presence_write = $12
 WHERE conn_id = $1 AND topic = $2 AND join_ref = $13`
 
+	// ponytail: a clock stepping back across a restart is ignored until the old lease expires (60 s), then self-heals.
 	sqlUpsertGateway = `INSERT INTO realtime.gateways (id, boot, url, lease_expires)
 VALUES ($1, $2, $3, now() + interval '60 seconds')
 ON CONFLICT (id) DO UPDATE SET boot = EXCLUDED.boot, url = EXCLUDED.url,
   lease_expires = greatest(realtime.gateways.lease_expires, EXCLUDED.lease_expires)
-WHERE realtime.gateways.boot <= EXCLUDED.boot OR realtime.gateways.lease_expires < now()`
+WHERE realtime.gateways.boot COLLATE "C" <= EXCLUDED.boot COLLATE "C" OR realtime.gateways.lease_expires < now()`
 
-	sqlExpireGateways = `DELETE FROM realtime.gateways WHERE lease_expires < now() - interval '10 minutes'`
+	sqlExpireGateways = `DELETE FROM realtime.gateways WHERE lease_expires < now() - interval '10 minutes' RETURNING id`
 
 	sqlMaintain = `SELECT realtime.maintain()`
 
@@ -64,15 +54,15 @@ WHERE s.conn_id IS NULL`
 
 	sqlGatewayTopics = `SELECT DISTINCT topic, private FROM realtime.subscriptions WHERE gateway_id = $1 AND boot = $2`
 
-	sqlBumpBindingGenPairs = `WITH d AS (DELETE FROM realtime.bindings WHERE (conn_id, topic) IN (SELECT * FROM unnest($1::text[], $2::text[])) RETURNING schema_name, table_name)
+	sqlBumpBindingGen = `WITH d AS (DELETE FROM realtime.bindings WHERE (conn_id, topic) IN (SELECT * FROM unnest($1::text[], $2::text[])) RETURNING schema_name, table_name)
 INSERT INTO realtime.binding_gen (schema_name, table_name)
 SELECT DISTINCT schema_name, table_name FROM d
 ON CONFLICT (schema_name, table_name) DO UPDATE SET gen = realtime.binding_gen.gen + 1`
 
-	sqlDeletePresencePairs = `DELETE FROM realtime.presence WHERE (conn_id, topic) IN (SELECT * FROM unnest($1::text[], $2::text[]))
+	sqlDeletePresence = `DELETE FROM realtime.presence WHERE (conn_id, topic) IN (SELECT * FROM unnest($1::text[], $2::text[]))
 RETURNING conn_id, topic, key, phx_ref, meta::text AS meta`
 
-	sqlDeleteSubsPairs = `DELETE FROM realtime.subscriptions WHERE (conn_id, topic) IN (SELECT * FROM unnest($1::text[], $2::text[]))
+	sqlDeleteSubs = `DELETE FROM realtime.subscriptions WHERE (conn_id, topic) IN (SELECT * FROM unnest($1::text[], $2::text[]))
 RETURNING conn_id, topic, private, join_ref`
 
 	sqlRecipientGateways = `SELECT s.conn_id, s.topic, s.gateway_id, g.url FROM realtime.subscriptions s

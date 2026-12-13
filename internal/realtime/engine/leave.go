@@ -45,7 +45,7 @@ func (e *Engine) dropTx(ctx context.Context, tx domain.Tx, conn string, keys []T
 	if err != nil {
 		return nil, nil, err
 	}
-	deleted, err := e.deleteSubs(ctx, tx, conn, topicsOf(keys))
+	deleted, err := e.deletePairs(ctx, tx, repeat(conn, len(keys)), topicsOf(keys))
 	if err != nil {
 		return nil, nil, err
 	}

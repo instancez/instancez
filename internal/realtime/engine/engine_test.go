@@ -1057,8 +1057,8 @@ func TestDisconnect(t *testing.T) {
 		f := newFix(t)
 		f.connTopics = []map[string]any{{"topic": "realtime:b", "private": true}, {"topic": "realtime:a", "private": false}}
 		f.deleted = []map[string]any{
-			{"topic": "realtime:b", "private": true, "join_ref": "2"},
-			{"topic": "realtime:a", "private": false, "join_ref": "1"},
+			{"conn_id": "c1", "topic": "realtime:b", "private": true, "join_ref": "2"},
+			{"conn_id": "c1", "topic": "realtime:a", "private": false, "join_ref": "1"},
 		}
 		var got []DeletedSub
 		f.e.OnLeave(func(_ context.Context, _ domain.Tx, d []DeletedSub) []realtime.Outbound {

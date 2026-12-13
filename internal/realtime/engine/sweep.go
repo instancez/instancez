@@ -56,16 +56,21 @@ func (e *Engine) MaybeMaintain(ctx context.Context) {
 func (e *Engine) sweep(ctx context.Context, callerGW string) {
 	if _, err := e.reap(ctx, callerGW, reapQuery{sql: sqlDeadRows, rest: []any{""}}); err != nil {
 		e.d.Logger.Warn("realtime sweep failed", "host", hostOf(ctx), "err", err)
-		return
 	}
-	n, err := e.execCount(ctx, sqlExpireGateways)
+	rows, err := e.query(ctx, sqlExpireGateways)
 	if err != nil {
 		e.d.Logger.Warn("realtime gateway expiry failed", "host", hostOf(ctx), "err", err)
 		return
 	}
-	if n > 0 {
-		e.d.Metrics.Add("instancez_realtime_gateway_leases_expired_total", n)
+	if len(rows) == 0 {
+		return
 	}
+	e.d.Metrics.Add("instancez_realtime_gateway_leases_expired_total", int64(len(rows)))
+	e.mu.Lock()
+	for _, r := range rows {
+		delete(e.boots, str(r["id"]))
+	}
+	e.mu.Unlock()
 }
 
 func (e *Engine) execCount(ctx context.Context, sql string, args ...any) (n int64, err error) {
@@ -135,9 +140,11 @@ func (e *Engine) reapBatch(ctx context.Context, callerGW string, q reapQuery, ca
 		if err != nil {
 			return err
 		}
-		dead := make([]map[string]any, len(rows))
-		copy(dead, rows)
-		gone, err := e.deletePairs(ctx, tx, dead)
+		dc, dt := make([]string, len(rows)), make([]string, len(rows))
+		for i, r := range rows {
+			dc[i], dt[i] = str(r["conn_id"]), str(r["topic"])
+		}
+		gone, err := e.deletePairs(ctx, tx, dc, dt)
 		if err != nil {
 			return err
 		}

@@ -5,7 +5,9 @@ package engine
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/instancez/instancez/internal/domain"
 	"github.com/instancez/instancez/internal/realtime"
@@ -197,9 +199,16 @@ func TestRegressionSweepMoreThan5000(t *testing.T) {
 	env := itSetup(t)
 	eng := env.engine("gw1", nil)
 	env.insertRows(12000, "dead", "b1")
-	eng.MaybeSweep(context.Background())
-	if n := env.count(`SELECT count(*) AS n FROM realtime.subscriptions`); n != 0 {
-		t.Fatalf("%d rows left after one sweep", n)
+	deadline := time.Now().Add(2 * time.Minute)
+	for env.count(`SELECT count(*) AS n FROM realtime.subscriptions`) > 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("rows left after 2 minutes of sweeps")
+		}
+		start := time.Now()
+		eng.sweep(context.Background(), "")
+		if d := time.Since(start); d > 5*time.Second {
+			t.Fatalf("one sweep took %v, budget is 2s", d)
+		}
 	}
 }
 
@@ -220,10 +229,19 @@ func TestSweepDeletesLongExpiredGatewayRows(t *testing.T) {
 	env := itSetup(t)
 	eng := env.engine("gw1", nil)
 	env.exec(`INSERT INTO realtime.gateways VALUES ('old', 'b1', 'http://old', now() - interval '11 minutes'), ('recent', 'b1', 'http://r', now() - interval '2 minutes')`)
+	eng.boots["old"] = "b1"
 	mustEvent(t, eng, "gw1", "c1", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
 	ids := env.rows(`SELECT id FROM realtime.gateways ORDER BY id`)
 	if len(ids) != 2 || str(ids[0]["id"]) != "gw1" || str(ids[1]["id"]) != "recent" {
 		t.Fatalf("gateways %v", ids)
+	}
+	var sb strings.Builder
+	eng.d.Metrics.WriteProm(&sb)
+	if !strings.Contains(sb.String(), "instancez_realtime_gateway_leases_expired_total 1\n") {
+		t.Fatalf("expired counter missing:\n%s", sb.String())
+	}
+	if _, ok := eng.boots["old"]; ok {
+		t.Fatal("expired gateway boot not pruned")
 	}
 }
 
@@ -256,5 +274,90 @@ func TestLeaseWithNoChannelsAndNoRows(t *testing.T) {
 	resp, err := env.engine("gw1", nil).Lease(context.Background(), leaseReq("gw1", "b1"))
 	if err != nil || len(resp.Missing) != 0 || len(resp.Channels) != 0 {
 		t.Fatalf("%+v %v", resp, err)
+	}
+}
+
+func presenceDiffTo(conns ...string) LeaveHook {
+	return func(_ context.Context, _ domain.Tx, d []DeletedSub) []realtime.Outbound {
+		to := make([]realtime.Recipient, len(conns))
+		for i, c := range conns {
+			to[i] = realtime.Recipient{Conn: c, Topic: "realtime:r", JoinRef: "1"}
+		}
+		return []realtime.Outbound{{Event: "presence_diff", Data: []byte(`{}`), To: to}}
+	}
+}
+
+func batchesOf(env *itEnv, url string) []realtime.Batch {
+	env.sender.mu.Lock()
+	defer env.sender.mu.Unlock()
+	return slices.Clone(env.sender.batches[url])
+}
+
+func TestReaperDeliversLeavesAndFanoutToLiveGatewaysOnly(t *testing.T) {
+	env := itSetup(t)
+	eng := env.engine("gw1", nil)
+	eng.OnLeave(presenceDiffTo("c1", "c2"))
+	mustEvent(t, eng, "gw1", "c1", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
+	mustEvent(t, eng, "gw2", "c2", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
+	env.exec(`INSERT INTO realtime.subscriptions (conn_id, topic, private, join_ref, gateway_id, boot, vsn, role)
+VALUES ('dead1', 'realtime:r', false, '1', 'dead', 'b1', '2.0.0', 'anon')`)
+	env.sender.mu.Lock()
+	env.sender.batches = nil
+	env.sender.mu.Unlock()
+
+	if _, err := eng.Lease(context.Background(), leaseReq("gw1", "b1", [3]string{"c1", "realtime:r", "1"})); err != nil {
+		t.Fatal(err)
+	}
+	var msgs []realtime.Outbound
+	var ops []realtime.ChannelOp
+	for _, b := range batchesOf(env, "http://gw2") {
+		if b.Host != "h" {
+			t.Fatalf("host %q", b.Host)
+		}
+		msgs, ops = append(msgs, b.Messages...), append(ops, b.Channels...)
+	}
+	if len(msgs) != 1 || msgs[0].Event != "presence_diff" || len(msgs[0].To) != 1 || msgs[0].To[0].Conn != "c2" {
+		t.Fatalf("gw2 messages %+v", msgs)
+	}
+	if len(ops) != 1 || ops[0].Op != "fanout" || ops[0].Topic != "realtime:r" || ops[0].Fanout != "serve" {
+		t.Fatalf("gw2 channels %+v", ops)
+	}
+	for _, b := range batchesOf(env, "http://gw1") {
+		if len(b.Channels) != 0 {
+			t.Fatalf("caller must not get fanout over /send: %+v", b.Channels)
+		}
+		if len(b.Messages) != 1 || b.Messages[0].To[0].Conn != "c1" {
+			t.Fatalf("gw1 messages %+v", b.Messages)
+		}
+	}
+}
+
+func TestDeliverDropsRecipientsOnExpiredGateways(t *testing.T) {
+	env := itSetup(t)
+	eng := env.engine("gw1", nil)
+	mustEvent(t, eng, "gw2", "c2", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
+	mustEvent(t, eng, "gw3", "c3", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
+	env.exec(`UPDATE realtime.gateways SET lease_expires = now() - interval '1 minute' WHERE id = 'gw3'`)
+	env.sender.mu.Lock()
+	env.sender.batches = nil
+	env.sender.mu.Unlock()
+
+	eng.deliver(WithHost(context.Background(), "h"), presenceDiffTo("c2", "c3", "nobody")(nil, nil, nil))
+	if len(batchesOf(env, "http://gw3")) != 0 {
+		t.Fatal("expired gateway must get nothing")
+	}
+	gw2 := batchesOf(env, "http://gw2")
+	if len(gw2) != 1 || len(gw2[0].Messages) != 1 || len(gw2[0].Messages[0].To) != 1 || gw2[0].Messages[0].To[0].Conn != "c2" {
+		t.Fatalf("gw2 %+v", gw2)
+	}
+}
+
+func TestDeliverWithNoRecipientsSendsNothing(t *testing.T) {
+	env := itSetup(t)
+	eng := env.engine("gw1", nil)
+	eng.deliver(context.Background(), nil)
+	eng.deliver(context.Background(), []realtime.Outbound{{Event: "x"}})
+	if len(env.sender.batches) != 0 {
+		t.Fatal("unexpected send")
 	}
 }

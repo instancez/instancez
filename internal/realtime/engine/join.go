@@ -232,7 +232,7 @@ func (e *Engine) joinTx(ctx context.Context, tx domain.Tx, ev realtime.Event, su
 	if err != nil {
 		return out, err
 	}
-	deleted, err := e.deleteSubs(ctx, tx, sub.Conn, []string{sub.Topic})
+	deleted, err := e.deletePairs(ctx, tx, []string{sub.Conn}, []string{sub.Topic})
 	if err != nil {
 		return out, err
 	}

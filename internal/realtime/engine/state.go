@@ -164,45 +164,15 @@ func sessionFor(role, userID, email string, claims map[string]any) domain.Sessio
 	return s
 }
 
-// deleteSubs removes a conn's rows for topics and returns them with their presence rows.
-func (e *Engine) deleteSubs(ctx context.Context, tx domain.Tx, conn string, topics []string) ([]DeletedSub, error) {
-	if _, err := tx.Exec(ctx, sqlBumpBindingGen, conn, topics); err != nil {
-		return nil, err
-	}
-	pres, err := tx.Query(ctx, sqlDeletePresence, conn, topics)
-	if err != nil {
-		return nil, err
-	}
-	byTopic := map[string]*PresenceRow{}
-	for _, p := range pres {
-		byTopic[str(p["topic"])] = &PresenceRow{Key: str(p["key"]), PhxRef: str(p["phx_ref"]), Meta: json.RawMessage(str(p["meta"]))}
-	}
-	subs, err := tx.Query(ctx, sqlDeleteSubs, conn, topics)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]DeletedSub, 0, len(subs))
-	for _, s := range subs {
-		t := str(s["topic"])
-		out = append(out, DeletedSub{Topic: t, Private: boolean(s["private"]), Conn: conn, JoinRef: str(s["join_ref"]), Presence: byTopic[t]})
-	}
-	return out, nil
-}
-
-// deletePairs removes the (conn_id, topic) rows given, with their bindings and presence.
-func (e *Engine) deletePairs(ctx context.Context, tx domain.Tx, rows []map[string]any) ([]DeletedSub, error) {
-	if len(rows) == 0 {
+// deletePairs removes the (conns[i], topics[i]) rows, with their bindings and presence.
+func (e *Engine) deletePairs(ctx context.Context, tx domain.Tx, conns, topics []string) ([]DeletedSub, error) {
+	if len(conns) == 0 {
 		return nil, nil
 	}
-	conns := make([]string, len(rows))
-	topics := make([]string, len(rows))
-	for i, r := range rows {
-		conns[i], topics[i] = str(r["conn_id"]), str(r["topic"])
-	}
-	if _, err := tx.Exec(ctx, sqlBumpBindingGenPairs, conns, topics); err != nil {
+	if _, err := tx.Exec(ctx, sqlBumpBindingGen, conns, topics); err != nil {
 		return nil, err
 	}
-	pres, err := tx.Query(ctx, sqlDeletePresencePairs, conns, topics)
+	pres, err := tx.Query(ctx, sqlDeletePresence, conns, topics)
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +180,7 @@ func (e *Engine) deletePairs(ctx context.Context, tx domain.Tx, rows []map[strin
 	for _, p := range pres {
 		byPair[[2]string{str(p["conn_id"]), str(p["topic"])}] = &PresenceRow{Key: str(p["key"]), PhxRef: str(p["phx_ref"]), Meta: json.RawMessage(str(p["meta"]))}
 	}
-	subs, err := tx.Query(ctx, sqlDeleteSubsPairs, conns, topics)
+	subs, err := tx.Query(ctx, sqlDeleteSubs, conns, topics)
 	if err != nil {
 		return nil, err
 	}
@@ -268,6 +238,14 @@ func topicsOf(keys []TopicKey) []string {
 	out := make([]string, len(keys))
 	for i, k := range keys {
 		out[i] = k.Topic
+	}
+	return out
+}
+
+func repeat(conn string, n int) []string {
+	out := make([]string, n)
+	for i := range out {
+		out[i] = conn
 	}
 	return out
 }

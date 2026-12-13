@@ -50,7 +50,7 @@ func TestMaybeSweepThrottledTo30s(t *testing.T) {
 func TestSweepWithNothingDeadTakesNoLocks(t *testing.T) {
 	f, _ := clockFix(t)
 	f.e.MaybeSweep(context.Background())
-	if f.db.ran(sqlLockTopics) != 0 || f.db.ran(sqlDeleteSubsPairs) != 0 {
+	if f.db.ran(sqlLockTopics) != 0 || f.db.ran(sqlDeleteSubs) != 0 {
 		t.Fatal("empty sweep must not lock or delete")
 	}
 }
