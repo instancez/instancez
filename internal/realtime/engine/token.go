@@ -49,14 +49,20 @@ func (e *Engine) accessToken(ctx context.Context, ev realtime.Event, sub *subRow
 	var (
 		gws     map[TopicKey][]gateway
 		updated bool
+		leaves  []realtime.Outbound
 	)
-	err = e.withTx(ctx, serviceSession, func(tx domain.Tx) error {
+	err = e.WithTopicLock(ctx, []TopicKey{key}, func(tx domain.Tx) error {
 		n, err := tx.Exec(ctx, sqlUpdateIdentity, sub.Conn, sub.Topic, id.session.Role, id.session.UserID, id.session.Email,
 			claimsJSON(id.claims), id.exp, caps.Read, caps.Write, caps.Persist, caps.PresenceRead, caps.PresenceWrite, sub.JoinRef)
 		if err != nil {
 			return err
 		}
 		updated = n > 0
+		if updated && !caps.PresenceWrite {
+			if leaves, err = e.dropPresenceTx(ctx, tx, sub.Sub); err != nil {
+				return err
+			}
+		}
 		var lerr error
 		gws, lerr = liveGateways(ctx, tx, []TopicKey{key})
 		return lerr
@@ -71,6 +77,7 @@ func (e *Engine) accessToken(ctx context.Context, ev realtime.Event, sub *subRow
 		Private: sub.Private, Read: caps.Read, Write: caps.Write, Presence: sub.PresenceEnabled,
 		Self: sub.Self, Ack: sub.Ack, Exp: id.exp, Vsn: sub.Vsn, Fanout: fanoutMode(len(gws[key])), Limits: e.limits(),
 	}
+	ok.Messages = append(ok.Messages, e.deliverFrom(ctx, ev.Gateway.ID, leaves)...)
 	ok.Channels = []realtime.ChannelOp{{Op: "set", Conn: sub.Conn, Topic: sub.Topic, JoinRef: sub.JoinRef, Grant: grant}}
 	return ok, nil
 }

@@ -210,47 +210,6 @@ func (e *Engine) joinPresence(ctx context.Context, tx domain.Tx, j *Join) error 
 	return nil
 }
 
-// leavePresence sends one presence_diff per topic with every leave in it.
-func (e *Engine) leavePresence(ctx context.Context, tx domain.Tx, deleted []DeletedSub) []realtime.Outbound {
-	var keys []TopicKey
-	leaves := map[TopicKey]map[string][]Meta{}
-	for _, d := range deleted {
-		if d.Presence == nil {
-			continue
-		}
-		k := TopicKey{d.Topic, d.Private}
-		if leaves[k] == nil {
-			leaves[k] = map[string][]Meta{}
-			keys = append(keys, k)
-		}
-		leaves[k][d.Presence.Key] = append(leaves[k][d.Presence.Key], Meta{PhxRef: d.Presence.PhxRef, Fields: d.Presence.Meta})
-	}
-	if len(keys) == 0 {
-		return nil
-	}
-	topics, priv := make([]string, len(keys)), make([]bool, len(keys))
-	for i, k := range keys {
-		topics[i], priv[i] = k.Topic, k.Private
-	}
-	rows, err := tx.Query(ctx, sqlPresenceLeaveRecipients, topics, priv)
-	if err != nil {
-		e.d.Logger.Warn("realtime presence leave recipients failed", "host", hostOf(ctx), "err", err)
-		return nil
-	}
-	to := map[TopicKey][]realtime.Recipient{}
-	for _, r := range rows {
-		k := TopicKey{str(r["topic"]), boolean(r["private"])}
-		to[k] = append(to[k], realtime.Recipient{Conn: str(r["conn_id"]), Topic: k.Topic, JoinRef: str(r["join_ref"])})
-	}
-	var out []realtime.Outbound
-	for _, k := range keys {
-		if len(to[k]) > 0 {
-			out = append(out, realtime.Outbound{Event: "presence_diff", Data: encodeDiff(nil, leaves[k]), To: to[k]})
-		}
-	}
-	return out
-}
-
 func replyIfRef(c chanID, status string, response any) []realtime.Outbound {
 	if c.ref == "" {
 		return nil

@@ -39,14 +39,14 @@ WHERE realtime.gateways.boot COLLATE "C" <= EXCLUDED.boot COLLATE "C" OR realtim
 LEFT JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
 WHERE g.id IS NULL AND ($3 = '' OR s.gateway_id = $3)
   AND (cardinality($1::text[]) = 0 OR (s.conn_id, s.topic) IN (SELECT * FROM unnest($1::text[], $2::text[])))
-ORDER BY s.topic, s.conn_id LIMIT 1000`
+ORDER BY s.topic, s.conn_id LIMIT 5000`
 
 	// $3,$4: gateway id and boot; $5,$6: the (conn, topic) pairs the gateway reports.
 	sqlUnreportedRows = `SELECT s.conn_id, s.topic, s.private FROM realtime.subscriptions s
 WHERE s.gateway_id = $3 AND s.boot = $4 AND s.joined_at < now() - interval '35 seconds'
   AND NOT EXISTS (SELECT 1 FROM unnest($5::text[], $6::text[]) r(c, t) WHERE r.c = s.conn_id AND r.t = s.topic)
   AND (cardinality($1::text[]) = 0 OR (s.conn_id, s.topic) IN (SELECT * FROM unnest($1::text[], $2::text[])))
-ORDER BY s.topic, s.conn_id LIMIT 1000`
+ORDER BY s.topic, s.conn_id LIMIT 5000`
 
 	sqlMissingRows = `SELECT r.c AS conn_id, r.t AS topic FROM unnest($3::text[], $4::text[]) r(c, t)
 LEFT JOIN realtime.subscriptions s ON s.conn_id = r.c AND s.topic = r.t AND s.gateway_id = $1 AND s.boot = $2
