@@ -36,6 +36,7 @@ type JoinConfig struct {
 type Sub struct {
 	Conn, Topic, SubTopic, JoinRef, Vsn, GatewayID, Boot string
 	Private                                              bool
+	Self, Ack, CanWrite, CanPersist                      bool
 	Session                                              domain.Session
 	Claims                                               map[string]any
 	TokenExp                                             *time.Time

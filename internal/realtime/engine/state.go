@@ -116,7 +116,7 @@ func diffFanout(prev, cur map[TopicKey][]gateway, keys []TopicKey) []fanoutChang
 
 type subRow struct {
 	Sub
-	Self, Ack, PresenceEnabled bool
+	PresenceEnabled bool
 }
 
 func (e *Engine) loadSub(ctx context.Context, conn, topic string) (*subRow, error) {
@@ -137,8 +137,9 @@ func (e *Engine) loadSub(ctx context.Context, conn, topic string) (*subRow, erro
 			JoinRef: str(r["join_ref"]), Vsn: str(r["vsn"]), GatewayID: str(r["gateway_id"]), Boot: str(r["boot"]),
 			Private: boolean(r["private"]), Claims: claims,
 		},
-		Self: boolean(r["self"]), Ack: boolean(r["ack"]), PresenceEnabled: boolean(r["presence_enabled"]),
+		PresenceEnabled: boolean(r["presence_enabled"]),
 	}
+	s.Self, s.Ack, s.CanWrite, s.CanPersist = boolean(r["self"]), boolean(r["ack"]), boolean(r["can_write"]), boolean(r["can_persist"])
 	s.Session = sessionFor(str(r["role"]), str(r["user_id"]), str(r["email"]), claims)
 	if exp, ok := integer(r["token_exp"]); ok && exp > 0 {
 		t := time.Unix(exp, 0)

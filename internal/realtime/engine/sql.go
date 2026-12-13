@@ -9,7 +9,7 @@ const (
 
 	sqlGetSub = `SELECT conn_id, topic, private, join_ref, gateway_id, boot, vsn, role,
   COALESCE(user_id::text, '') AS user_id, COALESCE(email, '') AS email, claims::text AS claims,
-  extract(epoch FROM token_exp)::bigint AS token_exp, self, ack, presence_enabled
+  extract(epoch FROM token_exp)::bigint AS token_exp, self, ack, presence_enabled, can_write, can_persist
 FROM realtime.subscriptions WHERE conn_id = $1 AND topic = $2`
 
 	sqlInsertSub = `INSERT INTO realtime.subscriptions

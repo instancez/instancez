@@ -152,6 +152,7 @@ func (e *Engine) runDispatch(ctx context.Context, rows []domain.Captured, gens [
 	var (
 		changes   []change
 		tables    []tableKey
+		sent      []domain.Captured
 		over      bool
 		overTotal int
 	)
@@ -163,6 +164,9 @@ func (e *Engine) runDispatch(ctx context.Context, rows []domain.Captured, gens [
 	for _, r := range rows {
 		tk := tableKey{r.Schema, r.Table}
 		switch r.Kind {
+		case 'B':
+			sent = append(sent, r)
+			continue
 		case 'X':
 			over = true
 		case 'I', 'U', 'D':
@@ -181,6 +185,7 @@ func (e *Engine) runDispatch(ctx context.Context, rows []domain.Captured, gens [
 		}
 		addTable(tk)
 	}
+	e.dispatchMessages(ctx, sent)
 	if len(tables) == 0 {
 		return nil
 	}
