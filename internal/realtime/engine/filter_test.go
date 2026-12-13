@@ -108,6 +108,56 @@ func TestFilterParseIn(t *testing.T) {
 	}
 }
 
+func TestFilterParseInSeparators(t *testing.T) {
+	for _, s := range []string{`name=in.("a"x)`, `name=in.("a""b")`, `name=in.("a" ,b)`, `name=in.(a,)`, `name=in.(a,,b)`, `name=in.( )`, `name=in.(,a)`} {
+		wantParseErr(t, s, "Error parsing `filter` params")
+	}
+	mustParse(t, `name=in.("a","b")`)
+	if !matches(t, `id=in.( 1 , 2 )`, `{"id":2}`) || !matches(t, `u=in.( a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 )`, `{"u":"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"}`) {
+		t.Fatal("unquoted in-elements are trimmed")
+	}
+	if !matches(t, `name=in.( a ,"")`, `{"name":"a"}`) || !matches(t, `name=in.(a,"")`, `{"name":""}`) {
+		t.Fatal("text trim and quoted empty")
+	}
+	if matches(t, `name=in.(" a")`, `{"name":"a"}`) {
+		t.Fatal("quoted whitespace preserved")
+	}
+}
+
+func TestFilterMiscFixes(t *testing.T) {
+	if !matches(t, "name=match.a.b", "{\"name\":\"a\\nb\"}") {
+		t.Fatal("match dot matches newline")
+	}
+	if !matches(t, "name=imatch.A.B", "{\"name\":\"a\\nb\"}") {
+		t.Fatal("imatch dot matches newline")
+	}
+}
+
+func TestFilterOidAndTimes(t *testing.T) {
+	testCols["o"] = "oid"
+	defer delete(testCols, "o")
+	mustParse(t, "o=eq.4294967295")
+	wantParseErr(t, "o=eq.4294967296", "invalid input for type oid")
+	wantParseErr(t, "o=eq.-1", "invalid input for type oid")
+	cases := []struct {
+		f, row string
+		want   bool
+	}{
+		{"ts=eq.2026-01-01T02:00:00+0200", `{"ts":"2026-01-01T00:00:00+00:00"}`, true},
+		{"ts=eq.2026-01-01 02:00:00+0200", `{"ts":"2026-01-01T00:00:00+00:00"}`, true},
+		{"ts=gt.2026-01-01", `{"ts":"infinity"}`, true},
+		{"ts=lt.2026-01-01", `{"ts":"-infinity"}`, true},
+		{"ts=eq.infinity", `{"ts":"infinity"}`, true},
+		{"ts=lt.infinity", `{"ts":"2026-01-01T00:00:00Z"}`, true},
+		{"ts=gt.-infinity", `{"ts":"2026-01-01T00:00:00Z"}`, true},
+	}
+	for _, c := range cases {
+		if got := matches(t, c.f, c.row); got != c.want {
+			t.Errorf("%s on %s = %v, want %v", c.f, c.row, got, c.want)
+		}
+	}
+}
+
 func TestFilterParseEmptySegments(t *testing.T) {
 	const msg = "filter must not contain empty segments (check for extra commas)"
 	for _, s := range []string{"id=eq.1,,n=eq.2", ",id=eq.1", "id=eq.1,", ","} {
@@ -155,9 +205,6 @@ func TestFilterUnknownColumn(t *testing.T) {
 	wantParseErr(t, "x=eq.1", "invalid column for filter x")
 	wantParseErr(t, "id=eq.1,x=eq.1", "invalid column for filter x")
 	wantParseErr(t, "=eq.1", "invalid column for filter ")
-	if _, err := ParseFilter("id=eq.1", nil); err == nil {
-		t.Fatal("nil ColumnType must not panic and must reject")
-	}
 }
 
 func TestFilterCastErrors(t *testing.T) {

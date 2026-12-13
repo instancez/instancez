@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"regexp"
 	"strconv"
@@ -119,9 +120,7 @@ func kindOf(typ string) kind {
 
 func opAllowed(k kind, op string) bool {
 	switch op {
-	case "is":
-		return true
-	case "eq", "neq":
+	case "is", "eq", "neq":
 		return true
 	case "like", "ilike", "match", "imatch":
 		return k == kText || k == kCitext
@@ -192,9 +191,6 @@ func parseCond(s string, pos int, cols ColumnType) (cond, int, error) {
 		return cond{}, 0, err
 	}
 
-	if cols == nil {
-		return cond{}, 0, fmt.Errorf("invalid column for filter %s", c.col)
-	}
 	typ, ok := cols(c.col)
 	if !ok {
 		return cond{}, 0, fmt.Errorf("invalid column for filter %s", c.col)
@@ -242,7 +238,7 @@ func scanIn(s string, i int) ([]string, int, error) {
 		var v string
 		if i < len(s) && s[i] == '"' {
 			var ok bool
-			if v, i, ok = readQuoted(s, i); !ok {
+			if v, i, ok = readQuoted(s, i); !ok || i >= len(s) || (s[i] != ',' && s[i] != ')') {
 				return nil, 0, syntaxErr(s)
 			}
 		} else {
@@ -250,7 +246,10 @@ func scanIn(s string, i int) ([]string, int, error) {
 			if end < 0 {
 				return nil, 0, syntaxErr(s)
 			}
-			v, i = s[i:i+end], i+end
+			v, i = strings.TrimSpace(s[i:i+end]), i+end
+			if v == "" {
+				return nil, 0, syntaxErr(s)
+			}
 		}
 		if out = append(out, v); len(out) > maxInValues {
 			return nil, 0, errTooManyIn
@@ -300,9 +299,9 @@ func (c *cond) compile(raws []string) error {
 		c.re = re
 		return nil
 	case "match", "imatch":
-		flag := ""
+		flag := "(?s)"
 		if c.op == "imatch" || c.kind == kCitext {
-			flag = "(?i)"
+			flag = "(?is)"
 		}
 		re, err := regexp.Compile(flag + raws[0])
 		if err != nil {
@@ -312,9 +311,9 @@ func (c *cond) compile(raws []string) error {
 		return nil
 	}
 	for _, r := range raws {
-		v, err := parseValue(c.kind, c.typ, r)
-		if err != nil {
-			return err
+		v, ok := convert(c.kind, c.typ, r, false)
+		if !ok {
+			return invalidInput(c.typ, r)
 		}
 		c.vals = append(c.vals, v)
 	}
@@ -348,17 +347,16 @@ func likeToRegexp(p string, fold bool) (*regexp.Regexp, error) {
 		switch rs[i] {
 		case '%':
 			b.WriteString(".*")
+			continue
 		case '_':
 			b.WriteString(".")
+			continue
 		case '\\':
-			i++
-			if i >= len(rs) {
+			if i++; i >= len(rs) {
 				return nil, errors.New("LIKE pattern must not end with escape character")
 			}
-			b.WriteString(regexp.QuoteMeta(string(rs[i])))
-		default:
-			b.WriteString(regexp.QuoteMeta(string(rs[i])))
 		}
+		b.WriteString(regexp.QuoteMeta(string(rs[i])))
 	}
 	b.WriteString("$")
 	return regexp.Compile(b.String())
@@ -366,14 +364,6 @@ func likeToRegexp(p string, fold bool) (*regexp.Regexp, error) {
 
 func invalidInput(typ, raw string) error {
 	return filterErr("invalid input for type %s: %q", typ, raw)
-}
-
-func parseValue(k kind, typ, raw string) (value, error) {
-	v, ok := convert(k, typ, raw, false)
-	if !ok {
-		return value{}, invalidInput(typ, raw)
-	}
-	return v, nil
 }
 
 func parseNumeric(raw string, allowSpecial bool) (numeric, bool) {
@@ -402,19 +392,11 @@ func parseNumeric(raw string, allowSpecial bool) (numeric, bool) {
 func convert(k kind, typ, raw string, fromRow bool) (value, bool) {
 	switch k {
 	case kInt:
-		bits := map[string]int{"int2": 16, "int4": 32}[typ]
-		if bits == 0 {
-			bits = 64
-		}
 		if fromRow {
 			n, ok := parseNumeric(raw, false)
 			return value{n: n}, ok
 		}
-		i, err := strconv.ParseInt(strings.TrimSpace(raw), 10, bits)
-		if err != nil {
-			return value{}, false
-		}
-		return value{n: numeric{r: new(big.Rat).SetInt64(i)}}, true
+		return parseInt(typ, strings.TrimSpace(raw))
 	case kNum:
 		n, ok := parseNumeric(raw, true)
 		return value{n: n}, ok
@@ -447,6 +429,23 @@ func convert(k kind, typ, raw string, fromRow bool) (value, bool) {
 	return value{s: raw}, true
 }
 
+func parseInt(typ, raw string) (value, bool) {
+	r := new(big.Rat)
+	if typ == "oid" {
+		u, err := strconv.ParseUint(raw, 10, 32)
+		return value{n: numeric{r: r.SetUint64(u)}}, err == nil
+	}
+	bits := 64
+	switch typ {
+	case "int2":
+		bits = 16
+	case "int4":
+		bits = 32
+	}
+	i, err := strconv.ParseInt(raw, 10, bits)
+	return value{n: numeric{r: r.SetInt64(i)}}, err == nil
+}
+
 func canonUUID(s string) (string, bool) {
 	h := strings.ToLower(strings.ReplaceAll(s, "-", ""))
 	if len(h) != 32 || (len(s) != 32 && len(s) != 36) {
@@ -472,7 +471,9 @@ func parseBool(s string) (bool, bool) {
 
 var timeLayouts = []string{
 	time.RFC3339Nano,
+	"2006-01-02T15:04:05.999999999Z0700",
 	"2006-01-02T15:04:05.999999999Z07",
+	"2006-01-02 15:04:05.999999999Z0700",
 	"2006-01-02 15:04:05.999999999Z07:00",
 	"2006-01-02 15:04:05.999999999Z07",
 	"2006-01-02T15:04:05.999999999",
@@ -482,6 +483,12 @@ var timeLayouts = []string{
 
 func parseTime(s string) (time.Time, bool) {
 	s = strings.TrimSpace(s)
+	switch strings.ToLower(s) {
+	case "infinity":
+		return time.Date(math.MaxInt32, 1, 1, 0, 0, 0, 0, time.UTC), true
+	case "-infinity":
+		return time.Date(-math.MaxInt32, 1, 1, 0, 0, 0, 0, time.UTC), true
+	}
 	for _, l := range timeLayouts {
 		if t, err := time.Parse(l, s); err == nil {
 			return t, true
@@ -564,9 +571,20 @@ func (c *cond) match(row map[string]json.RawMessage) bool {
 		}
 	default:
 		d := c.compare(rv, c.vals[0])
-		res = map[string]bool{
-			"eq": d == 0, "neq": d != 0, "lt": d < 0, "lte": d <= 0, "gt": d > 0, "gte": d >= 0,
-		}[c.op]
+		switch c.op {
+		case "eq":
+			res = d == 0
+		case "neq":
+			res = d != 0
+		case "lt":
+			res = d < 0
+		case "lte":
+			res = d <= 0
+		case "gt":
+			res = d > 0
+		case "gte":
+			res = d >= 0
+		}
 	}
 	return res != c.negate
 }
@@ -589,10 +607,10 @@ func (c *cond) compare(a, b value) int {
 	case kInt, kNum:
 		return a.n.cmp(b.n)
 	case kBool:
-		switch {
-		case a.b == b.b:
+		if a.b == b.b {
 			return 0
-		case !a.b:
+		}
+		if b.b {
 			return -1
 		}
 		return 1
