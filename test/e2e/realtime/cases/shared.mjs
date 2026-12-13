@@ -1,5 +1,5 @@
-import { newClient, derivedSecret, pausePg, unpausePg, SECRET, HOST, HOST_B } from '../procs.mjs'
-import { join, assert, assertEq, waitFor, sleep, metric, rawClient, upgrade } from '../util.mjs'
+import { newClient, derivedSecret, pausePg, unpausePg, rawClient, upgrade, SECRET, MASTER, HOST, HOST_B } from '../procs.mjs'
+import { join, assert, assertEq, waitFor, sleep, metric } from '../util.mjs'
 
 const gwPort = (stack, i = 0) => stack.gateways[i].port
 const gwUrl = (stack, i = 0) => `http://127.0.0.1:${gwPort(stack, i)}`
@@ -48,9 +48,10 @@ export const cases = [
       await stack.kill('gw0')
       const killedAt = Date.now()
       await waitFor(async () => (await rowCount(stack, `gateway_id = 'gw1'`)) === 20, 'all 20 clients rejoined on gw1', 60000)
-      await waitFor(async () => (await rowCount(stack, `conn_id = ANY($1)`, [stale])) === 0, 'stale gw0 rows swept', 85000)
+      // lease TTL 60s plus a sweep tick; 82s is the spec's 80s with 2s of polling slack.
+      await waitFor(async () => (await rowCount(stack, `conn_id = ANY($1)`, [stale])) === 0, 'stale gw0 rows swept', 82000)
       const took = (Date.now() - killedAt) / 1000
-      assert(took <= 85, `sweep took ${took}s`)
+      assert(took <= 82, `sweep took ${took}s`)
       assertEq(await rowCount(stack), 20)
       console.log(`       stale rows swept ${took.toFixed(1)}s after kill`)
     },
@@ -129,7 +130,7 @@ export const cases = [
       const idle = (c.closedAt - c.openedAt) / 1000
       assert(idle >= 55 && idle <= 75, `closed after ${idle}s, want about 60s`)
       await waitRows(stack, 0, 'true', [], 5000)
-      assert(metric(await stack.metrics('gw0'), 'instancez_realtime_disconnects_total', 'heartbeat_timeout') >= 1, 'heartbeat_timeout counted')
+      assert(metric(await stack.metrics('gw0'), 'instancez_realtime_disconnects_total', 'reason="heartbeat_timeout"') >= 1, 'heartbeat_timeout counted')
       console.log(`       closed after ${idle.toFixed(1)}s idle`)
     },
   },
@@ -156,17 +157,33 @@ export const cases = [
   },
 
   {
-    name: 'rate limits',
+    name: 'rate limits: burst of 1000 broadcasts passes',
     stack: { serves: 1, gateways: 1 },
     async run(stack) {
       const { seen } = await subscribe(stack, 'burst')
-      for (let i = 0; i < 6000; i++) seen.ch.send({ type: 'broadcast', event: 'x', payload: { i } })
-      await waitFor(async () => metric(await stack.metrics('gw0'), 'instancez_realtime_rate_limited_total', 'queue') > 0, 'rate_limited_total{kind="queue"} > 0', 30000)
+      for (let i = 0; i < 1000; i++) seen.ch.send({ type: 'broadcast', event: 'x', payload: { i } })
+      await waitFor(async () => metric(await stack.metrics('gw0'), 'instancez_realtime_messages_total', 'direction="in"') >= 1000, '1000 inbound frames counted', 30000)
       const m = await stack.metrics('gw0')
-      assert(metric(m, 'instancez_realtime_messages_dropped_total', 'queue_full') >= 1, 'queue_full counted')
-      assert(metric(m, 'instancez_realtime_disconnects_total', 'limit') >= 1, 'abusive socket closed with reason limit')
+      assertEq(metric(m, 'instancez_realtime_rate_limited_total'), 0, 'burst inside the bucket is not limited')
+      assertEq(await rowCount(stack), 1, 'socket still joined')
+    },
+  },
+
+  {
+    name: 'rate limits: queue overflow and oversize payload',
+    stack: { serves: 1, gateways: 1 },
+    async run(stack) {
+      const big = await subscribe(stack, 'big')
+      big.seen.ch.send({ type: 'broadcast', event: 'x', payload: { blob: 'x'.repeat(3_072_100) } })
+      await waitFor(async () => metric(await stack.metrics('gw0'), 'instancez_realtime_rate_limited_total', 'kind="payload"') >= 1, 'rate_limited_total{kind="payload"}', 15000)
+      const { seen } = await subscribe(stack, 'flood')
+      for (let i = 0; i < 6000; i++) seen.ch.send({ type: 'broadcast', event: 'x', payload: { i } })
+      await waitFor(async () => metric(await stack.metrics('gw0'), 'instancez_realtime_rate_limited_total', 'kind="queue"') > 0, 'rate_limited_total{kind="queue"} > 0', 30000)
+      const m = await stack.metrics('gw0')
+      assert(metric(m, 'instancez_realtime_messages_dropped_total', 'reason="queue_full"') >= 1, 'queue_full counted')
+      assert(metric(m, 'instancez_realtime_disconnects_total', 'reason="limit"') >= 1, 'abusive socket closed with reason limit')
       assertEq((await fetch(`${gwUrl(stack)}/live`)).status, 200, 'gateway survives the burst')
-      await waitRows(stack, 0)
+      await waitFor(async () => (await rowCount(stack, `topic = 'realtime:flood'`)) === 0, 'flooding socket rows removed', 15000)
       await subscribe(stack, 'after-burst')
     },
   },
@@ -179,7 +196,7 @@ export const cases = [
       const gw = (headers) => fetch(`${gwUrl(stack)}/metrics`, { headers })
       assertEq((await gw({})).status, 401)
       assertEq((await gw({ authorization: 'Bearer wrong' })).status, 401)
-      const ok = await gw({ authorization: `Bearer ${await masterOf()}` })
+      const ok = await gw({ authorization: `Bearer ${MASTER}` })
       assertEq(ok.status, 200)
       const text = await ok.text()
       assert(text.includes('# TYPE instancez_realtime_connections gauge'), 'prometheus text')
@@ -225,7 +242,7 @@ export const cases = [
       await subscribe(stack, 'shared', { gateway: 0 })
       await subscribe(stack, 'shared', { gateway: 1 })
       await waitFor(
-        async () => (await Promise.all(stack.serves.map((s) => stack.metrics(s.name)))).some((m) => metric(m, 'instancez_realtime_send_errors_total', 'unauthorized') > 0),
+        async () => (await Promise.all(stack.serves.map((s) => stack.metrics(s.name)))).some((m) => metric(m, 'instancez_realtime_send_errors_total', 'reason="unauthorized"') > 0),
         'send_errors_total{reason="unauthorized"}',
         15000,
       )
@@ -260,9 +277,9 @@ export const cases = [
       const closedAt = Date.now()
       await sleep(3000)
       assertEq(await rowCount(stack, `topic = 'realtime:lost'`), 1, 'row outlives the dropped disconnect')
-      await waitFor(async () => (await rowCount(stack, `topic = 'realtime:lost'`)) === 0, 'lease reconciliation removes the row', 65000)
+      await waitFor(async () => (await rowCount(stack, `topic = 'realtime:lost'`)) === 0, 'lease reconciliation removes the row', 56000)
       const took = (Date.now() - closedAt) / 1000
-      assert(took <= 60, `reconciled after ${took}s`)
+      assert(took <= 55, `reconciled after ${took}s`)
       assertEq(await rowCount(stack, `topic = 'realtime:kept'`), 1, 'live channel untouched')
       console.log(`       reconciled ${took.toFixed(1)}s after disconnect`)
     },
@@ -329,7 +346,7 @@ export const cases = [
       assertEq(JSON.stringify((await r.json()).unknown), JSON.stringify([row.conn_id]), 'foreign conn reported unknown')
       await sleep(1500)
       assertEq(b.frames.length, seenBefore, 'nothing reached host B')
-      assert(metric(await stack.metrics('gw0'), 'instancez_realtime_messages_dropped_total', 'foreign_conn') >= 1, 'foreign_conn counted')
+      assert(metric(await stack.metrics('gw0'), 'instancez_realtime_messages_dropped_total', 'reason="foreign_conn"') >= 1, 'foreign_conn counted')
       const ok = await send(`${gwUrl(stack)}/send`, derivedSecret(HOST_B), msg(HOST_B))
       assertEq(ok.status, 200)
       await waitFor(() => b.frames.length > seenBefore, 'control: host B own secret delivers', 5000)
@@ -357,7 +374,3 @@ export const cases = [
   },
 ]
 
-async function masterOf() {
-  const { MASTER } = await import('../procs.mjs')
-  return MASTER
-}

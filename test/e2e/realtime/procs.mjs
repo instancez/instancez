@@ -5,6 +5,8 @@ import net from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import pg from 'pg'
+import http from 'node:http'
+import WebSocket from 'ws'
 import { createClient } from '@supabase/supabase-js'
 import { startProxy } from './proxy.mjs'
 import { waitFor, sleep } from './util.mjs'
@@ -18,15 +20,19 @@ export const MASTER = 'rte2e-gateway-master'
 export const HOST = 'localhost'
 export const HOST_B = 'hostb.test'
 
-const freePort = () =>
-  new Promise((resolve, reject) => {
-    const s = net.createServer()
-    s.listen(0, () => {
-      const { port } = s.address()
-      s.close(() => resolve(port))
-    })
-    s.on('error', reject)
-  })
+// freePorts holds all listeners open at once so the returned ports are distinct.
+const freePorts = async (n) => {
+  const servers = await Promise.all(
+    Array.from({ length: n }, () => new Promise((resolve, reject) => {
+      const s = net.createServer()
+      s.once('error', reject)
+      s.listen(0, () => resolve(s))
+    })),
+  )
+  const ports = servers.map((s) => s.address().port)
+  await Promise.all(servers.map((s) => new Promise((r) => s.close(r))))
+  return ports
+}
 
 export const derivedSecret = (host) =>
   execFileSync(BIN, ['gateway', 'secret', '--host', host], { env: { ...process.env, INSTANCEZ_GATEWAY_MASTER_SECRET: MASTER } })
@@ -56,13 +62,26 @@ class Proc {
   async ready(ms = 30000) {
     await waitFor(
       async () => {
-        if (this.child.exitCode !== null) throw new Error(`${this.name} exited early:\n${this.log.slice(-15).join('\n')}`)
+        if (this.child.exitCode !== null) {
+          throw Object.assign(new Error(`${this.name} exited early:\n${this.log.slice(-15).join('\n')}`), { earlyExit: true })
+        }
         const r = await fetch(`http://127.0.0.1:${this.port}/ready`).catch(() => null)
         return r?.status === 200
       },
       `${this.name} /ready`,
       ms,
     )
+  }
+  async boot(ms) {
+    for (let attempt = 1; ; attempt++) {
+      this.start()
+      try {
+        return await this.ready(ms)
+      } catch (err) {
+        if (!err.earlyExit || attempt >= 3) throw err
+        await sleep(300)
+      }
+    }
   }
   async signal(sig) {
     if (this.child.exitCode !== null || this.child.signalCode) return this.exited
@@ -88,6 +107,7 @@ export async function startStack({
   if (!existsSync(BIN)) throw new Error(`inz binary not found at ${BIN}; run: go build -o inz ./cmd/inz`)
 
   const db = new pg.Pool({ connectionString: DSN, max: 4 })
+  db.on('error', (err) => console.error('pg pool:', err.message))
   await db.query('TRUNCATE realtime.subscriptions, realtime.gateways CASCADE').catch(() => {})
 
   const procs = new Map()
@@ -95,7 +115,6 @@ export async function startStack({
   const gwList = []
   let serveB = null
   const upstream = await startProxy({
-    targets: () => serveList,
     route: (host) => (serveB && host === HOST_B ? [serveB] : serveList),
     coldStartMs,
     coldOnlyPath: '/realtime/v1/_events',
@@ -103,7 +122,8 @@ export async function startStack({
   upstream.dropDisconnects = dropDisconnects
   const front = await startProxy({ targets: () => serveList, wsTargets: () => (gwList.length ? gwList : serveList), wsHash: gwList.length > 0 })
 
-  const gwPorts = await Promise.all(Array.from({ length: gateways }, freePort))
+  const ports = await freePorts(serves + (hostB ? 1 : 0) + gateways)
+  const gwPorts = ports.splice(0, gateways)
   const serveEnv = (port, host) => ({
     INSTANCEZ_DATABASE_URL: DSN,
     INSTANCEZ_PUBLISHABLE_KEY: PUBLISHABLE,
@@ -112,22 +132,21 @@ export async function startStack({
     ...(inProcess ? { INSTANCEZ_REALTIME_ADVERTISE_URL: `http://127.0.0.1:${port}` } : { INSTANCEZ_REALTIME_GATEWAY_URL: `http://localhost:${gwPorts[0]}` }),
     ...env,
   })
-  const addServe = async (name, host, migrate) => {
-    const port = await freePort()
+  const addServe = (name, host, migrate) => {
+    const port = ports.shift()
     const args = ['serve', '--config', config, '--port', String(port), ...(migrate ? ['--migrate'] : [])]
     const p = new Proc(name, 'serve', port, args, serveEnv(port, host), workdir)
     procs.set(name, p)
-    p.start()
     return p
   }
 
-  const first = await addServe('serve0', HOST, true)
-  await first.ready()
+  const first = addServe('serve0', HOST, true)
+  await first.boot()
   serveList.push(first)
   const rest = []
-  for (let i = 1; i < serves; i++) rest.push(await addServe(`serve${i}`, HOST, false))
-  if (hostB) serveB = await addServe('serveB', HOST_B, false)
-  await Promise.all([...rest, ...(serveB ? [serveB] : [])].map((p) => p.ready()))
+  for (let i = 1; i < serves; i++) rest.push(addServe(`serve${i}`, HOST, false))
+  if (hostB) serveB = addServe('serveB', HOST_B, false)
+  await Promise.all([...rest, ...(serveB ? [serveB] : [])].map((p) => p.boot()))
   serveList.push(...rest)
 
   for (let i = 0; i < gateways; i++) {
@@ -144,10 +163,9 @@ export async function startStack({
       ...env,
     }, workdir)
     procs.set(p.name, p)
-    p.start()
     gwList.push(p)
   }
-  await Promise.all(gwList.map((p) => p.ready()))
+  await Promise.all(gwList.map((p) => p.boot()))
 
   const get = (name) => {
     const p = procs.get(name)
@@ -163,17 +181,14 @@ export async function startStack({
     procs,
     serves: serveList,
     gateways: gwList,
-    secretKey: SECRET,
     get,
-    logs: (name) => get(name).log,
     async kill(name, signal = 'SIGKILL') {
       return get(name).signal(signal)
     },
     async restart(name) {
       const p = get(name)
       await p.signal('SIGKILL')
-      p.start()
-      await p.ready()
+      await p.boot()
     },
     async metrics(name) {
       const p = get(name)
@@ -199,11 +214,11 @@ export async function startStack({
 }
 
 // newClient builds a supabase-js client on the stack; gateway picks the gateway or serve index for its socket.
-export async function newClient(stack, { vsn, accessToken, gateway, heartbeatIntervalMs, key = PUBLISHABLE } = {}) {
+export async function newClient(stack, { vsn, accessToken, gateway, key = PUBLISHABLE } = {}) {
   const params = gateway === undefined ? {} : { x_route: String(gateway) }
   const c = createClient(stack.url, key, {
     auth: { persistSession: false, autoRefreshToken: false },
-    realtime: { params, ...(vsn ? { vsn } : {}), ...(heartbeatIntervalMs ? { heartbeatIntervalMs } : {}) },
+    realtime: { params, ...(vsn ? { vsn } : {}) },
     ...(accessToken ? { accessToken } : {}),
   })
   stack.clients.push(c)
@@ -219,3 +234,41 @@ const pgContainer = () => {
 }
 export const pausePg = () => execFileSync('docker', ['pause', pgContainer()])
 export const unpausePg = () => execFileSync('docker', ['unpause', pgContainer()])
+
+// rawClient opens a vsn 1.0.0 socket with no heartbeat and joins `topic`; host overrides the Host header.
+export async function rawClient(stack, { topic, host, gateway, key = '' } = {}) {
+  const q = new URLSearchParams({ apikey: PUBLISHABLE, vsn: '1.0.0', ...(gateway === undefined ? {} : { x_route: String(gateway) }) })
+  const u = new URL(stack.url)
+  const ws = new WebSocket(`ws://127.0.0.1:${u.port}/realtime/v1/websocket?${q}`, { headers: { Host: host || `localhost:${u.port}` } })
+  const c = { ws, frames: [], openedAt: 0, closedAt: 0, closeCode: null }
+  ws.on('message', (d) => c.frames.push(JSON.parse(d.toString())))
+  ws.on('close', (code) => ((c.closedAt = Date.now()), (c.closeCode = code)))
+  ws.on('error', () => {})
+  await new Promise((resolve, reject) => {
+    ws.once('open', resolve)
+    ws.once('error', reject)
+    ws.once('unexpected-response', (_, res) => reject(new Error(`upgrade ${res.statusCode}`)))
+  })
+  c.openedAt = Date.now()
+  const config = { broadcast: { self: false }, presence: { key }, postgres_changes: [], private: false }
+  ws.send(JSON.stringify({ topic, event: 'phx_join', payload: { config }, ref: '1', join_ref: '1' }))
+  const reply = await waitFor(() => c.frames.find((f) => f.event === 'phx_reply' && f.topic === topic), `join reply on ${topic}`, 20000)
+  if (reply.payload.status !== 'ok') throw new Error(`join ${topic}: ${JSON.stringify(reply.payload)}`)
+  return c
+}
+
+// upgrade sends a raw websocket upgrade with a chosen Host header and reports the HTTP status and body.
+export const upgrade = (port, host) =>
+  new Promise((resolve, reject) => {
+    const req = http.request(
+      { host: '127.0.0.1', port, path: `/realtime/v1/websocket?apikey=${PUBLISHABLE}&vsn=2.0.0`, headers: { Host: host, Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==' } },
+    )
+    req.on('response', (res) => {
+      let body = ''
+      res.on('data', (d) => (body += d))
+      res.on('end', () => resolve({ status: res.statusCode, body }))
+    })
+    req.on('upgrade', (res, socket) => (socket.destroy(), resolve({ status: res.statusCode, body: '' })))
+    req.on('error', reject)
+    req.end()
+  })
