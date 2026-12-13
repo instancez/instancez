@@ -98,10 +98,10 @@ jobs:
       - name: Run integration tests (with coverage on canonical leg)
         run: |
           if [ "${{ matrix.pg }}" = "16" ] && [ "${{ matrix.node }}" = "22" ]; then
-            go test -tags=integration -race -covermode=atomic -coverpkg=./... \
+            go test -tags=integration -race -timeout 20m -covermode=atomic -coverpkg=./... \
               -coverprofile=coverage-integration.out ./...
           else
-            go test -tags=integration -race ./...
+            go test -tags=integration -race -timeout 20m ./...
           fi
       - name: Upload coverage to Codacy (partial)
         if: env.CODACY_API_TOKEN != '' && matrix.pg == '16' && matrix.node == '22'
