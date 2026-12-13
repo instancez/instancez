@@ -17,10 +17,10 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/instancez/instancez/internal/adapter/http/postgrest"
 	"github.com/instancez/instancez/internal/app"
 	"github.com/instancez/instancez/internal/domain"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // CRUDHandler serves PostgREST-compatible table endpoints.
@@ -30,6 +30,7 @@ type CRUDHandler struct {
 	db       domain.Database
 	logger   *slog.Logger
 	jwtKeys  *app.JWTKeyManager
+	realtime *RealtimeDeps
 	built    atomic.Pointer[crudSet]
 }
 
@@ -51,6 +52,7 @@ func NewCRUDHandler(deps ServerDeps) *CRUDHandler {
 		db:       deps.DB.Database,
 		logger:   deps.Logger,
 		jwtKeys:  deps.JWTKeys,
+		realtime: deps.Realtime,
 	}
 }
 
@@ -128,6 +130,7 @@ func (h *CRUDHandler) Mount(root *gin.RouterGroup) {
 	}
 	rest.Use(profileHeaderGuard(schemas...))
 	rest.Use(apiKeyGuard(h.jwtKeys))
+	rest.Use(h.realtimeCapture())
 
 	// /rest/v1/rpc/:name — supabase-js .rpc() dispatch. Only rpc-kind
 	// functions are reachable; everything else returns
@@ -451,7 +454,7 @@ func (h *CRUDHandler) handleCreate(tableName string, table domain.Table) gin.Han
 			return
 		}
 
-		if !finishTx(c, tx, ctx, parseTxPrefer(prefer)) {
+		if !realtimeCommit(c, ctx, tx, parseTxPrefer(prefer)) {
 			return
 		}
 		if parseMissingPrefer(prefer) {
@@ -536,7 +539,7 @@ func (h *CRUDHandler) handleUpsert(tableName string, table domain.Table) gin.Han
 			return
 		}
 
-		if !finishTx(c, tx, ctx, parseTxPrefer(prefer)) {
+		if !realtimeCommit(c, ctx, tx, parseTxPrefer(prefer)) {
 			return
 		}
 		if parseMissingPrefer(prefer) {
@@ -603,7 +606,7 @@ func (h *CRUDHandler) handleUpdate(tableName string, table domain.Table) gin.Han
 			if rejectNonSingular(c, len(rows)) {
 				return
 			}
-			if !finishTx(c, tx, ctx, parseTxPrefer(prefer)) {
+			if !realtimeCommit(c, ctx, tx, parseTxPrefer(prefer)) {
 				return
 			}
 			writeMutationResponse(c, 200, "representation", rows)
@@ -620,7 +623,7 @@ func (h *CRUDHandler) handleUpdate(tableName string, table domain.Table) gin.Han
 			if rejectNonSingular(c, int(affected)) {
 				return
 			}
-			if !finishTx(c, tx, ctx, parseTxPrefer(prefer)) {
+			if !realtimeCommit(c, ctx, tx, parseTxPrefer(prefer)) {
 				return
 			}
 			if returnMode == "headers-only" {
@@ -680,7 +683,7 @@ func (h *CRUDHandler) handleDelete(tableName string, table domain.Table) gin.Han
 			if rejectNonSingular(c, len(rows)) {
 				return
 			}
-			if !finishTx(c, tx, ctx, parseTxPrefer(prefer)) {
+			if !realtimeCommit(c, ctx, tx, parseTxPrefer(prefer)) {
 				return
 			}
 			writeMutationResponse(c, 200, returnMode, rows)
@@ -700,7 +703,7 @@ func (h *CRUDHandler) handleDelete(tableName string, table domain.Table) gin.Han
 			return
 		}
 
-		if !finishTx(c, tx, ctx, parseTxPrefer(prefer)) {
+		if !realtimeCommit(c, ctx, tx, parseTxPrefer(prefer)) {
 			return
 		}
 

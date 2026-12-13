@@ -3,6 +3,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -467,6 +468,9 @@ func buildSessionSetup(ctx context.Context, roles *domain.Roles) string {
 	if reqID := domain.RequestIDFromContext(ctx); reqID != "" {
 		fmt.Fprintf(&b, "SET LOCAL request.request_id = %s;", quote(reqID))
 	}
+	if n, ok := domain.RealtimeCaptureFromContext(ctx); ok {
+		fmt.Fprintf(&b, "SET LOCAL realtime.capture = 'on'; SET LOCAL realtime.max_changes = '%d';", n)
+	}
 	return b.String()
 }
 
@@ -564,4 +568,64 @@ func (t *Tx) Rollback(ctx context.Context) error {
 		return fmt.Errorf("rollback: %w", err)
 	}
 	return nil
+}
+
+const drainCaptureSQL = `SET CONSTRAINTS ALL IMMEDIATE;
+SELECT coalesce(json_agg(d ORDER BY d.seq), '[]') FROM realtime.drain() d;
+SELECT coalesce(json_agg(g), '[]') FROM realtime.drain_gens() g`
+
+type drainedRow struct {
+	Seq    int64           `json:"seq"`
+	Kind   string          `json:"kind"`
+	Schema string          `json:"schema_name"`
+	Table  string          `json:"table_name"`
+	New    json.RawMessage `json:"new"`
+	Old    json.RawMessage `json:"old"`
+	Total  int             `json:"total"`
+	TS     time.Time       `json:"ts"`
+}
+
+type drainedGen struct {
+	Schema string `json:"schema_name"`
+	Table  string `json:"table_name"`
+	Gen    int64  `json:"gen"`
+}
+
+// DrainCapture settles deferred constraints and drains the change buffer in one simple-protocol round trip.
+func (t *Tx) DrainCapture(ctx context.Context) ([]domain.Captured, []domain.Gen, error) {
+	results, err := t.tx.Conn().PgConn().Exec(ctx, drainCaptureSQL).ReadAll()
+	if err != nil {
+		return nil, nil, &domain.DatabaseError{Op: "drain_capture", Err: err}
+	}
+	if len(results) != 3 || len(results[1].Rows) != 1 || len(results[2].Rows) != 1 {
+		return nil, nil, &domain.DatabaseError{Op: "drain_capture", Err: fmt.Errorf("unexpected drain result shape")}
+	}
+	var rows []drainedRow
+	var gens []drainedGen
+	if err := json.Unmarshal(results[1].Rows[0][0], &rows); err != nil {
+		return nil, nil, &domain.DatabaseError{Op: "drain_capture", Err: err}
+	}
+	if err := json.Unmarshal(results[2].Rows[0][0], &gens); err != nil {
+		return nil, nil, &domain.DatabaseError{Op: "drain_capture", Err: err}
+	}
+	out := make([]domain.Captured, 0, len(rows))
+	for _, r := range rows {
+		var kind byte
+		if len(r.Kind) > 0 {
+			kind = r.Kind[0]
+		}
+		out = append(out, domain.Captured{Seq: r.Seq, Kind: kind, Schema: r.Schema, Table: r.Table, New: nullToNil(r.New), Old: nullToNil(r.Old), Total: r.Total, TS: r.TS})
+	}
+	outGens := make([]domain.Gen, 0, len(gens))
+	for _, g := range gens {
+		outGens = append(outGens, domain.Gen{Schema: g.Schema, Table: g.Table, Gen: g.Gen})
+	}
+	return out, outGens, nil
+}
+
+func nullToNil(b json.RawMessage) json.RawMessage {
+	if string(b) == "null" {
+		return nil
+	}
+	return b
 }

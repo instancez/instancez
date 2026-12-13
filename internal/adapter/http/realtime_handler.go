@@ -36,6 +36,7 @@ type RealtimeDeps struct {
 	Secret         string
 	PreviousSecret string
 	Enabled        bool
+	Dispatcher     domain.Dispatcher // nil until the engine implements it
 }
 
 // NewRealtimeFromEnv reads the INSTANCEZ_REALTIME_* env and builds the engine and, when no remote gateway is declared, the in-process hub.

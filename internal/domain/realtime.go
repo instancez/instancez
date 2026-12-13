@@ -1,11 +1,13 @@
 package domain
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Realtime is the top-level realtime: block.
@@ -175,4 +177,33 @@ func ParseSizeBytes(s string) int64 {
 		return n
 	}
 	return 0
+}
+
+// Captured is one buffered change row drained from a committed transaction.
+type Captured struct {
+	Seq    int64
+	Kind   byte
+	Schema string
+	Table  string
+	New    json.RawMessage
+	Old    json.RawMessage
+	Total  int
+	TS     time.Time
+}
+
+// Gen is a binding generation touched by a transaction's changes.
+type Gen struct {
+	Schema string
+	Table  string
+	Gen    int64
+}
+
+// Dispatcher fans committed changes out to subscribers.
+type Dispatcher interface {
+	Dispatch(ctx context.Context, rows []Captured, gens []Gen)
+}
+
+// CaptureDrainer is implemented by transactions that can drain the capture buffer in one round trip.
+type CaptureDrainer interface {
+	DrainCapture(ctx context.Context) ([]Captured, []Gen, error)
 }

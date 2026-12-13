@@ -48,3 +48,18 @@ func StatementTimeoutFromContext(ctx context.Context) time.Duration {
 	d, _ := ctx.Value(statementTimeoutKey).(time.Duration)
 	return d
 }
+
+type realtimeCaptureKeyType int
+
+const realtimeCaptureKey realtimeCaptureKeyType = 0
+
+// WithRealtimeCapture marks the request's transactions to buffer row changes, up to maxChanges.
+func WithRealtimeCapture(ctx context.Context, maxChanges int) context.Context {
+	return context.WithValue(ctx, realtimeCaptureKey, maxChanges)
+}
+
+// RealtimeCaptureFromContext returns the cap set by WithRealtimeCapture.
+func RealtimeCaptureFromContext(ctx context.Context) (maxChanges int, ok bool) {
+	n, ok := ctx.Value(realtimeCaptureKey).(int)
+	return n, ok
+}
