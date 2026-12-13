@@ -1,6 +1,9 @@
 package realtime
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestConnIDRandom(t *testing.T) {
 	seen := make(map[string]struct{}, 100000)
@@ -13,5 +16,14 @@ func TestConnIDRandom(t *testing.T) {
 			t.Fatal("duplicate conn id")
 		}
 		seen[id] = struct{}{}
+	}
+}
+
+func TestNewBootIsTimeOrdered(t *testing.T) {
+	a := NewBoot()
+	time.Sleep(time.Millisecond)
+	b := NewBoot()
+	if a >= b || len(a) != len(b) {
+		t.Fatalf("boots not ordered: %q %q", a, b)
 	}
 }

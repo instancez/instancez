@@ -189,6 +189,39 @@ func (e *Engine) deleteSubs(ctx context.Context, tx domain.Tx, conn string, topi
 	return out, nil
 }
 
+// deletePairs removes the (conn_id, topic) rows given, with their bindings and presence.
+func (e *Engine) deletePairs(ctx context.Context, tx domain.Tx, rows []map[string]any) ([]DeletedSub, error) {
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	conns := make([]string, len(rows))
+	topics := make([]string, len(rows))
+	for i, r := range rows {
+		conns[i], topics[i] = str(r["conn_id"]), str(r["topic"])
+	}
+	if _, err := tx.Exec(ctx, sqlBumpBindingGenPairs, conns, topics); err != nil {
+		return nil, err
+	}
+	pres, err := tx.Query(ctx, sqlDeletePresencePairs, conns, topics)
+	if err != nil {
+		return nil, err
+	}
+	byPair := map[[2]string]*PresenceRow{}
+	for _, p := range pres {
+		byPair[[2]string{str(p["conn_id"]), str(p["topic"])}] = &PresenceRow{Key: str(p["key"]), PhxRef: str(p["phx_ref"]), Meta: json.RawMessage(str(p["meta"]))}
+	}
+	subs, err := tx.Query(ctx, sqlDeleteSubsPairs, conns, topics)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]DeletedSub, 0, len(subs))
+	for _, s := range subs {
+		c, t := str(s["conn_id"]), str(s["topic"])
+		out = append(out, DeletedSub{Topic: t, Private: boolean(s["private"]), Conn: c, JoinRef: str(s["join_ref"]), Presence: byPair[[2]string{c, t}]})
+	}
+	return out, nil
+}
+
 func (e *Engine) runLeaveHooks(ctx context.Context, tx domain.Tx, deleted []DeletedSub) []realtime.Outbound {
 	if len(deleted) == 0 {
 		return nil

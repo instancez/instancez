@@ -274,7 +274,7 @@ func runGatewayWithTelemetry(ctx context.Context, cfg gatewayConfig, ln net.List
 // runGateway serves until the first signal, drains, and exits; a second signal closes the rest at once.
 func runGateway(ctx context.Context, cfg gatewayConfig, ln net.Listener, sigs <-chan os.Signal, logger *slog.Logger) error {
 	hub := gateway.NewHub(gateway.Config{
-		Ref: realtime.GatewayRef{ID: cfg.id, Boot: realtime.NewConnID(), URL: cfg.sendURL()},
+		Ref: realtime.GatewayRef{ID: cfg.id, Boot: realtime.NewBoot(), URL: cfg.sendURL()},
 		Upstream: &realtime.HTTPUpstream{
 			Base: cfg.upstream, ForwardHost: cfg.forwardHost, Timeout: cfg.forwardTimeout,
 			Secret: func(host string) string { s, _ := realtime.DeriveHostSecret(cfg.master, host); return s },

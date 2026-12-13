@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/instancez/instancez/internal/app"
@@ -33,6 +34,11 @@ type Engine struct {
 	joinHooks  []JoinHook
 	leaveHooks []LeaveHook
 	handlers   map[string]FrameHandler
+
+	mu           sync.Mutex
+	lastSweep    time.Time
+	lastMaintain time.Time
+	boots        map[string]string
 }
 
 func New(d Deps) *Engine {
@@ -45,7 +51,7 @@ func New(d Deps) *Engine {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
-	return &Engine{d: d, handlers: map[string]FrameHandler{}}
+	return &Engine{d: d, handlers: map[string]FrameHandler{}, boots: map[string]string{}}
 }
 
 // OnJoin, OnLeave and Handle must be called before the first Event.
@@ -89,6 +95,12 @@ func (e *Engine) Event(ctx context.Context, ev realtime.Event) (realtime.Result,
 		return realtime.Result{}, fmt.Errorf("unknown event kind %q", ev.Kind)
 	}
 	res.V = realtime.ContractVersion
+	if err == nil && ev.Kind != "connect" {
+		if ev.Kind == "frame" && ev.Frame.Event == "phx_join" {
+			e.noteBoot(ctx, ev.Gateway)
+		}
+		e.MaybeSweep(ctx)
+	}
 	return res, err
 }
 

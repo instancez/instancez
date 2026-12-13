@@ -190,6 +190,8 @@ func newFix(t *testing.T) *fix {
 		DB: domain.RequestDB{Database: f.db}, Keys: km, Config: func() *domain.Config { return f.cfg },
 		Local: realtime.GatewayRef{ID: "gw1"}, LocalSender: f.sender, Remote: f.sender,
 	})
+	f.e.lastSweep = time.Now()
+	f.e.boots["gw1"] = "b1"
 	return f
 }
 

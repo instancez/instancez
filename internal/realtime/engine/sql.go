@@ -37,7 +37,47 @@ WHERE conn_id = $1 AND topic = $2 AND join_ref = $13`
 	sqlUpsertGateway = `INSERT INTO realtime.gateways (id, boot, url, lease_expires)
 VALUES ($1, $2, $3, now() + interval '60 seconds')
 ON CONFLICT (id) DO UPDATE SET boot = EXCLUDED.boot, url = EXCLUDED.url,
-  lease_expires = greatest(realtime.gateways.lease_expires, EXCLUDED.lease_expires)`
+  lease_expires = greatest(realtime.gateways.lease_expires, EXCLUDED.lease_expires)
+WHERE realtime.gateways.boot <= EXCLUDED.boot OR realtime.gateways.lease_expires < now()`
+
+	sqlExpireGateways = `DELETE FROM realtime.gateways WHERE lease_expires < now() - interval '10 minutes'`
+
+	sqlMaintain = `SELECT realtime.maintain()`
+
+	// $1,$2: optional (conn, topic) filter; $3: gateway id filter, '' for any.
+	sqlDeadRows = `SELECT s.conn_id, s.topic, s.private FROM realtime.subscriptions s
+LEFT JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
+WHERE g.id IS NULL AND ($3 = '' OR s.gateway_id = $3)
+  AND (cardinality($1::text[]) = 0 OR (s.conn_id, s.topic) IN (SELECT * FROM unnest($1::text[], $2::text[])))
+ORDER BY s.topic, s.conn_id LIMIT 1000`
+
+	// $3,$4: gateway id and boot; $5,$6: the (conn, topic) pairs the gateway reports.
+	sqlUnreportedRows = `SELECT s.conn_id, s.topic, s.private FROM realtime.subscriptions s
+WHERE s.gateway_id = $3 AND s.boot = $4 AND s.joined_at < now() - interval '35 seconds'
+  AND NOT EXISTS (SELECT 1 FROM unnest($5::text[], $6::text[]) r(c, t) WHERE r.c = s.conn_id AND r.t = s.topic)
+  AND (cardinality($1::text[]) = 0 OR (s.conn_id, s.topic) IN (SELECT * FROM unnest($1::text[], $2::text[])))
+ORDER BY s.topic, s.conn_id LIMIT 1000`
+
+	sqlMissingRows = `SELECT r.c AS conn_id, r.t AS topic FROM unnest($3::text[], $4::text[]) r(c, t)
+LEFT JOIN realtime.subscriptions s ON s.conn_id = r.c AND s.topic = r.t AND s.gateway_id = $1 AND s.boot = $2
+WHERE s.conn_id IS NULL`
+
+	sqlGatewayTopics = `SELECT DISTINCT topic, private FROM realtime.subscriptions WHERE gateway_id = $1 AND boot = $2`
+
+	sqlBumpBindingGenPairs = `WITH d AS (DELETE FROM realtime.bindings WHERE (conn_id, topic) IN (SELECT * FROM unnest($1::text[], $2::text[])) RETURNING schema_name, table_name)
+INSERT INTO realtime.binding_gen (schema_name, table_name)
+SELECT DISTINCT schema_name, table_name FROM d
+ON CONFLICT (schema_name, table_name) DO UPDATE SET gen = realtime.binding_gen.gen + 1`
+
+	sqlDeletePresencePairs = `DELETE FROM realtime.presence WHERE (conn_id, topic) IN (SELECT * FROM unnest($1::text[], $2::text[]))
+RETURNING conn_id, topic, key, phx_ref, meta::text AS meta`
+
+	sqlDeleteSubsPairs = `DELETE FROM realtime.subscriptions WHERE (conn_id, topic) IN (SELECT * FROM unnest($1::text[], $2::text[]))
+RETURNING conn_id, topic, private, join_ref`
+
+	sqlRecipientGateways = `SELECT s.conn_id, s.topic, s.gateway_id, g.url FROM realtime.subscriptions s
+JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
+WHERE (s.conn_id, s.topic) IN (SELECT * FROM unnest($1::text[], $2::text[]))`
 
 	sqlLiveGateways = `SELECT DISTINCT s.topic, s.private, s.gateway_id, g.url
 FROM realtime.subscriptions s
