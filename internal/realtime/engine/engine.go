@@ -60,6 +60,7 @@ func New(d Deps) *Engine {
 	RegisterChanges(e)
 	RegisterBroadcast(e)
 	RegisterReplay(e)
+	RegisterPresence(e)
 	return e
 }
 

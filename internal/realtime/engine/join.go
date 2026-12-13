@@ -49,6 +49,8 @@ type Join struct {
 	Reply map[string]any
 	After []realtime.Outbound
 	Fail  *JoinFail
+
+	PresenceRead bool
 }
 
 type JoinFail struct {
@@ -164,6 +166,12 @@ func (e *Engine) doJoin(ctx context.Context, ev realtime.Event, c chanID) (realt
 		sub.TokenExp = &t
 	}
 
+	key, err := PresenceKey(p.Config.Presence.Key)
+	if err != nil {
+		return realtime.Result{}, &joinFailure{reason: err.Error(), permanent: true, metric: "invalid"}
+	}
+	p.Config.Presence.Key = mustJSON(key)
+
 	lim := e.limits()
 	rows, err := e.query(ctx, sqlCountOthers, sub.Conn, sub.Topic)
 	if err != nil {
@@ -215,7 +223,7 @@ func (e *Engine) doJoin(ctx context.Context, ev realtime.Event, c chanID) (realt
 		}
 		msgs = append(msgs, m)
 	}
-	msgs = append(msgs, out.leaveOut...)
+	msgs = append(msgs, e.deliverFrom(ctx, ev.Gateway.ID, out.leaveOut)...)
 	chans := []realtime.ChannelOp{{Op: "set", Conn: c.conn, Topic: c.topic, JoinRef: c.joinRef, Grant: j.Grant}}
 	chans = append(chans, callerFanoutOps(ev.Gateway.ID, out.changes)...)
 	return realtime.Result{Messages: msgs, Channels: chans}, nil
@@ -259,7 +267,7 @@ func (e *Engine) joinTx(ctx context.Context, tx domain.Tx, ev realtime.Event, su
 	out.changes = diffFanout(prev, cur, []TopicKey{key})
 
 	j := &Join{
-		Sub: sub, Cfg: p.Config, Reply: map[string]any{},
+		Sub: sub, Cfg: p.Config, Reply: map[string]any{}, PresenceRead: caps.PresenceRead,
 		Grant: &realtime.Grant{
 			Private: sub.Private, Read: caps.Read, Write: caps.Write, Presence: p.Config.Presence.Enabled,
 			Self: p.Config.Broadcast.Self, Ack: p.Config.Broadcast.Ack, Exp: id.exp, Vsn: ev.Vsn,

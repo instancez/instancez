@@ -243,10 +243,10 @@ func TestRegressionReplayOrderAscending(t *testing.T) {
 	f.authRead = []any{true, true}
 	res := f.event(joinEv(testPK, "realtime:r", p))
 	got := events(res)
-	if fmt.Sprint(got) != "[phx_reply broadcast broadcast]" {
+	if fmt.Sprint(got) != "[phx_reply presence_state broadcast broadcast]" {
 		t.Fatalf("order %v", got)
 	}
-	if data(t, res.Messages[1])["event"] != "old" || data(t, res.Messages[2])["event"] != "new" {
+	if data(t, res.Messages[2])["event"] != "old" || data(t, res.Messages[3])["event"] != "new" {
 		t.Fatal("replay must keep oldest first")
 	}
 }

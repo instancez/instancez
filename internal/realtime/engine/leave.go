@@ -34,6 +34,7 @@ func (e *Engine) dropSub(ctx context.Context, ev realtime.Event, sub Sub) (realt
 		return realtime.Result{}, err
 	}
 	e.sendFanout(ctx, ev.Gateway.ID, changes)
+	outs = e.deliverFrom(ctx, ev.Gateway.ID, outs)
 	chans := []realtime.ChannelOp{{Op: "del", Conn: sub.Conn, Topic: sub.Topic, JoinRef: sub.JoinRef}}
 	chans = append(chans, callerFanoutOps(ev.Gateway.ID, changes)...)
 	return realtime.Result{Messages: outs, Channels: chans}, nil
@@ -80,6 +81,7 @@ func (e *Engine) dropConn(ctx context.Context, callerGW, conn, host, reason stri
 		return realtime.Result{}, err
 	}
 	e.sendFanout(ctx, callerGW, changes)
+	outs = e.deliverFrom(ctx, callerGW, outs)
 	e.d.Logger.Info("disconnect", "host", host, "conn_id", conn, "reason", reason, "channels", len(keys))
 	return realtime.Result{Messages: outs, Channels: callerFanoutOps(callerGW, changes)}, nil
 }

@@ -42,7 +42,7 @@ func itSetupPool(t *testing.T, poolMax int, policies ...domain.RealtimePolicy) *
 	return itSetupWith(t, owner, req, policies...)
 }
 
-func itSetupWith(t *testing.T, owner domain.OwnerDB, req domain.RequestDB, policies ...domain.RealtimePolicy) *itEnv {
+func itSetupWith(t testing.TB, owner domain.OwnerDB, req domain.RequestDB, policies ...domain.RealtimePolicy) *itEnv {
 	t.Helper()
 	t.Setenv("INSTANCEZ_PUBLISHABLE_KEY", testPK)
 	t.Setenv("INSTANCEZ_SECRET_KEY", testSK)

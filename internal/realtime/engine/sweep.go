@@ -171,20 +171,27 @@ func (e *Engine) reapBatch(ctx context.Context, callerGW string, q reapQuery, ca
 }
 
 // deliver finds the live gateway of every recipient and sends each its share.
-func (e *Engine) deliver(ctx context.Context, outs []realtime.Outbound) {
+func (e *Engine) deliver(ctx context.Context, outs []realtime.Outbound) { e.deliverFrom(ctx, "", outs) }
+
+// deliverFrom is deliver for a request from callerGW, whose own share is returned; outs without recipients pass through.
+func (e *Engine) deliverFrom(ctx context.Context, callerGW string, outs []realtime.Outbound) []realtime.Outbound {
+	var mine []realtime.Outbound
 	var conns, topics []string
 	for _, o := range outs {
+		if len(o.To) == 0 {
+			mine = append(mine, o)
+		}
 		for _, r := range o.To {
 			conns, topics = append(conns, r.Conn), append(topics, r.Topic)
 		}
 	}
 	if len(conns) == 0 {
-		return
+		return mine
 	}
 	rows, err := e.query(ctx, sqlRecipientGateways, conns, topics)
 	if err != nil {
 		e.d.Logger.Warn("realtime deliver lookup failed", "host", hostOf(ctx), "err", err)
-		return
+		return mine
 	}
 	where := make(map[[2]string]gateway, len(rows))
 	for _, r := range rows {
@@ -202,5 +209,6 @@ func (e *Engine) deliver(ctx context.Context, outs []realtime.Outbound) {
 			msgs = append(msgs, m)
 		}
 	}
-	_, _ = e.Route(ctx, "", msgs)
+	routed, _ := e.Route(ctx, callerGW, msgs)
+	return append(mine, routed...)
 }
