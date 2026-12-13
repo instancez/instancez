@@ -6,9 +6,36 @@ import (
 	"github.com/instancez/instancez/internal/realtime"
 )
 
+const replayDedupeWindow = 10 * time.Second
+
 type chanState struct {
-	grant   realtime.Grant
-	joinRef string
+	grant    realtime.Grant
+	joinRef  string
+	replayed map[string]time.Time
+}
+
+// dedupeReplay records replayed ids and reports whether a live copy of one is a duplicate.
+func (c *Conn) dedupeReplay(topic string, meta msgMeta) (dup bool) {
+	c.chanMu.Lock()
+	defer c.chanMu.Unlock()
+	cs, ok := c.chans[topic]
+	if !ok {
+		return false
+	}
+	now := c.hub.cfg.Now()
+	if meta.Replayed {
+		if cs.replayed == nil {
+			cs.replayed = map[string]time.Time{}
+		}
+		cs.replayed[meta.ID] = now
+		return false
+	}
+	at, seen := cs.replayed[meta.ID]
+	if seen && now.Sub(at) >= replayDedupeWindow {
+		delete(cs.replayed, meta.ID)
+		return false
+	}
+	return seen
 }
 
 type expiredChan struct{ topic, joinRef string }

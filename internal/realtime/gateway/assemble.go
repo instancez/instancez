@@ -28,6 +28,26 @@ type assembled struct {
 	v1Payload []byte
 	kind4     map[string]kind4Frame
 	warned    bool
+	meta      *msgMeta
+}
+
+type msgMeta struct {
+	ID       string `json:"id"`
+	Replayed bool   `json:"replayed"`
+}
+
+// idMeta returns the message id and replay flag, or nil when meta carries no id.
+func (a *assembled) idMeta() *msgMeta {
+	if a.meta == nil {
+		a.meta = &msgMeta{}
+		if len(a.m.Meta) > 0 && json.Unmarshal(a.m.Meta, a.meta) != nil {
+			*a.meta = msgMeta{}
+		}
+	}
+	if a.meta.ID == "" {
+		return nil
+	}
+	return a.meta
 }
 
 type kind4Frame struct {

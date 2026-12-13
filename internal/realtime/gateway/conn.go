@@ -288,6 +288,11 @@ func (c *Conn) deliver(a *assembled, r realtime.Recipient) {
 	if c.closing.Load() {
 		return
 	}
+	if a.m.Event == "broadcast" && len(a.m.Meta) > 0 {
+		if meta := a.idMeta(); meta != nil && c.dedupeReplay(r.Topic, *meta) {
+			return
+		}
+	}
 	f, err := a.frame(c.vsn, r)
 	if err != nil {
 		reason := "malformed"

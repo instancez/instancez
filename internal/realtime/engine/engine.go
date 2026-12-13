@@ -59,6 +59,7 @@ func New(d Deps) *Engine {
 	e := &Engine{d: d, handlers: map[string]FrameHandler{}, boots: map[string]string{}}
 	RegisterChanges(e)
 	RegisterBroadcast(e)
+	RegisterReplay(e)
 	return e
 }
 
