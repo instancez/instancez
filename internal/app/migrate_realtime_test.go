@@ -205,7 +205,7 @@ func TestGenerateRealtimeCaptureFunctionsPinned(t *testing.T) {
 
 func TestCaptureFunctionGrants(t *testing.T) {
 	got := strings.Join(generateRealtimeFunctionGrants(domain.DefaultRoles()), "\n")
-	mustContain(t, got, "REVOKE ALL ON FUNCTION realtime._subscribed(oid, text, text), realtime._ensure_buffer(), realtime.capture(), realtime.capture_update(), realtime.capture_prime(), realtime.drain(), realtime.drain_gens() FROM PUBLIC;")
+	mustContain(t, got, "REVOKE ALL ON FUNCTION realtime._subscribed(text, text), realtime._ensure_buffer(), realtime.capture(), realtime.capture_update(), realtime.capture_prime(), realtime.drain(), realtime.drain_gens() FROM PUBLIC;")
 	mustContain(t, got, "GRANT EXECUTE ON FUNCTION realtime.drain(), realtime.drain_gens() TO ")
 }
 
@@ -264,4 +264,10 @@ func TestPlanRealtimeRenameAndToggleOff(t *testing.T) {
 	joined := strings.Join(planUpdateStatements(old, updated, domain.DefaultRoles()), "\n")
 	mustContain(t, joined, "DROP TRIGGER IF EXISTS inz_rt_ins ON memos;")
 	mustNotContain(t, joined, "CREATE OR REPLACE TRIGGER inz_rt_")
+}
+
+func TestRealtimeCacheKeyNoDotCollision(t *testing.T) {
+	if realtimeCacheKey("a", "b.c") == realtimeCacheKey("a.b", "c") {
+		t.Error("schema/table split must not collide")
+	}
 }

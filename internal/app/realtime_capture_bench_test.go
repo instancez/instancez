@@ -32,8 +32,6 @@ func benchTx(b *testing.B, owner domain.OwnerDB, capture string, sql string) {
 	}
 }
 
-func upd(tbl string) string { return `UPDATE ` + tbl + ` SET n = n + 1` }
-
 func BenchmarkCapture(b *testing.B) {
 	owner, _ := dbboot.StartContainer(b)
 	ctx := context.Background()
@@ -51,14 +49,7 @@ func BenchmarkCapture(b *testing.B) {
 	}
 	subscribe := func(b *testing.B) {
 		b.Helper()
-		if _, err := owner.Exec(ctx, `INSERT INTO realtime.subscriptions (conn_id, topic, private, join_ref, gateway_id, boot, vsn, role)
-			VALUES ('c1','realtime:t',false,'1','g','b','2.0.0','anon') ON CONFLICT DO NOTHING`); err != nil {
-			b.Fatal(err)
-		}
-		if _, err := owner.Exec(ctx, `INSERT INTO realtime.bindings (conn_id, topic, ord, id, event, schema_name, table_name)
-			VALUES ('c1','realtime:t',0,1,'*','public','items') ON CONFLICT DO NOTHING`); err != nil {
-			b.Fatal(err)
-		}
+		capSubscribe(b, owner, "public", "items")
 		b.Cleanup(func() { _, _ = owner.Exec(ctx, `DELETE FROM realtime.subscriptions`) })
 	}
 
@@ -84,7 +75,7 @@ func BenchmarkCapture(b *testing.B) {
 			for j := range variants {
 				v := &variants[(i+j)%len(variants)]
 				start := time.Now()
-				benchTx(b, owner, v.capture, upd(v.table))
+				benchTx(b, owner, v.capture, `UPDATE `+v.table+` SET n = n + 1`)
 				v.total += time.Since(start)
 			}
 		}

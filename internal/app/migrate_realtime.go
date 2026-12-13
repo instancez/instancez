@@ -213,7 +213,7 @@ func generateRealtimeFunctionGrants(roles domain.Roles) []string {
 		`REVOKE ALL ON FUNCTION realtime._ensure_partition(timestamp), realtime._probe(text, text[]) FROM PUBLIC;`,
 		fmt.Sprintf(`GRANT EXECUTE ON FUNCTION realtime._ensure_partition(timestamp), realtime._probe(text, text[]) TO %s;`, apiRoles),
 		fmt.Sprintf(`GRANT EXECUTE ON FUNCTION realtime.topic(), realtime.authorize(text, text[], text[]) TO %s;`, apiRoles),
-		`REVOKE ALL ON FUNCTION realtime._subscribed(oid, text, text), realtime._ensure_buffer(), realtime.capture(), realtime.capture_update(), realtime.capture_prime(), realtime.drain(), realtime.drain_gens() FROM PUBLIC;`,
+		`REVOKE ALL ON FUNCTION realtime._subscribed(text, text), realtime._ensure_buffer(), realtime.capture(), realtime.capture_update(), realtime.capture_prime(), realtime.drain(), realtime.drain_gens() FROM PUBLIC;`,
 		fmt.Sprintf(`GRANT EXECUTE ON FUNCTION realtime.drain(), realtime.drain_gens() TO %s;`, apiRoles),
 	}
 }
@@ -305,9 +305,9 @@ var realtimeTriggerNames = []string{"inz_rt_ins", "inz_rt_upd_pre", "inz_rt_upd"
 // generateRealtimeCaptureFunctions emits the capture, buffer and drain functions the per-table triggers call.
 func generateRealtimeCaptureFunctions() []string {
 	return []string{
-		`CREATE OR REPLACE FUNCTION realtime._subscribed(p_relid oid, p_schema text, p_table text) RETURNS boolean
+		`CREATE OR REPLACE FUNCTION realtime._subscribed(p_schema text, p_table text) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-DECLARE k text := 'realtime.t_' || md5(p_schema || '.' || p_table); v text := current_setting(k, true);
+DECLARE k text := 'realtime.t_' || md5('"' || replace(p_schema, '"', '""') || '"."' || replace(p_table, '"', '""') || '"'); v text := current_setting(k, true);
 BEGIN
   IF v IS NULL OR v = '' THEN
     v := CASE WHEN EXISTS (SELECT 1 FROM realtime.bindings
@@ -338,9 +338,16 @@ DECLARE
   cap  bigint := coalesce(nullif(current_setting('realtime.max_changes', true), '')::bigint, 1000);
   have bigint := coalesce(nullif(current_setting('realtime.captured_n', true), '')::bigint, 0);
   n    bigint;
+  mk   text := 'realtime.m_' || md5('"' || replace(TG_TABLE_SCHEMA, '"', '""') || '"."' || replace(TG_TABLE_NAME, '"', '""') || '"');
 BEGIN
-  IF current_setting('realtime.over', true) = 'on' THEN RETURN NULL; END IF;
-  IF NOT realtime._subscribed(TG_RELID, TG_TABLE_SCHEMA, TG_TABLE_NAME) THEN RETURN NULL; END IF;
+  IF current_setting('realtime.over', true) = 'on' THEN
+    IF current_setting(mk, true) IS DISTINCT FROM 'y' AND realtime._subscribed(TG_TABLE_SCHEMA, TG_TABLE_NAME) THEN
+      INSERT INTO pg_temp.inz_rt_changes (kind, schema_name, table_name) VALUES ('X', TG_TABLE_SCHEMA, TG_TABLE_NAME);
+      PERFORM set_config(mk, 'y', true);
+    END IF;
+    RETURN NULL;
+  END IF;
+  IF NOT realtime._subscribed(TG_TABLE_SCHEMA, TG_TABLE_NAME) THEN RETURN NULL; END IF;
   PERFORM realtime._ensure_buffer();
   IF TG_OP = 'INSERT' THEN
     INSERT INTO pg_temp.inz_rt_changes (kind, schema_name, table_name, new)
@@ -353,7 +360,10 @@ BEGIN
   IF n > 0 THEN
     PERFORM set_config('realtime.captured_n', (have + n)::text, true);
     PERFORM set_config('realtime.captured', 'on', true);
-    IF have + n > cap THEN PERFORM set_config('realtime.over', 'on', true); END IF;
+    IF have + n > cap THEN
+      PERFORM set_config('realtime.over', 'on', true);
+      PERFORM set_config(mk, 'y', true);
+    END IF;
   END IF;
   RETURN NULL;
 END $$;`,
@@ -364,9 +374,15 @@ DECLARE
   cap  bigint;
   have bigint;
 BEGIN
-  IF current_setting('realtime.over', true) = 'on' THEN RETURN NULL; END IF;
+  IF current_setting('realtime.over', true) = 'on' THEN
+    IF current_setting(TG_ARGV[1], true) IS DISTINCT FROM 'y' AND realtime._subscribed(TG_TABLE_SCHEMA, TG_TABLE_NAME) THEN
+      INSERT INTO pg_temp.inz_rt_changes (kind, schema_name, table_name) VALUES ('X', TG_TABLE_SCHEMA, TG_TABLE_NAME);
+      PERFORM set_config(TG_ARGV[1], 'y', true);
+    END IF;
+    RETURN NULL;
+  END IF;
   IF current_setting(TG_ARGV[0], true) IS DISTINCT FROM 'y'
-     AND NOT realtime._subscribed(TG_RELID, TG_TABLE_SCHEMA, TG_TABLE_NAME) THEN RETURN NULL; END IF;
+     AND NOT realtime._subscribed(TG_TABLE_SCHEMA, TG_TABLE_NAME) THEN RETURN NULL; END IF;
   cap  := coalesce(nullif(current_setting('realtime.max_changes', true), '')::bigint, 1000);
   have := coalesce(nullif(current_setting('realtime.captured_n', true), '')::bigint, 0);
   IF have = 0 THEN
@@ -376,14 +392,17 @@ BEGIN
   INSERT INTO pg_temp.inz_rt_changes (kind, schema_name, table_name, new, old)
   VALUES ('U', TG_TABLE_SCHEMA, TG_TABLE_NAME, to_jsonb(NEW), to_jsonb(OLD));
   PERFORM set_config('realtime.captured_n', (have + 1)::text, true);
-  IF have + 1 > cap THEN PERFORM set_config('realtime.over', 'on', true); END IF;
+  IF have + 1 > cap THEN
+    PERFORM set_config('realtime.over', 'on', true);
+    PERFORM set_config(TG_ARGV[1], 'y', true);
+  END IF;
   RETURN NULL;
 END $$;`,
 
 		`CREATE OR REPLACE FUNCTION realtime.capture_prime() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-  PERFORM realtime._subscribed(TG_RELID, TG_TABLE_SCHEMA, TG_TABLE_NAME);
+  PERFORM realtime._subscribed(TG_TABLE_SCHEMA, TG_TABLE_NAME);
   RETURN NULL;
 END $$;`,
 
@@ -403,10 +422,16 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   IF current_setting('realtime.captured', true) IS DISTINCT FROM 'on' THEN RETURN; END IF;
   RETURN QUERY SELECT g.schema_name, g.table_name, g.gen FROM realtime.binding_gen g
-               WHERE g.schema_name = '*' OR g.table_name = '*'
-                  OR (g.schema_name, g.table_name) IN (SELECT c.schema_name, c.table_name FROM pg_temp.inz_rt_changes c);
+               WHERE EXISTS (SELECT 1 FROM pg_temp.inz_rt_changes c
+                             WHERE g.schema_name IN (c.schema_name, '*') AND g.table_name IN (c.table_name, '*'));
 END $$;`,
 	}
+}
+
+// realtimeCacheKey must match the md5 expression in realtime._subscribed.
+func realtimeCacheKey(schema, table string) string {
+	quote := func(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
+	return fmt.Sprintf("%x", md5.Sum([]byte(quote(schema)+"."+quote(table))))
 }
 
 // generateRealtimeTriggers emits the capture triggers for a realtime table.
@@ -415,11 +440,12 @@ func generateRealtimeTriggers(name string, t domain.Table) []string {
 		return nil
 	}
 	tbl := qualifiedTableName(name, t)
-	cacheKey := fmt.Sprintf("realtime.t_%x", md5.Sum([]byte(t.EffectiveSchema()+"."+name)))
+	cacheKey := "realtime.t_" + realtimeCacheKey(t.EffectiveSchema(), name)
+	markerKey := "realtime.m_" + realtimeCacheKey(t.EffectiveSchema(), name)
 	return []string{
 		fmt.Sprintf("CREATE OR REPLACE TRIGGER inz_rt_ins AFTER INSERT ON %s\n  REFERENCING NEW TABLE AS inz_new FOR EACH STATEMENT\n  WHEN (%s)\n  EXECUTE FUNCTION realtime.capture();", tbl, realtimeCaptureOn),
 		fmt.Sprintf("CREATE OR REPLACE TRIGGER inz_rt_upd_pre BEFORE UPDATE ON %s\n  FOR EACH STATEMENT\n  WHEN (%s)\n  EXECUTE FUNCTION realtime.capture_prime();", tbl, realtimeCaptureOn),
-		fmt.Sprintf("CREATE OR REPLACE TRIGGER inz_rt_upd AFTER UPDATE ON %[1]s\n  FOR EACH ROW\n  WHEN (%[2]s AND current_setting('%[3]s', true) IS DISTINCT FROM 'n')\n  EXECUTE FUNCTION realtime.capture_update('%[3]s');", tbl, realtimeCaptureOn, cacheKey),
+		fmt.Sprintf("CREATE OR REPLACE TRIGGER inz_rt_upd AFTER UPDATE ON %[1]s\n  FOR EACH ROW\n  WHEN (%[2]s AND current_setting('%[3]s', true) IS DISTINCT FROM 'n')\n  EXECUTE FUNCTION realtime.capture_update('%[3]s', '%[4]s');", tbl, realtimeCaptureOn, cacheKey, markerKey),
 		fmt.Sprintf("CREATE OR REPLACE TRIGGER inz_rt_del AFTER DELETE ON %s\n  REFERENCING OLD TABLE AS inz_old FOR EACH STATEMENT\n  WHEN (%s)\n  EXECUTE FUNCTION realtime.capture();", tbl, realtimeCaptureOn),
 	}
 }

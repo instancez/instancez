@@ -38,7 +38,7 @@ func capSetup(t *testing.T) (domain.OwnerDB, domain.RequestDB) {
 	return rtSetup(t, cfg)
 }
 
-func capSubscribe(t *testing.T, owner domain.OwnerDB, schema, table string) {
+func capSubscribe(t testing.TB, owner domain.OwnerDB, schema, table string) {
 	t.Helper()
 	ctx := context.Background()
 	if _, err := owner.Exec(ctx, `INSERT INTO realtime.subscriptions (conn_id, topic, private, join_ref, gateway_id, boot, vsn, role)
@@ -77,15 +77,7 @@ func capInt(t *testing.T, tx domain.Tx, sql string) int64 {
 	if err != nil {
 		t.Fatalf("%s: %v", sql, err)
 	}
-	switch v := row["n"].(type) {
-	case int64:
-		return v
-	case int32:
-		return int64(v)
-	default:
-		t.Fatalf("%s: unexpected %T %v", sql, v, v)
-		return 0
-	}
+	return row["n"].(int64)
 }
 
 type capChange struct {
@@ -99,7 +91,7 @@ type capChange struct {
 
 func capDrain(t *testing.T, tx domain.Tx) []capChange {
 	t.Helper()
-	rows, err := tx.Query(context.Background(), `SELECT seq, kind::text AS kind, schema_name, table_name, new::text AS new, old::text AS old, total FROM realtime.drain() ORDER BY seq`)
+	rows, err := tx.Query(context.Background(), `SELECT seq, kind::text AS kind, schema_name, table_name, new::text AS new, old::text AS old, total::bigint AS total FROM realtime.drain() ORDER BY seq`)
 	if err != nil {
 		t.Fatalf("drain: %v", err)
 	}
@@ -114,19 +106,10 @@ func capDrain(t *testing.T, tx domain.Tx) []capChange {
 		}
 		return m
 	}
-	toInt := func(v any) int64 {
-		switch x := v.(type) {
-		case int64:
-			return x
-		case int32:
-			return int64(x)
-		}
-		return -1
-	}
 	var out []capChange
 	for _, r := range rows {
-		out = append(out, capChange{toInt(r["seq"]), r["kind"].(string), r["schema_name"].(string), r["table_name"].(string),
-			decode(r["new"]), decode(r["old"]), toInt(r["total"])})
+		out = append(out, capChange{r["seq"].(int64), r["kind"].(string), r["schema_name"].(string), r["table_name"].(string),
+			decode(r["new"]), decode(r["old"]), r["total"].(int64)})
 	}
 	return out
 }
@@ -399,6 +382,9 @@ func TestRegressionWhenClauseSkipsOutsideServe(t *testing.T) {
 	capSubscribe(t, owner, "public", "items")
 	tx := capTx(t, owner, false)
 	capExec(t, tx, `INSERT INTO items (body) SELECT 'x' FROM generate_series(1, 1000)`)
+	if n := capInt(t, tx, `SELECT count(*) AS n FROM pg_trigger WHERE tgrelid = 'items'::regclass AND tgname IN ('inz_rt_ins','inz_rt_upd_pre','inz_rt_upd','inz_rt_del') AND tgqual IS NULL`); n != 0 {
+		t.Fatalf("%d capture triggers have no WHEN clause", n)
+	}
 	before := bindingScans(t, tx)
 	capExec(t, tx, `UPDATE items SET n = 1`)
 	capExec(t, tx, `DELETE FROM items`)
@@ -444,7 +430,7 @@ func TestDrainGensIncludesWildcard(t *testing.T) {
 	capSubscribe(t, owner, "public", "items")
 	ctx := context.Background()
 	if _, err := owner.Exec(ctx, `INSERT INTO realtime.binding_gen (schema_name, table_name, gen) VALUES
-		('public','items',5), ('*','*',2), ('public','*',3), ('other','zzz',9), ('public','nopk',7)`); err != nil {
+		('public','items',5), ('*','*',2), ('public','*',3), ('other','zzz',9), ('public','nopk',7), ('other','*',4), ('*','items',6), ('*','nopk',8)`); err != nil {
 		t.Fatal(err)
 	}
 	tx := capTx(t, owner, true)
@@ -457,12 +443,12 @@ func TestDrainGensIncludesWildcard(t *testing.T) {
 	for _, r := range rows {
 		got[fmt.Sprintf("%s.%s=%d", r["schema_name"], r["table_name"], r["gen"])] = true
 	}
-	for _, want := range []string{"public.items=5", "*.*=2", "public.*=3"} {
+	for _, want := range []string{"public.items=5", "*.*=2", "public.*=3", "*.items=6"} {
 		if !got[want] {
 			t.Errorf("missing %s in %v", want, got)
 		}
 	}
-	if len(got) != 3 {
+	if len(got) != 4 {
 		t.Errorf("unexpected extra gens: %v", got)
 	}
 }
@@ -483,7 +469,7 @@ func TestEmptyStatementCapturesNothing(t *testing.T) {
 	capExec(t, tx, `INSERT INTO items (body) SELECT 'x' WHERE false`)
 	capExec(t, tx, `DELETE FROM items WHERE false`)
 	capExec(t, tx, `UPDATE items SET n = 1`)
-	if n := capInt(t, tx, `SELECT (current_setting('realtime.captured', true) IS DISTINCT FROM 'on')::int AS n`); n != 1 {
+	if n := capInt(t, tx, `SELECT (current_setting('realtime.captured', true) IS DISTINCT FROM 'on')::int::bigint AS n`); n != 1 {
 		t.Error("zero-row statements must leave captured off")
 	}
 	if got := capDrain(t, tx); len(got) != 0 {
@@ -597,4 +583,120 @@ func TestCaptureProvisioningIdempotent(t *testing.T) {
 	if got := triggerCount(t, owner, "items"); got != 4 {
 		t.Errorf("triggers = %d, want 4", got)
 	}
+}
+
+func capOverflowItems(t *testing.T, tx domain.Tx) {
+	t.Helper()
+	capExec(t, tx, `SET LOCAL realtime.max_changes = '5'`)
+	capExec(t, tx, `INSERT INTO items (body) SELECT 'x' FROM generate_series(1, 50)`)
+}
+
+func markers(cs []capChange) map[string]int {
+	m := map[string]int{}
+	for _, c := range cs {
+		if c.Kind == "X" {
+			m[c.Table]++
+		}
+	}
+	return m
+}
+
+func TestRegressionOverflowMarksOtherSubscribedTables(t *testing.T) {
+	owner, _ := capSetup(t)
+	capSubscribe(t, owner, "public", "items")
+	capSubscribe(t, owner, "public", "nopk")
+	if _, err := owner.Exec(context.Background(), `INSERT INTO nopk (grp, v) VALUES (1, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Exec(context.Background(), `INSERT INTO realtime.binding_gen (schema_name, table_name, gen) VALUES ('public','nopk',3)`); err != nil {
+		t.Fatal(err)
+	}
+	tx := capTx(t, owner, true)
+	capOverflowItems(t, tx)
+	capExec(t, tx, `INSERT INTO nopk (grp, v) VALUES (2, 2)`)
+	capExec(t, tx, `INSERT INTO nopk (grp, v) VALUES (3, 3)`)
+	capExec(t, tx, `UPDATE nopk SET v = v + 1`)
+	capExec(t, tx, `DELETE FROM nopk`)
+	capExec(t, tx, `UPDATE items SET n = 1`)
+	got := capDrain(t, tx)
+	m := markers(got)
+	if m["nopk"] != 1 || m["items"] != 0 || len(m) != 1 {
+		t.Errorf("markers = %v, want exactly one for nopk", m)
+	}
+	for _, c := range got {
+		if c.Kind == "X" && (c.New != nil || c.Old != nil || c.Schema != "public") {
+			t.Errorf("marker must carry no data: %+v", c)
+		}
+	}
+	rows, err := tx.Query(context.Background(), `SELECT table_name FROM realtime.drain_gens() WHERE gen = 3`)
+	if err != nil || len(rows) != 1 || rows[0]["table_name"] != "nopk" {
+		t.Errorf("drain_gens must include the marked table: %v %v", rows, err)
+	}
+}
+
+func TestRegressionOverflowMarkerFromUpdatePath(t *testing.T) {
+	owner, _ := capSetup(t)
+	capSubscribe(t, owner, "public", "items")
+	capSubscribe(t, owner, "public", "nopk")
+	if _, err := owner.Exec(context.Background(), `INSERT INTO nopk (grp, v) SELECT 1, i FROM generate_series(1, 20) i`); err != nil {
+		t.Fatal(err)
+	}
+	tx := capTx(t, owner, true)
+	capOverflowItems(t, tx)
+	capExec(t, tx, `UPDATE nopk SET v = v + 1`)
+	if m := markers(capDrain(t, tx)); m["nopk"] != 1 {
+		t.Errorf("markers = %v, want one for nopk from a row-level update", m)
+	}
+}
+
+func TestOverflowSkipsUnsubscribedTables(t *testing.T) {
+	owner, _ := capSetup(t)
+	capSubscribe(t, owner, "public", "items")
+	tx := capTx(t, owner, true)
+	capOverflowItems(t, tx)
+	capExec(t, tx, `INSERT INTO nopk (grp, v) VALUES (1, 1)`)
+	capExec(t, tx, `UPDATE nopk SET v = 2`)
+	if m := markers(capDrain(t, tx)); len(m) != 0 {
+		t.Errorf("unsubscribed table got markers: %v", m)
+	}
+}
+
+func TestOverflowMarkerRollsBackWithSavepoint(t *testing.T) {
+	owner, _ := capSetup(t)
+	capSubscribe(t, owner, "public", "items")
+	capSubscribe(t, owner, "public", "nopk")
+	tx := capTx(t, owner, true)
+	capOverflowItems(t, tx)
+	capExec(t, tx, `SAVEPOINT s`)
+	capExec(t, tx, `INSERT INTO nopk (grp, v) VALUES (1, 1)`)
+	capExec(t, tx, `ROLLBACK TO s`)
+	capExec(t, tx, `INSERT INTO nopk (grp, v) VALUES (2, 2)`)
+	if m := markers(capDrain(t, tx)); m["nopk"] != 1 {
+		t.Errorf("markers = %v, want one for nopk after savepoint rollback", m)
+	}
+}
+
+func TestCaptureCacheKeyMatchesTriggerArg(t *testing.T) {
+	owner, _ := capSetup(t)
+	tx := capTx(t, owner, true)
+	row, err := tx.QueryRow(context.Background(), `SELECT split_part(encode(tgargs, 'escape'), '\000', 1) AS k FROM pg_trigger WHERE tgrelid = 'items'::regclass AND tgname = 'inz_rt_upd'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := row["k"].(string)
+	capExec(t, tx, `INSERT INTO items (body) VALUES ('a')`)
+	capExec(t, tx, `UPDATE items SET n = 1`)
+	if v := capStr(t, tx, `SELECT current_setting('`+key+`', true) AS n`); v != "n" {
+		t.Errorf("trigger arg key %q not the key _subscribed caches under (got %q)", key, v)
+	}
+}
+
+func capStr(t *testing.T, tx domain.Tx, sql string) string {
+	t.Helper()
+	row, err := tx.QueryRow(context.Background(), sql)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _ := row["n"].(string)
+	return s
 }
