@@ -86,6 +86,14 @@ var (
 	inzBinErr  error
 )
 
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if inzBinPath != "" {
+		os.RemoveAll(filepath.Dir(inzBinPath))
+	}
+	os.Exit(code)
+}
+
 // buildInz builds cmd/inz once per test run and shares it.
 func buildInz(t *testing.T) string {
 	t.Helper()
