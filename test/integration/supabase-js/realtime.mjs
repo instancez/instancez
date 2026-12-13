@@ -50,8 +50,7 @@ const newClient = (opts = {}, key = PUBLISHABLE_KEY) =>
 const rawClient = (opts = {}) => track({ realtime: new RealtimeClient(wsEndpoint, opts) })
 const closeAll = async () => {
   for (const c of clients.splice(0)) {
-    await (c.removeAllChannels ? c.removeAllChannels() : c.realtime.disconnect()).catch(() => {})
-    await c.realtime.disconnect().catch(() => {})
+    await c.realtime.removeAllChannels().catch(() => {})
   }
 }
 
@@ -155,16 +154,21 @@ await step('connect with wrong apikey rejected', async () => {
 
 await step('send on unjoined topic errors', async () => {
   const sb = newClient()
+  const msgs = []
+  sb.realtime.socketAdapter.onMessage((m) => msgs.push(m))
   const seen = join(sb, 'was-joined')
   await seen.waitFor('SUBSCRIBED')
+  const topic = seen.ch.topic
+  const joinRef = msgs.find((m) => m.topic === topic && m.event === 'phx_reply')?.join_ref
+  assert(joinRef, 'join_ref of the joined channel')
   assertEq(await sb.removeChannel(seen.ch), 'ok')
-  const replies = []
-  sb.realtime.socketAdapter.onMessage((m) => replies.push(m))
-  sb.realtime.socketAdapter.push({ topic: 'realtime:ghost', event: 'broadcast', payload: { type: 'broadcast', event: 'x', payload: {} }, ref: 'ghost-1', join_ref: null })
-  const reply = await waitFor(() => replies.find((m) => m.ref === 'ghost-1'), 'ghost reply')
-  assertEq(reply.event, 'phx_reply')
-  assertEq(reply.payload.status, 'error')
-  assertEq(reply.payload.response.reason, 'unmatched topic')
+  for (const [ref, jr] of [['left-1', joinRef], ['left-2', null]]) {
+    sb.realtime.socketAdapter.push({ topic, event: 'broadcast', payload: { type: 'broadcast', event: 'x', payload: {} }, ref, join_ref: jr })
+    const reply = await waitFor(() => msgs.find((m) => m.ref === ref), `reply to ${ref}`)
+    assertEq(reply.event, 'phx_reply')
+    assertEq(reply.payload.status, 'error')
+    assertEq(reply.payload.response.reason, 'unmatched topic')
+  }
   await closeAll()
 })
 
@@ -258,6 +262,17 @@ await step('join with expired JWT retries and succeeds after refresh', async () 
 })
 
 await step('token expires while subscribed', async () => {
+  const { session } = await signedIn()
+  await closeAll()
+  const sb = newClient()
+  await sb.realtime.setAuth(await mint(session.user.id, 1))
+  const seen = join(sb, 'secret-room', { private: true })
+  await seen.waitFor('CLOSED', 20000)
+  assert(seen.system.some((s) => s.status === 'error' && s.message.includes('Token has expired')), JSON.stringify(seen.system))
+  await closeAll()
+})
+
+await step('token expires while subscribed (accessToken callback)', async () => {
   const { session } = await signedIn()
   await closeAll()
   const short = await mint(session.user.id, 2)

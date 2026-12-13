@@ -136,22 +136,6 @@ func startRTBackend(t *testing.T, ctx context.Context) *rtBackend {
 	return be
 }
 
-func ensureHarnessDeps(t *testing.T, ctx context.Context) string {
-	t.Helper()
-	dir, err := filepath.Abs("../../../test/integration/supabase-js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "node_modules")); os.IsNotExist(err) {
-		install := exec.CommandContext(ctx, "npm", "install", "--no-audit", "--no-fund", "--loglevel=error")
-		install.Dir, install.Stdout, install.Stderr = dir, os.Stderr, os.Stderr
-		if err := install.Run(); err != nil {
-			t.Fatalf("npm install: %v", err)
-		}
-	}
-	return dir
-}
-
 // start boots serve (and the gateway when asked) and returns the single base URL clients use.
 func (be *rtBackend) start(t *testing.T, mode string) string {
 	t.Helper()
@@ -160,31 +144,15 @@ func (be *rtBackend) start(t *testing.T, mode string) string {
 	case "disabled":
 		env["INSTANCEZ_REALTIME_ENABLED"] = "false"
 	case "gateway":
-		secret, err := realtime.DeriveHostSecret(gatewayMasterSecret, "localhost")
-		if err != nil {
-			t.Fatal(err)
-		}
-		gwLn, gwPort := mustListen(t)
-		_ = gwLn.Close()
-		env["INSTANCEZ_REALTIME_GATEWAY_URL"] = "http://localhost:" + gwPort
-		env["INSTANCEZ_REALTIME_GATEWAY_SECRET"] = secret
-		serveURL := be.serve(t, env, nil)
-		be.runGateway(t, gwPort, serveURL)
-		front, frontPort := mustListen(t)
-		proxy(t, front, serveURL, "http://127.0.0.1:"+gwPort)
-		return "http://localhost:" + frontPort
+		return be.startGateway(t, env)
 	}
-	return be.serve(t, env, nil)
+	return be.serve(t, env)
 }
 
-// serve starts the instancez handler; a non-nil ln is used as its listener.
-func (be *rtBackend) serve(t *testing.T, env map[string]string, ln net.Listener) string {
+// serve starts the instancez handler and returns its URL.
+func (be *rtBackend) serve(t *testing.T, env map[string]string) string {
 	t.Helper()
 	ts := httptest.NewUnstartedServer(nil)
-	if ln != nil {
-		_ = ts.Listener.Close()
-		ts.Listener = ln
-	}
 	env["INSTANCEZ_REALTIME_ADVERTISE_URL"] = "http://" + ts.Listener.Addr().String()
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	rd, err := instancezhttp.NewRealtimeFromEnv(context.Background(), func(k string) string { return env[k] }, be.req, be.keys, func() *domain.Config { return be.cfg }, logger)
@@ -236,7 +204,34 @@ func (be *rtBackend) withMint(next http.Handler) http.Handler {
 	return mux
 }
 
-func (be *rtBackend) runGateway(t *testing.T, port, serveURL string) {
+// startGateway retries on a fresh port when another process grabbed the picked one first.
+func (be *rtBackend) startGateway(t *testing.T, env map[string]string) string {
+	t.Helper()
+	secret, err := realtime.DeriveHostSecret(gatewayMasterSecret, "localhost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := buildInz(t)
+	env["INSTANCEZ_REALTIME_GATEWAY_SECRET"] = secret
+	var lastErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		gwLn, gwPort := mustListen(t)
+		_ = gwLn.Close()
+		env["INSTANCEZ_REALTIME_GATEWAY_URL"] = "http://localhost:" + gwPort
+		serveURL := be.serve(t, env)
+		if lastErr = runGateway(t, bin, gwPort, serveURL); lastErr != nil {
+			t.Logf("gateway attempt %d on port %s: %v", attempt+1, gwPort, lastErr)
+			continue
+		}
+		front, frontPort := mustListen(t)
+		proxy(t, front, serveURL, "http://127.0.0.1:"+gwPort)
+		return "http://localhost:" + frontPort
+	}
+	t.Fatalf("gateway never became ready: %v", lastErr)
+	return ""
+}
+
+func buildInz(t *testing.T) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "inz")
 	build := exec.Command("go", "build", "-o", bin, "../../../cmd/inz")
@@ -244,6 +239,12 @@ func (be *rtBackend) runGateway(t *testing.T, port, serveURL string) {
 	if err := build.Run(); err != nil {
 		t.Fatalf("go build inz: %v", err)
 	}
+	return bin
+}
+
+// runGateway starts the gateway and returns an error if it exits before answering /ready.
+func runGateway(t *testing.T, bin, port, serveURL string) error {
+	t.Helper()
 	cmd := exec.Command(bin, "gateway")
 	cmd.Env = append(os.Environ(),
 		"PORT="+port,
@@ -257,33 +258,35 @@ func (be *rtBackend) runGateway(t *testing.T, port, serveURL string) {
 	)
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	if err := cmd.Start(); err != nil {
-		t.Fatalf("start gateway: %v", err)
+		return err
 	}
+	exited := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(exited) }()
 	t.Cleanup(func() {
 		_ = cmd.Process.Signal(os.Interrupt)
-		done := make(chan struct{})
-		go func() { _ = cmd.Wait(); close(done) }()
 		select {
-		case <-done:
+		case <-exited:
 		case <-time.After(5 * time.Second):
 			_ = cmd.Process.Kill()
-			<-done
+			<-exited
 		}
 	})
 	deadline := time.Now().Add(15 * time.Second)
-	for {
-		resp, err := http.Get("http://127.0.0.1:" + port + "/ready")
-		if err == nil {
+	for time.Now().Before(deadline) {
+		select {
+		case <-exited:
+			return fmt.Errorf("gateway exited before ready")
+		default:
+		}
+		if resp, err := http.Get("http://127.0.0.1:" + port + "/ready"); err == nil {
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
-				return
+				return nil
 			}
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("gateway not ready: %v", err)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+	return fmt.Errorf("gateway not ready in 15s")
 }
 
 // proxy fronts serve and the gateway on one origin, routing only the realtime websocket to the gateway.
