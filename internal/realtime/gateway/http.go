@@ -24,7 +24,7 @@ func (h *Hub) Handler(master, previous string) http.Handler {
 	mux.HandleFunc("/realtime/v1/websocket", h.ServeWS)
 	mux.HandleFunc("POST /send", func(w http.ResponseWriter, r *http.Request) { h.handleSend(w, r, masters) })
 	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
-		if !anyEqual(bearer(r), masters) {
+		if !AnyEqual(Bearer(r), masters) {
 			writeError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
@@ -45,7 +45,7 @@ func (h *Hub) Handler(master, previous string) http.Handler {
 }
 
 func (h *Hub) handleSend(w http.ResponseWriter, r *http.Request, masters []string) {
-	tok := bearer(r)
+	tok := Bearer(r)
 	if tok == "" {
 		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
@@ -99,10 +99,10 @@ func (h *Hub) hostSecretMatches(tok, host string, masters []string) bool {
 			secrets = append(secrets, s)
 		}
 	}
-	return anyEqual(tok, secrets)
+	return AnyEqual(tok, secrets)
 }
 
-func bearer(r *http.Request) string {
+func Bearer(r *http.Request) string {
 	v := r.Header.Get("Authorization")
 	if len(v) > 7 && strings.EqualFold(v[:7], "bearer ") {
 		return v[7:]
@@ -110,8 +110,8 @@ func bearer(r *http.Request) string {
 	return ""
 }
 
-// anyEqual compares in constant time and never matches an empty candidate.
-func anyEqual(tok string, candidates []string) bool {
+// AnyEqual compares in constant time and never matches an empty candidate.
+func AnyEqual(tok string, candidates []string) bool {
 	got := sha256.Sum256([]byte(tok))
 	ok := 0
 	for _, c := range candidates {

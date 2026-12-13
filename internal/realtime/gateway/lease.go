@@ -5,6 +5,8 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/instancez/instancez/internal/realtime"
 )
 
@@ -44,10 +46,12 @@ func (h *Hub) leaseHost(ctx context.Context, host string) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, h.cfg.ForwardTimeout)
 	defer cancel()
+	ctx, span := realtime.StartSpan(ctx, "realtime.forward", trace.SpanKindClient, realtime.MessagingAttrs("lease", "")...)
 	resp, err := h.cfg.Upstream.Lease(ctx, realtime.LeaseReq{V: realtime.ContractVersion, Gateway: h.cfg.Ref, Host: host, Channels: channels})
 	if err == nil {
 		err = realtime.CheckVersion(resp.V)
 	}
+	realtime.EndSpan(span, err)
 	if err != nil {
 		log.Warn("lease failed", "reason", "upstream_error")
 		return

@@ -6,7 +6,11 @@ import (
 	"fmt"
 	"slices"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/instancez/instancez/internal/domain"
+	"github.com/instancez/instancez/internal/realtime"
 )
 
 // AuthorizeTopic runs realtime.authorize as the session's own role and rolls the probes back.
@@ -17,6 +21,13 @@ func (e *Engine) AuthorizeTopic(ctx context.Context, s Sub, read, write []string
 	if write == nil {
 		write = []string{}
 	}
+	ctx, span := realtime.StartSpan(ctx, "realtime.authorize", trace.SpanKindInternal,
+		attribute.Bool("instancez.realtime.private", s.Private))
+	defer func() {
+		span.SetAttributes(attribute.Bool("instancez.realtime.read", slices.Contains(readOK, true)),
+			attribute.Bool("instancez.realtime.write", slices.Contains(writeOK, true)))
+		realtime.EndSpan(span, err)
+	}()
 	err = e.withTx(ctx, s.Session, func(tx domain.Tx) error {
 		row, qerr := tx.QueryRow(ctx, sqlAuthorize, s.SubTopic, read, write)
 		if qerr != nil {

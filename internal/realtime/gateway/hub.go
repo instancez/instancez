@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/instancez/instancez/internal/realtime"
 	"github.com/instancez/instancez/internal/realtime/phx"
@@ -253,7 +254,7 @@ func (h *Hub) connect(ctx context.Context, c *Conn) (realtime.Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, h.cfg.ForwardTimeout)
 	defer cancel()
 	start := time.Now()
-	res, err := h.cfg.Upstream.Event(ctx, c.event("connect"))
+	res, err := h.forward(ctx, c.event("connect"))
 	result := "ok"
 	if err != nil {
 		result = "error"
@@ -262,6 +263,18 @@ func (h *Hub) connect(ctx context.Context, c *Conn) (realtime.Result, error) {
 		}
 	}
 	h.metrics.Observe("instancez_realtime_forward_duration_seconds", time.Since(start).Seconds(), result)
+	return res, err
+}
+
+// forward calls the upstream inside a realtime.forward client span.
+func (h *Hub) forward(ctx context.Context, ev realtime.Event) (realtime.Result, error) {
+	method, topic := ev.Kind, ""
+	if ev.Frame != nil {
+		method, topic = ev.Frame.Event, ev.Frame.Topic
+	}
+	ctx, span := realtime.StartSpan(ctx, "realtime.forward", trace.SpanKindClient, realtime.MessagingAttrs(method, topic)...)
+	res, err := h.cfg.Upstream.Event(ctx, ev)
+	realtime.EndSpan(span, err)
 	return res, err
 }
 
@@ -321,7 +334,7 @@ func (h *Hub) teardown(c *Conn) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	if _, err := h.cfg.Upstream.Event(ctx, ev); err != nil {
+	if _, err := h.forward(ctx, ev); err != nil {
 		c.log.Warn("disconnect forward failed", "reason", "upstream_error")
 	}
 }

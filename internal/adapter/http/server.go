@@ -26,6 +26,8 @@ type Server struct {
 	logger     *slog.Logger
 	db         domain.Database
 	devMode    bool
+	realtime   *RealtimeDeps
+	stopLeases func()
 }
 
 // ServerDeps holds all dependencies for the HTTP server.
@@ -56,6 +58,8 @@ type ServerDeps struct {
 	DotenvPath     string // path to the .env file to write
 
 	FunctionRuntime domain.FunctionRuntime // nil → /functions/v1 returns 501
+
+	Realtime *RealtimeDeps // nil or disabled → /realtime/v1/* returns 404
 }
 
 // NewServer creates a new HTTP server with all routes mounted.
@@ -74,11 +78,12 @@ func NewServer(deps ServerDeps) *Server {
 	r.Use(requestLogger(deps.Logger, deps.DevMode, deps.OTelLogHandler))
 
 	s := &Server{
-		engine:  r,
-		cfg:     deps.Config,
-		logger:  deps.Logger,
-		db:      deps.DB.Database,
-		devMode: deps.DevMode,
+		engine:   r,
+		cfg:      deps.Config,
+		logger:   deps.Logger,
+		db:       deps.DB.Database,
+		devMode:  deps.DevMode,
+		realtime: deps.Realtime,
 	}
 
 	// Metrics middleware
@@ -139,6 +144,8 @@ func NewServer(deps ServerDeps) *Server {
 		storageHandler.Mount(root)
 	}
 
+	deps.Realtime.mount(root, deps.Logger)
+
 	// Admin endpoints at /_admin/*, gated by adminKeyAuth.
 	NewAdminHandler(deps).Mount(root)
 
@@ -193,6 +200,7 @@ func (s *Server) Start() error {
 		handler = otelhttp.NewHandler(handler, "instancez.http")
 	}
 	s.httpServer = buildHTTPServer(s.cfg.Server.Port, handler)
+	s.stopLeases = s.realtime.startLeases()
 
 	// In dev the human banner already prints the API URL, so keep this to the
 	// debug stream; in prod it's part of the single JSON startup record.
@@ -209,6 +217,10 @@ func (s *Server) Start() error {
 
 // Shutdown gracefully stops the server.
 func (s *Server) Shutdown(ctx context.Context) error {
+	if s.stopLeases != nil {
+		s.stopLeases()
+	}
+	s.realtime.drain(ctx)
 	if s.httpServer == nil {
 		return nil
 	}

@@ -124,3 +124,14 @@ func (p HostPolicy) Allow(host string) bool {
 	}
 	return false
 }
+
+// FirstNonLoopbackIP is the default callback address host for a gateway.
+func FirstNonLoopbackIP() string {
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && !n.IP.IsLoopback() && n.IP.To4() != nil {
+			return n.IP.String()
+		}
+	}
+	return "127.0.0.1"
+}

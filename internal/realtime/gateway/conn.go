@@ -433,7 +433,7 @@ func (c *Conn) event(kind string) realtime.Event {
 func (c *Conn) call(ev realtime.Event) (realtime.Result, error) {
 	ctx, cancel := context.WithTimeout(c.ctx, c.hub.cfg.ForwardTimeout)
 	defer cancel()
-	return c.hub.cfg.Upstream.Event(ctx, ev)
+	return c.hub.forward(ctx, ev)
 }
 
 func frameOf(m phx.Msg) realtime.Frame {

@@ -11,6 +11,9 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/instancez/instancez/internal/app"
 	"github.com/instancez/instancez/internal/domain"
 	"github.com/instancez/instancez/internal/realtime"
@@ -77,6 +80,25 @@ func (e *Engine) Event(ctx context.Context, ev realtime.Event) (realtime.Result,
 		return realtime.Result{}, err
 	}
 	ctx = WithHost(ctx, ev.Host)
+	method, topic := ev.Kind, ""
+	if ev.Frame != nil {
+		method, topic = ev.Frame.Event, ev.Frame.Topic
+	}
+	ctx, span := realtime.StartSpan(ctx, "realtime.event "+method, trace.SpanKindServer, realtime.MessagingAttrs(method, topic)...)
+	res, err := e.event(ctx, ev)
+	outcome := "ok"
+	switch {
+	case err != nil:
+		outcome = "error"
+	case res.Reject != nil:
+		outcome = "reject"
+	}
+	span.SetAttributes(attribute.String("instancez.realtime.result", outcome))
+	realtime.EndSpan(span, err)
+	return res, err
+}
+
+func (e *Engine) event(ctx context.Context, ev realtime.Event) (realtime.Result, error) {
 	var (
 		res realtime.Result
 		err error

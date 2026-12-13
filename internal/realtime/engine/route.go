@@ -4,9 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"slices"
 	"sync"
 	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/instancez/instancez/internal/realtime"
 )
@@ -95,7 +99,11 @@ func (e *Engine) sendOne(ctx context.Context, j sendJob) {
 		e.d.Metrics.Inc("instancez_realtime_send_errors_total", "http")
 		return
 	}
+	ctx, span := realtime.StartSpan(ctx, "realtime.send", trace.SpanKindClient,
+		attribute.String("server.address", urlHost(j.gw.URL)),
+		attribute.Int("instancez.realtime.recipients", recipients(j.batch)))
 	resp, err := sender.Send(ctx, j.gw.URL, j.batch)
+	realtime.EndSpan(span, err)
 	if err != nil {
 		reason := "http"
 		var se *realtime.StatusError
@@ -113,6 +121,22 @@ func (e *Engine) sendOne(ctx context.Context, j sendJob) {
 		e.d.Metrics.Add("instancez_realtime_send_errors_total", int64(len(resp.Unknown)), "unknown_conn")
 		go e.dropUnknown(ctx, j.gw.ID, j.batch.Host, resp.Unknown)
 	}
+}
+
+func urlHost(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return u.Host
+}
+
+func recipients(b realtime.Batch) int {
+	n := 0
+	for _, m := range b.Messages {
+		n += len(m.To)
+	}
+	return n
 }
 
 // dropUnknown deletes the rows of conns a gateway no longer holds, one goroutine per gateway.

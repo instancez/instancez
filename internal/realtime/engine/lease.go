@@ -3,6 +3,9 @@ package engine
 import (
 	"context"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/instancez/instancez/internal/domain"
 	"github.com/instancez/instancez/internal/realtime"
 )
@@ -14,10 +17,18 @@ func (e *Engine) Lease(ctx context.Context, r realtime.LeaseReq) (realtime.Lease
 	if err := realtime.CheckVersion(r.V); err != nil {
 		return realtime.LeaseResp{}, err
 	}
-	ctx = WithHost(ctx, r.Host)
+	ctx, span := realtime.StartSpan(WithHost(ctx, r.Host), "realtime.lease", trace.SpanKindServer)
+	swept, resp, err := e.lease(ctx, r)
+	span.SetAttributes(attribute.Int("instancez.realtime.swept", swept))
+	realtime.EndSpan(span, err)
+	return resp, err
+}
+
+func (e *Engine) lease(ctx context.Context, r realtime.LeaseReq) (int, realtime.LeaseResp, error) {
 	gw := r.Gateway
+	swept := 0
 	if _, err := e.execCount(ctx, sqlUpsertGateway, gw.ID, gw.Boot, gw.URL); err != nil {
-		return realtime.LeaseResp{}, err
+		return swept, realtime.LeaseResp{}, err
 	}
 	e.noteBoot(ctx, gw)
 
@@ -27,24 +38,26 @@ func (e *Engine) Lease(ctx context.Context, r realtime.LeaseReq) (realtime.Lease
 		conns[i], topics[i] = c[0], c[1]
 	}
 	unreported := reapQuery{sql: sqlUnreportedRows, rest: []any{gw.ID, gw.Boot, conns, topics}}
-	if _, err := e.reap(ctx, gw.ID, unreported); err != nil {
-		return realtime.LeaseResp{}, err
+	var err error
+	swept, err = e.reap(ctx, gw.ID, unreported)
+	if err != nil {
+		return swept, realtime.LeaseResp{}, err
 	}
 	resp := realtime.LeaseResp{V: realtime.ContractVersion, LeaseMS: leaseMS}
 	missing, err := e.query(ctx, sqlMissingRows, gw.ID, gw.Boot, conns, topics)
 	if err != nil {
-		return realtime.LeaseResp{}, err
+		return swept, realtime.LeaseResp{}, err
 	}
 	for _, m := range missing {
 		resp.Missing = append(resp.Missing, [2]string{str(m["conn_id"]), str(m["topic"])})
 	}
 	if resp.Channels, err = e.fanoutOps(ctx, gw); err != nil {
-		return realtime.LeaseResp{}, err
+		return swept, realtime.LeaseResp{}, err
 	}
 	e.markSwept()
 	e.sweep(ctx, gw.ID)
 	e.MaybeMaintain(ctx)
-	return resp, nil
+	return swept, resp, nil
 }
 
 func (e *Engine) markSwept() {

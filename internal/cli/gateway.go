@@ -131,7 +131,7 @@ func resolveGatewayConfig(getenv func(string) string, f gatewayFlags) (gatewayCo
 	}
 	c.advertise = strings.TrimRight(firstNonEmpty(f.advertise, getenv("INSTANCEZ_GATEWAY_ADVERTISE_URL")), "/")
 	if c.advertise == "" {
-		c.advertise = fmt.Sprintf("http://%s:%d", firstNonLoopbackIP(), c.port)
+		c.advertise = fmt.Sprintf("http://%s:%d", realtime.FirstNonLoopbackIP(), c.port)
 	}
 	if err := requireHTTPURL("INSTANCEZ_GATEWAY_ADVERTISE_URL", c.advertise); err != nil {
 		return c, err
@@ -242,16 +242,6 @@ func firstNonEmpty(vs ...string) string {
 		}
 	}
 	return ""
-}
-
-func firstNonLoopbackIP() string {
-	addrs, _ := net.InterfaceAddrs()
-	for _, a := range addrs {
-		if n, ok := a.(*net.IPNet); ok && !n.IP.IsLoopback() && n.IP.To4() != nil {
-			return n.IP.String()
-		}
-	}
-	return "127.0.0.1"
 }
 
 func runGatewayWithTelemetry(ctx context.Context, cfg gatewayConfig, ln net.Listener, sigs <-chan os.Signal) error {

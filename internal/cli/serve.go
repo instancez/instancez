@@ -237,6 +237,18 @@ func runServe(opts serveOptions) error {
 	// below) so the handlers see live engine state once Start has run; before
 	// Start they fall back to nil/cfg.
 	var engine *app.Engine
+	realtimeDeps, err := instancezhttp.NewRealtimeFromEnv(ctx, os.Getenv, authDB, km, func() *domain.Config {
+		if engine == nil {
+			return cfg
+		}
+		return engine.Config()
+	}, logger)
+	if err != nil {
+		return err
+	}
+	if realtimeDeps.GatewayURL != "" {
+		logger.Info("realtime gateway is remote", "url", realtimeDeps.GatewayURL)
+	}
 	httpServer := instancezhttp.NewServer(instancezhttp.ServerDeps{
 		Config:          cfg,
 		DB:              authDB,
@@ -248,6 +260,7 @@ func runServe(opts serveOptions) error {
 		Storage:         storage,
 		JWTKeys:         km,
 		FunctionRuntime: funcRuntime,
+		Realtime:        realtimeDeps,
 		ConfigPath:      adminConfigPath,
 		DashboardMode:   opts.dashboard.HTTP(),
 		DashboardAssets: dashboard.Assets(),

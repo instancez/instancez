@@ -179,7 +179,7 @@ func corsMiddleware(cfgFn func() domain.CORS, devMode bool) gin.HandlerFunc {
 // sizeFn is read per request so config reloads apply without a restart.
 func bodySizeLimit(sizeFn func() string) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if strings.HasPrefix(c.Request.URL.Path, "/storage/v1/object/") {
+		if p := c.Request.URL.Path; strings.HasPrefix(p, "/storage/v1/object/") || strings.HasPrefix(p, "/realtime/v1/") {
 			c.Next()
 			return
 		}

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/instancez/instancez/internal/cli/preflight"
@@ -105,5 +106,23 @@ func TestDoctorChecksUnreachableDBOneFailure(t *testing.T) {
 		if r.Name == "role layout" {
 			t.Fatalf("role layout reported after a connect failure: %+v", r)
 		}
+	}
+}
+
+func TestDoctorChecksShowsRemoteGatewayWithoutDSN(t *testing.T) {
+	lookup := func(k string) string {
+		if k == "INSTANCEZ_REALTIME_GATEWAY_URL" {
+			return "https://gw.example.com"
+		}
+		return ""
+	}
+	var found bool
+	for _, r := range preflight.RunAll(doctorChecks("instancez.yaml", lookup)) {
+		if r.Name == "realtime gateway" && r.OK && strings.Contains(r.Detail, "https://gw.example.com") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("remote gateway URL not shown by doctor")
 	}
 }
