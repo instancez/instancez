@@ -50,6 +50,8 @@ type Hub struct {
 	sleep   func(context.Context, time.Duration) error
 	epoch   time.Time
 
+	draining atomic.Bool
+
 	mu    sync.RWMutex
 	total int
 	conns map[string]*Conn
@@ -171,6 +173,10 @@ func (h *Hub) setLimits(host string, l realtime.Limits) {
 }
 
 func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
+	if h.draining.Load() {
+		writeError(w, http.StatusServiceUnavailable, "Gateway draining")
+		return
+	}
 	host, err := realtime.NormalizeHost(r.Host)
 	if err != nil || !h.cfg.Hosts.Allow(host) {
 		h.metrics.Inc("instancez_realtime_messages_dropped_total", "unknown_host")
@@ -280,6 +286,9 @@ func (h *Hub) start(c *Conn, ws *websocket.Conn) {
 
 	go c.writeLoop()
 	go c.watch()
+	if h.draining.Load() {
+		c.closeConn("drain", websocket.StatusGoingAway, "going away")
+	}
 	c.readLoop()
 	h.teardown(c)
 }

@@ -73,6 +73,7 @@ func allDigits(s string) bool {
 type HostPolicy struct {
 	Suffixes, Exact []string
 	Single          string
+	Open            bool // any valid host; only for a fixed upstream with no allowlist
 }
 
 // NewHostPolicy normalizes entries and errors on any invalid one.
@@ -109,6 +110,9 @@ func (p HostPolicy) Allow(host string) bool {
 	}
 	if p.Single != "" {
 		return h == p.Single
+	}
+	if p.Open {
+		return true
 	}
 	if slices.Contains(p.Exact, h) {
 		return true

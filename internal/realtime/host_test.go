@@ -118,3 +118,25 @@ func TestNormalizeHost(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenPolicyAllowsAnyValidHost(t *testing.T) {
+	p := HostPolicy{Open: true}
+	for h, want := range map[string]bool{
+		"a.example.com":      true,
+		"A.Example.com:8080": true,
+		"localhost":          true,
+		"127.0.0.1":          false,
+		"[::1]":              false,
+		"":                   false,
+		"a_b.com":            false,
+		"a/b.com":            false,
+		"0x7f.1":             false,
+	} {
+		if got := p.Allow(h); got != want {
+			t.Errorf("Open.Allow(%q) = %v, want %v", h, got, want)
+		}
+	}
+	if (HostPolicy{}).Allow("a.example.com") {
+		t.Error("zero policy must deny everything")
+	}
+}
