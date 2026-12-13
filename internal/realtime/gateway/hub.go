@@ -336,9 +336,15 @@ func (h *Hub) teardown(c *Conn) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	if _, err := h.forward(ctx, ev); err != nil {
-		c.log.Warn("disconnect forward failed", "reason", "upstream_error")
+	res, err := h.forward(ctx, ev)
+	if err == nil {
+		err = realtime.CheckVersion(res.V)
 	}
+	if err != nil {
+		c.log.Warn("disconnect forward failed", "reason", "upstream_error")
+		return
+	}
+	h.apply(c.host, res.Messages, res.Channels)
 }
 
 // lookup finds a conn bound to host; foreign is true when it exists on another host.

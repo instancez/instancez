@@ -977,3 +977,31 @@ func TestSlotReleasedBeforeDisconnectForward(t *testing.T) {
 		return err == nil && n != nil
 	})
 }
+
+func TestRegressionDisconnectResultDeliveredToPeers(t *testing.T) {
+	e := newEnv(t)
+	var mu sync.Mutex
+	var peer realtime.Recipient
+	join := joinHandler(realtime.Grant{})
+	e.up.setHandler(func(ctx context.Context, ev realtime.Event) (realtime.Result, error) {
+		if ev.Kind == "frame" && ev.Frame.Event == "phx_join" && deref(ev.Frame.JoinRef) == "2" {
+			mu.Lock()
+			peer = realtime.Recipient{Conn: ev.Conn, Topic: ev.Frame.Topic, JoinRef: "2"}
+			mu.Unlock()
+		}
+		if ev.Kind == "disconnect" {
+			mu.Lock()
+			defer mu.Unlock()
+			return realtime.Result{V: 1, Messages: []realtime.Outbound{{Event: "presence_diff", Data: json.RawMessage(`{"joins":{},"leaves":{"a":{"metas":[]}}}`), To: []realtime.Recipient{peer}}}}, nil
+		}
+		return join(ctx, ev)
+	})
+	leaver := e.dial("p1.example.com")
+	leaver.join("realtime:room", "1")
+	stayer := e.dial("p1.example.com")
+	stayer.join("realtime:room", "2")
+	_ = leaver.ws.Close(websocket.StatusNormalClosure, "bye")
+	if got := stayer.recv(); got != `["2",null,"realtime:room","presence_diff",{"joins":{},"leaves":{"a":{"metas":[]}}}]` {
+		t.Errorf("peer frame: %s", got)
+	}
+}
