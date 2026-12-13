@@ -119,7 +119,8 @@ func TestPlanRealtimeIdempotent(t *testing.T) {
 }
 
 func TestRealtimeNoSequences(t *testing.T) {
-	got := strings.ToLower(strings.Join(realtimeProvisioning(domain.DefaultRoles()), "\n"))
+	state := append(generateRealtimeSchema(domain.DefaultRoles()), generateRealtimeFunctions()...)
+	got := strings.ToLower(strings.Join(state, "\n"))
 	for _, bad := range []string{"serial", "identity", "nextval", "create sequence"} {
 		if strings.Contains(got, bad) {
 			t.Errorf("realtime state must not use %q", bad)
@@ -151,4 +152,116 @@ func TestRealtimeBaselinePlanKeepsDropInsideFunctionBody(t *testing.T) {
 			t.Errorf("DROP outside a function body in baseline plan: %.80s", s)
 		}
 	}
+}
+
+func rtTable(rt *domain.TableRealtime, extra ...domain.Field) domain.Table {
+	fields := append([]domain.Field{{Name: "id", Type: "bigserial", PrimaryKey: true}}, extra...)
+	return domain.Table{Fields: fields, Realtime: rt}
+}
+
+func TestGenerateRealtimeTriggers(t *testing.T) {
+	got := strings.Join(generateRealtimeTriggers("todos", rtTable(&domain.TableRealtime{})), "\n")
+	for _, want := range []string{
+		"CREATE OR REPLACE TRIGGER inz_rt_ins AFTER INSERT ON todos\n  REFERENCING NEW TABLE AS inz_new FOR EACH STATEMENT",
+		"CREATE OR REPLACE TRIGGER inz_rt_upd_pre BEFORE UPDATE ON todos\n  FOR EACH STATEMENT",
+		"CREATE OR REPLACE TRIGGER inz_rt_upd AFTER UPDATE ON todos\n  FOR EACH ROW",
+		"CREATE OR REPLACE TRIGGER inz_rt_del AFTER DELETE ON todos\n  REFERENCING OLD TABLE AS inz_old FOR EACH STATEMENT",
+		"current_setting('realtime.t_",
+		"EXECUTE FUNCTION realtime.capture_update('realtime.t_",
+	} {
+		mustContain(t, got, want)
+	}
+	if n := strings.Count(got, "WHEN (current_setting('realtime.capture', true) IS NOT DISTINCT FROM 'on'"); n != 4 {
+		t.Errorf("want WHEN on all four triggers, got %d", n)
+	}
+	mustContain(t, strings.Join(generateRealtimeTriggers("todos", domain.Table{Schema: "app", Realtime: &domain.TableRealtime{}}), "\n"), "ON app.todos")
+}
+
+func TestGenerateRealtimeTriggersOffOrNil(t *testing.T) {
+	disabled := &domain.TableRealtime{}
+	if err := disabled.UnmarshalJSON([]byte("false")); err != nil {
+		t.Fatal(err)
+	}
+	for name, tbl := range map[string]domain.Table{"nil": rtTable(nil), "disabled": rtTable(disabled)} {
+		if got := generateRealtimeTriggers("todos", tbl); len(got) != 0 {
+			t.Errorf("%s: want no triggers, got %v", name, got)
+		}
+	}
+}
+
+func TestGenerateRealtimeCaptureFunctionsPinned(t *testing.T) {
+	fns := generateRealtimeCaptureFunctions()
+	got := strings.Join(fns, "\n")
+	for _, name := range []string{"_subscribed", "_ensure_buffer", "capture", "capture_update", "capture_prime", "drain", "drain_gens"} {
+		mustContain(t, got, "CREATE OR REPLACE FUNCTION realtime."+name+"(")
+	}
+	for _, fn := range fns {
+		if !strings.HasPrefix(fn, "CREATE OR REPLACE FUNCTION") {
+			continue
+		}
+		mustContain(t, fn, "SECURITY DEFINER SET search_path = pg_catalog, pg_temp")
+	}
+}
+
+func TestCaptureFunctionGrants(t *testing.T) {
+	got := strings.Join(generateRealtimeFunctionGrants(domain.DefaultRoles()), "\n")
+	mustContain(t, got, "REVOKE ALL ON FUNCTION realtime._subscribed(oid, text, text), realtime._ensure_buffer(), realtime.capture(), realtime.capture_update(), realtime.capture_prime(), realtime.drain(), realtime.drain_gens() FROM PUBLIC;")
+	mustContain(t, got, "GRANT EXECUTE ON FUNCTION realtime.drain(), realtime.drain_gens() TO ")
+}
+
+func TestPlanRealtimeToggleOnOff(t *testing.T) {
+	on := &domain.Config{Tables: map[string]domain.Table{"todos": rtTable(&domain.TableRealtime{})}}
+	off := &domain.Config{Tables: map[string]domain.Table{"todos": rtTable(nil)}}
+	roles := domain.DefaultRoles()
+
+	enabled := strings.Join(planUpdateStatements(off, on, roles), "\n")
+	if n := strings.Count(enabled, "CREATE OR REPLACE TRIGGER inz_rt_"); n != 4 {
+		t.Errorf("toggle on: want 4 triggers, got %d", n)
+	}
+	mustNotContain(t, enabled, "DROP TRIGGER IF EXISTS inz_rt_")
+
+	disabled := planUpdateStatements(on, off, roles)
+	joined := strings.Join(disabled, "\n")
+	for _, trg := range []string{"inz_rt_ins", "inz_rt_upd_pre", "inz_rt_upd", "inz_rt_del"} {
+		mustContain(t, joined, "DROP TRIGGER IF EXISTS "+trg+" ON todos;")
+	}
+	mustNotContain(t, joined, "CREATE OR REPLACE TRIGGER inz_rt_")
+
+	mustContain(t, strings.Join(planFromScratchStatements(on, roles), "\n"), "CREATE OR REPLACE TRIGGER inz_rt_ins")
+	mustNotContain(t, strings.Join(planFromScratchStatements(off, roles), "\n"), "TRIGGER inz_rt_ins")
+}
+
+func TestPlanRealtimeRemovedTableDropsNoTriggerStatements(t *testing.T) {
+	on := &domain.Config{Tables: map[string]domain.Table{"todos": rtTable(&domain.TableRealtime{})}}
+	if got := diffRemovedRealtimeTriggers(on, &domain.Config{}); len(got) != 0 {
+		t.Errorf("DROP TABLE removes triggers, got %v", got)
+	}
+	if got := diffRemovedRealtimeTriggers(on, on); len(got) != 0 {
+		t.Errorf("unchanged config must emit nothing, got %v", got)
+	}
+}
+
+func TestPlanRealtimeTriggersFollowRename(t *testing.T) {
+	old := &domain.Config{Tables: map[string]domain.Table{"notes": rtTable(&domain.TableRealtime{})}}
+	renamed := rtTable(&domain.TableRealtime{})
+	renamed.RenamedFrom = "notes"
+	updated := &domain.Config{Tables: map[string]domain.Table{"memos": renamed}}
+
+	stmts := planUpdateStatements(old, updated, domain.DefaultRoles())
+	joined := strings.Join(stmts, "\n")
+	mustContain(t, joined, "ALTER TABLE notes RENAME TO memos;")
+	mustContain(t, joined, "CREATE OR REPLACE TRIGGER inz_rt_upd AFTER UPDATE ON memos")
+	mustNotContain(t, joined, "DROP TRIGGER IF EXISTS inz_rt_")
+	mustNotContain(t, joined, "ON notes")
+}
+
+func TestPlanRealtimeRenameAndToggleOff(t *testing.T) {
+	old := &domain.Config{Tables: map[string]domain.Table{"notes": rtTable(&domain.TableRealtime{})}}
+	renamed := rtTable(nil)
+	renamed.RenamedFrom = "notes"
+	updated := &domain.Config{Tables: map[string]domain.Table{"memos": renamed}}
+
+	joined := strings.Join(planUpdateStatements(old, updated, domain.DefaultRoles()), "\n")
+	mustContain(t, joined, "DROP TRIGGER IF EXISTS inz_rt_ins ON memos;")
+	mustNotContain(t, joined, "CREATE OR REPLACE TRIGGER inz_rt_")
 }

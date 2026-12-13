@@ -248,6 +248,7 @@ func planFromScratchStatements(cfg *domain.Config, roles domain.Roles) []string 
 		ddl = append(ddl, generateIndexes(name, table)...)
 		ddl = append(ddl, generateDeferredFKs(name, table)...)
 		ddl = append(ddl, generateGuards(name, table)...)
+		ddl = append(ddl, generateRealtimeTriggers(name, table)...)
 	}
 
 	// Storage metadata table
@@ -330,6 +331,7 @@ func planUpdateStatements(oldCfg, newCfg *domain.Config, roles domain.Roles) []s
 	for _, name := range ordered {
 		ddl = append(ddl, generateIndexes(name, newCfg.Tables[name])...)
 		ddl = append(ddl, generateGuards(name, newCfg.Tables[name])...)
+		ddl = append(ddl, generateRealtimeTriggers(name, newCfg.Tables[name])...)
 	}
 
 	// Heal storage.objects on existing DBs. diffNewStorage only emits the

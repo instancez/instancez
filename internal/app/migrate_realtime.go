@@ -1,6 +1,7 @@
 package app
 
 import (
+	"crypto/md5"
 	"fmt"
 	"slices"
 	"strings"
@@ -212,6 +213,8 @@ func generateRealtimeFunctionGrants(roles domain.Roles) []string {
 		`REVOKE ALL ON FUNCTION realtime._ensure_partition(timestamp), realtime._probe(text, text[]) FROM PUBLIC;`,
 		fmt.Sprintf(`GRANT EXECUTE ON FUNCTION realtime._ensure_partition(timestamp), realtime._probe(text, text[]) TO %s;`, apiRoles),
 		fmt.Sprintf(`GRANT EXECUTE ON FUNCTION realtime.topic(), realtime.authorize(text, text[], text[]) TO %s;`, apiRoles),
+		`REVOKE ALL ON FUNCTION realtime._subscribed(oid, text, text), realtime._ensure_buffer(), realtime.capture(), realtime.capture_update(), realtime.capture_prime(), realtime.drain(), realtime.drain_gens() FROM PUBLIC;`,
+		fmt.Sprintf(`GRANT EXECUTE ON FUNCTION realtime.drain(), realtime.drain_gens() TO %s;`, apiRoles),
 	}
 }
 
@@ -227,6 +230,7 @@ END $$;`
 func realtimeProvisioning(roles domain.Roles) []string {
 	ddl := generateRealtimeSchema(roles)
 	ddl = append(ddl, generateRealtimeFunctions()...)
+	ddl = append(ddl, generateRealtimeCaptureFunctions()...)
 	return append(ddl, generateRealtimeFunctionGrants(roles)...)
 }
 
@@ -289,6 +293,148 @@ func diffRemovedRealtimePolicies(old, new *domain.Config) []string {
 	for _, name := range realtimePolicyNames(old) {
 		if !slices.Contains(kept, name) {
 			ddl = append(ddl, fmt.Sprintf("DROP POLICY IF EXISTS %s ON realtime.messages;", name))
+		}
+	}
+	return ddl
+}
+
+const realtimeCaptureOn = `current_setting('realtime.capture', true) IS NOT DISTINCT FROM 'on'`
+
+var realtimeTriggerNames = []string{"inz_rt_ins", "inz_rt_upd_pre", "inz_rt_upd", "inz_rt_del"}
+
+// generateRealtimeCaptureFunctions emits the capture, buffer and drain functions the per-table triggers call.
+func generateRealtimeCaptureFunctions() []string {
+	return []string{
+		`CREATE OR REPLACE FUNCTION realtime._subscribed(p_relid oid, p_schema text, p_table text) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE k text := 'realtime.t_' || md5(p_schema || '.' || p_table); v text := current_setting(k, true);
+BEGIN
+  IF v IS NULL OR v = '' THEN
+    v := CASE WHEN EXISTS (SELECT 1 FROM realtime.bindings
+                           WHERE schema_name IN (p_schema, '*') AND table_name IN (p_table, '*'))
+              THEN 'y' ELSE 'n' END;
+    PERFORM set_config(k, v, true);
+  END IF;
+  RETURN v = 'y';
+END $$;`,
+
+		`CREATE OR REPLACE FUNCTION realtime._ensure_buffer() RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE r regclass := to_regclass('pg_temp.inz_rt_changes');
+BEGIN
+  IF r IS NULL THEN
+    CREATE TEMP TABLE inz_rt_changes (
+      seq bigint GENERATED ALWAYS AS IDENTITY, kind "char" NOT NULL,
+      schema_name text, table_name text, new jsonb, old jsonb
+    ) ON COMMIT DELETE ROWS;
+  ELSIF (SELECT relowner FROM pg_class WHERE oid = r) <> (SELECT oid FROM pg_roles WHERE rolname = current_user) THEN
+    RAISE EXCEPTION 'realtime change buffer is not owned by the engine' USING ERRCODE = '42501';
+  END IF;
+END $$;`,
+
+		`CREATE OR REPLACE FUNCTION realtime.capture() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  cap  bigint := coalesce(nullif(current_setting('realtime.max_changes', true), '')::bigint, 1000);
+  have bigint := coalesce(nullif(current_setting('realtime.captured_n', true), '')::bigint, 0);
+  n    bigint;
+BEGIN
+  IF current_setting('realtime.over', true) = 'on' THEN RETURN NULL; END IF;
+  IF NOT realtime._subscribed(TG_RELID, TG_TABLE_SCHEMA, TG_TABLE_NAME) THEN RETURN NULL; END IF;
+  PERFORM realtime._ensure_buffer();
+  IF TG_OP = 'INSERT' THEN
+    INSERT INTO pg_temp.inz_rt_changes (kind, schema_name, table_name, new)
+      SELECT 'I', TG_TABLE_SCHEMA, TG_TABLE_NAME, to_jsonb(x) FROM inz_new x LIMIT cap - have + 1;
+  ELSE
+    INSERT INTO pg_temp.inz_rt_changes (kind, schema_name, table_name, old)
+      SELECT 'D', TG_TABLE_SCHEMA, TG_TABLE_NAME, to_jsonb(x) FROM inz_old x LIMIT cap - have + 1;
+  END IF;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  IF n > 0 THEN
+    PERFORM set_config('realtime.captured_n', (have + n)::text, true);
+    PERFORM set_config('realtime.captured', 'on', true);
+    IF have + n > cap THEN PERFORM set_config('realtime.over', 'on', true); END IF;
+  END IF;
+  RETURN NULL;
+END $$;`,
+
+		`CREATE OR REPLACE FUNCTION realtime.capture_update() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  cap  bigint;
+  have bigint;
+BEGIN
+  IF current_setting('realtime.over', true) = 'on' THEN RETURN NULL; END IF;
+  IF current_setting(TG_ARGV[0], true) IS DISTINCT FROM 'y'
+     AND NOT realtime._subscribed(TG_RELID, TG_TABLE_SCHEMA, TG_TABLE_NAME) THEN RETURN NULL; END IF;
+  cap  := coalesce(nullif(current_setting('realtime.max_changes', true), '')::bigint, 1000);
+  have := coalesce(nullif(current_setting('realtime.captured_n', true), '')::bigint, 0);
+  IF have = 0 THEN
+    PERFORM realtime._ensure_buffer();
+    PERFORM set_config('realtime.captured', 'on', true);
+  END IF;
+  INSERT INTO pg_temp.inz_rt_changes (kind, schema_name, table_name, new, old)
+  VALUES ('U', TG_TABLE_SCHEMA, TG_TABLE_NAME, to_jsonb(NEW), to_jsonb(OLD));
+  PERFORM set_config('realtime.captured_n', (have + 1)::text, true);
+  IF have + 1 > cap THEN PERFORM set_config('realtime.over', 'on', true); END IF;
+  RETURN NULL;
+END $$;`,
+
+		`CREATE OR REPLACE FUNCTION realtime.capture_prime() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  PERFORM realtime._subscribed(TG_RELID, TG_TABLE_SCHEMA, TG_TABLE_NAME);
+  RETURN NULL;
+END $$;`,
+
+		`CREATE OR REPLACE FUNCTION realtime.drain()
+RETURNS TABLE (seq bigint, kind "char", schema_name text, table_name text, new jsonb, old jsonb, total int, ts timestamptz)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF current_setting('realtime.captured', true) IS DISTINCT FROM 'on' THEN RETURN; END IF;
+  RETURN QUERY SELECT c.seq, c.kind, c.schema_name, c.table_name, c.new, c.old,
+                      least(current_setting('realtime.captured_n')::bigint, 2147483647)::int, clock_timestamp()
+               FROM pg_temp.inz_rt_changes c ORDER BY c.seq;
+END $$;`,
+
+		`CREATE OR REPLACE FUNCTION realtime.drain_gens()
+RETURNS TABLE (schema_name text, table_name text, gen bigint)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF current_setting('realtime.captured', true) IS DISTINCT FROM 'on' THEN RETURN; END IF;
+  RETURN QUERY SELECT g.schema_name, g.table_name, g.gen FROM realtime.binding_gen g
+               WHERE g.schema_name = '*' OR g.table_name = '*'
+                  OR (g.schema_name, g.table_name) IN (SELECT c.schema_name, c.table_name FROM pg_temp.inz_rt_changes c);
+END $$;`,
+	}
+}
+
+// generateRealtimeTriggers emits the capture triggers for a realtime table.
+func generateRealtimeTriggers(name string, t domain.Table) []string {
+	if !t.RealtimeEnabled() {
+		return nil
+	}
+	tbl := qualifiedTableName(name, t)
+	cacheKey := fmt.Sprintf("realtime.t_%x", md5.Sum([]byte(t.EffectiveSchema()+"."+name)))
+	return []string{
+		fmt.Sprintf("CREATE OR REPLACE TRIGGER inz_rt_ins AFTER INSERT ON %s\n  REFERENCING NEW TABLE AS inz_new FOR EACH STATEMENT\n  WHEN (%s)\n  EXECUTE FUNCTION realtime.capture();", tbl, realtimeCaptureOn),
+		fmt.Sprintf("CREATE OR REPLACE TRIGGER inz_rt_upd_pre BEFORE UPDATE ON %s\n  FOR EACH STATEMENT\n  WHEN (%s)\n  EXECUTE FUNCTION realtime.capture_prime();", tbl, realtimeCaptureOn),
+		fmt.Sprintf("CREATE OR REPLACE TRIGGER inz_rt_upd AFTER UPDATE ON %[1]s\n  FOR EACH ROW\n  WHEN (%[2]s AND current_setting('%[3]s', true) IS DISTINCT FROM 'n')\n  EXECUTE FUNCTION realtime.capture_update('%[3]s');", tbl, realtimeCaptureOn, cacheKey),
+		fmt.Sprintf("CREATE OR REPLACE TRIGGER inz_rt_del AFTER DELETE ON %s\n  REFERENCING OLD TABLE AS inz_old FOR EACH STATEMENT\n  WHEN (%s)\n  EXECUTE FUNCTION realtime.capture();", tbl, realtimeCaptureOn),
+	}
+}
+
+// diffRemovedRealtimeTriggers drops capture triggers on tables that stay but stop being realtime.
+func diffRemovedRealtimeTriggers(old, new *domain.Config) []string {
+	var ddl []string
+	for _, name := range sortedKeys(old.Tables) {
+		oldTable := old.Tables[name]
+		newTable, kept := new.Tables[name]
+		if !oldTable.RealtimeEnabled() || !kept || newTable.RealtimeEnabled() {
+			continue
+		}
+		for _, trg := range realtimeTriggerNames {
+			ddl = append(ddl, fmt.Sprintf("DROP TRIGGER IF EXISTS %s ON %s;", trg, qualifiedTableName(name, oldTable)))
 		}
 	}
 	return ddl
