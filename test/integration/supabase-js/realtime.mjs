@@ -334,6 +334,7 @@ await step('heartbeatCallback reports ok', async () => {
 })
 
 // ---- postgres_changes ----
+
 const SECRET_KEY = process.env.INSTANCEZ_SECRET_KEY
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const QUIET_MS = 1000
@@ -341,10 +342,51 @@ const PC = (table, event = '*', extra = {}) => ({ event, schema: 'public', table
 const admin = () => newClient({}, SECRET_KEY)
 const must = ({ data, error }) => (assert(!error, `rest: ${error?.message}`), data)
 
+// ---- broadcast helpers ----
+const rand = () => Math.random().toString(36).slice(2, 10)
+const msg = (event, payload) => ({ type: 'broadcast', event, payload })
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const hex = (buf) => Buffer.from(buf).toString('hex')
+const BIG = 'x'.repeat(3_072_100)
+
+// bchan subscribes `name` with a wildcard broadcast listener; got collects every message the channel sees.
+const bchan = async (client, name, config = {}) => {
+  const got = []
+  const ch = client.channel(name, { config })
+  ch.on('broadcast', { event: '*' }, (m) => got.push(m))
+  const seen = { statuses: [], errors: [] }
+  ch.subscribe((st, err) => {
+    seen.statuses.push(st)
+    if (err) seen.errors.push(err.message)
+  })
+  await waitFor(() => seen.statuses.includes('SUBSCRIBED'), () => `SUBSCRIBED (saw ${seen.statuses} ${seen.errors})`)
+  return { ch, got, seen }
+}
+const rejection = async (p) => {
+  try {
+    await p
+  } catch (e) {
+    return e
+  }
+  throw new Error('expected a rejection')
+}
+const quiet = async (...bs) => {
+  await sleep(QUIET_MS)
+  for (const b of bs) assertEq(b.got.length, 0, `unexpected messages ${JSON.stringify(b.got)}`)
+}
+const arrived = (b, n = 1) => waitFor(() => b.got.length >= n, () => `${n} message(s), have ${b.got.length}`)
+const peers = async (topic, { a = {}, b = {}, priv = false } = {}) => {
+  const cfg = (c) => ({ ...(priv ? { private: true } : {}), ...c })
+  const ca = priv ? (await signedIn()).sb : newClient()
+  const cb = priv ? (await signedIn()).sb : newClient()
+  return [await bchan(ca, topic, cfg(a)), await bchan(cb, topic, cfg(b)), ca, cb]
+}
+
 // watch subscribes one channel with the given postgres_changes bindings; events[i] collects binding i payloads.
 const watch = async (client, specs, config = {}, { expect = 'SUBSCRIBED' } = {}) => {
   const ch = client.channel(`pc-${Math.random().toString(36).slice(2)}`, { config })
-  const w = { ch, events: specs.map(() => []), system: [], statuses: [], errors: [] }
+  const w = { ch, events: specs.map(() => []), system: [], statuses: [], errors: [], bcast: [] }
+  ch.on('broadcast', { event: '*' }, (m) => w.bcast.push(m))
   specs.forEach((spec, i) => ch.on('postgres_changes', spec, (p) => w.events[i].push(p)))
   ch.on('system', {}, (p) => w.system.push(p))
   ch.subscribe((st, err) => {
@@ -518,6 +560,10 @@ await step('postgres_changes invalid filter -> system error, channel still SUBSC
   assertEq(w.statuses.join(','), 'SUBSCRIBED')
   must(await admin().from('rt_full').insert({ title: 'x', n: 1 }))
   await expectQuiet(w)
+  const peer = await bchan(newClient(), w.ch.subTopic)
+  assertEq(await peer.ch.send(msg('still-alive', { after: 'bad-filter' })), 'ok')
+  await waitFor(() => w.bcast.length === 1, 'broadcast on the channel with the invalid filter')
+  deepEqual(w.bcast, [msg('still-alive', { after: 'bad-filter' })])
   await closeAll()
 })
 
@@ -645,6 +691,338 @@ await step('postgres_changes types round-trip', async () => {
   const cols = Object.fromEntries(JSON.parse(frame).payload.data.columns.map((c) => [c.name, c.type]))
   deepEqual(cols, { id: 'int8', big: 'int8', num: 'numeric', flag: 'bool', uid: 'uuid', ts: 'timestamptz', doc: 'jsonb', tags: '_text', nothing: 'text' })
   ws.close()
+  await closeAll()
+})
+
+
+// ---- broadcast ----
+await step('broadcast JSON between two clients', async () => {
+  const t = `bc-json-${rand()}`
+  const [a, b] = await peers(t)
+  const payload = { n: 1, nested: { list: [1, 'two', null], ok: true }, s: 'x' }
+  assertEq(await a.ch.send(msg('ping', payload)), 'ok')
+  await arrived(b)
+  deepEqual(b.got, [msg('ping', payload)])
+  await quiet(a)
+  await closeAll()
+})
+
+await step('broadcast self true', async () => {
+  const t = `bc-self-${rand()}`
+  const [a, b] = await peers(t, { a: { broadcast: { self: true } } })
+  await a.ch.send(msg('me', { v: [1, 2] }))
+  await arrived(a)
+  await arrived(b)
+  deepEqual(a.got, [msg('me', { v: [1, 2] })])
+  deepEqual(b.got, [msg('me', { v: [1, 2] })])
+  await closeAll()
+})
+
+await step('broadcast ack resolves ok', async () => {
+  const t = `bc-ack-${rand()}`
+  const [a, b] = await peers(t, { a: { broadcast: { ack: true } } })
+  assertEq(await a.ch.send(msg('acked', { k: 'v' })), 'ok')
+  await arrived(b)
+  deepEqual(b.got, [msg('acked', { k: 'v' })])
+  await closeAll()
+})
+
+await step('broadcast ack on oversized payload resolves error', async () => {
+  const t = `bc-big-${rand()}`
+  const [a, b] = await peers(t, { a: { broadcast: { ack: true } } })
+  assertEq(await a.ch.send(msg('big', { blob: BIG })), 'error')
+  await quiet(b)
+  assertEq(await a.ch.send(msg('small', { fine: true })), 'ok')
+  await arrived(b)
+  deepEqual(b.got, [msg('small', { fine: true })])
+  await closeAll()
+})
+
+await step('broadcast binary (ArrayBuffer) round-trips', async () => {
+  const t = `bc-bin-${rand()}`
+  const [a, b] = await peers(t, { a: { broadcast: { ack: true } } })
+  const all = Uint8Array.from({ length: 256 }, (_, i) => i)
+  assertEq(await a.ch.send(msg('bin', all.buffer)), 'ok')
+  assertEq(await a.ch.send(msg('empty', new ArrayBuffer(0))), 'ok')
+  await arrived(b, 2)
+  assertEq(b.got[0].event, 'bin')
+  assertEq(hex(b.got[0].payload), hex(all))
+  assertEq(b.got[1].event, 'empty')
+  assertEq(b.got[1].payload.byteLength, 0)
+  await closeAll()
+})
+
+await step('broadcast send before subscribe falls back to REST batch', async () => {
+  const t = `bc-rest-${rand()}`
+  const b = await bchan(newClient(), t)
+  const unjoined = newClient().channel(t)
+  assertEq(await unjoined.send(msg('via-rest', { n: 7 })), 'ok')
+  await arrived(b)
+  deepEqual(b.got, [msg('via-rest', { n: 7 })])
+  assertEq(await unjoined.send(msg('too-big', { blob: BIG })), 'error')
+  assertEq(await unjoined.send({ ...msg('persisted', {}), persist: true }), 'error')
+  await quiet({ got: b.got.slice(1) })
+  await closeAll()
+})
+
+await step('broadcast httpSend public 202', async () => {
+  const t = `bc-http-${rand()}`
+  const b = await bchan(newClient(), t)
+  const res = await newClient().channel(t).httpSend('h', { a: [1, { b: null }], u: 'é' })
+  deepEqual(res, { success: true })
+  await arrived(b)
+  deepEqual(b.got, [msg('h', { a: [1, { b: null }], u: 'é' })])
+  assert((await rejection(newClient().channel(t).httpSend('h', null))).message.includes('Payload is required'))
+  await closeAll()
+})
+
+await step('broadcast httpSend binary', async () => {
+  const t = `bc-httpbin-${rand()}`
+  const b = await bchan(newClient(), t)
+  deepEqual(await newClient().channel(t).httpSend('hb', new Uint8Array([9, 8, 7, 0, 255])), { success: true })
+  await arrived(b)
+  assertEq(b.got[0].event, 'hb')
+  assertEq(hex(b.got[0].payload), '090807 00ff'.replace(' ', ''))
+  await closeAll()
+})
+
+await step('broadcast httpSend private denied rejects with "Unauthorized"', async () => {
+  const t = `denied-${rand()}`
+  const err = await rejection(newClient().channel(t, { config: { private: true } }).httpSend('x', { a: 1 }))
+  assertEq(err.message, 'Unauthorized')
+  await closeAll()
+})
+
+await step('broadcast httpSend persist public rejects client-side', async () => {
+  const err = await rejection(newClient().channel(`bc-pub-${rand()}`).httpSend('x', { a: 1 }, { persist: true }))
+  assertEq(err.message, 'Realtime httpSend() cannot store a message on a public channel.')
+  await closeAll()
+})
+
+await step('broadcast httpSend persist without permission still delivers', async () => {
+  const t = `room:np-${rand()}`
+  const [, b, ca] = await peers(t, { priv: true })
+  deepEqual(await ca.channel(t, { config: { private: true } }).httpSend('np', { x: 1 }, { persist: true }), { success: true })
+  await arrived(b)
+  deepEqual(b.got, [msg('np', { x: 1 })])
+  const late = await bchan((await signedIn()).sb, t, { private: true, broadcast: { replay: { since: 0, limit: 100 } } })
+  await quiet(late)
+  await closeAll()
+})
+
+await step('broadcast httpSend persist ttl 0 rejects', async () => {
+  const t = `vault:ttl-${rand()}`
+  const [, b, ca] = await peers(t, { priv: true })
+  for (const ttl of [0, 259201, -5]) {
+    const err = await rejection(ca.channel(t, { config: { private: true } }).httpSend('x', { a: 1 }, { persist: { ttl } }))
+    assertEq(err.message, 'persist ttl must be a positive integer of seconds from 1 to 259200', `ttl ${ttl}`)
+  }
+  await quiet(b)
+  await closeAll()
+})
+
+await step('broadcast httpSend oversize rejects with Payload size exceeds tenant limit', async () => {
+  const t = `bc-hbig-${rand()}`
+  const b = await bchan(newClient(), t)
+  const err = await rejection(newClient().channel(t).httpSend('big', { blob: BIG }))
+  assertEq(err.message, 'Unprocessable Entity')
+  const raw = await fetch(`${URL}/realtime/v1/api/broadcast/${t}/events/big`, {
+    method: 'POST',
+    headers: { apikey: PUBLISHABLE_KEY, 'content-type': 'application/json' },
+    body: JSON.stringify({ blob: BIG }),
+  })
+  assertEq(raw.status, 422)
+  assert((await raw.text()).includes('Payload size exceeds tenant limit'), 'oversize message in 422 body')
+  await quiet(b)
+  await closeAll()
+})
+
+await step('broadcast REST status codes', async () => {
+  const post = (path, body, headers = {}) =>
+    fetch(`${URL}/realtime/v1/api/broadcast${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body })
+  const ok = { apikey: PUBLISHABLE_KEY }
+  const one = JSON.stringify({ messages: [{ topic: 'x', event: 'e', payload: {} }] })
+  const noKey = await post('', one)
+  assertEq(noKey.status, 401)
+  deepEqual(await noKey.json(), { message: 'Unauthorized' })
+  assertEq((await post('', one, ok)).status, 202)
+  const text = await post('/x/events/e', 'hi', { ...ok, 'content-type': 'text/plain' })
+  assertEq(text.status, 415)
+  deepEqual(await text.json(), { message: 'Unsupported content type' })
+  assertEq((await post('', JSON.stringify({ messages: [] }), ok)).status, 422)
+  const many = JSON.stringify({ messages: Array.from({ length: 101 }, () => ({ topic: 'x', event: 'e', payload: {} })) })
+  const limited = await post('', many, ok)
+  assertEq(limited.status, 429)
+  deepEqual(await limited.json(), { message: 'Too many messages to broadcast, please reduce the batch size' })
+  const priv = await post('', JSON.stringify({ messages: [{ topic: 'room:x', event: 'e', payload: {}, private: true }] }), ok)
+  assertEq(priv.status, 202)
+  await closeAll()
+})
+
+await step('broadcast 1500 broadcasts in one second all arrive', async () => {
+  const t = `bc-burst-${rand()}`
+  const [a, b] = await peers(t)
+  for (let i = 0; i < 1500; i++) a.ch.send(msg('burst', { i }))
+  await waitFor(() => b.got.length >= 1500, () => `1500 messages, have ${b.got.length}`, 60000)
+  await sleep(300)
+  assertEq(b.got.length, 1500, 'no duplicates')
+  deepEqual(b.got.map((m) => m.payload.i), Array.from({ length: 1500 }, (_, i) => i))
+  await closeAll()
+})
+
+await step('broadcast persist without persistence policy resolves persistence_unauthorized but peers receive', async () => {
+  const t = `room:nopersist-${rand()}`
+  const [a, b] = await peers(t, { priv: true, a: { broadcast: { ack: true } } })
+  assertEq(await a.ch.send({ ...msg('np', { k: 1 }), persist: true }), 'persistence_unauthorized')
+  await arrived(b)
+  deepEqual(b.got, [msg('np', { k: 1 })])
+  await closeAll()
+})
+
+await step('broadcast private channel send/receive with policy', async () => {
+  const t = `room:p-${rand()}`
+  const [a, b] = await peers(t, { priv: true, a: { broadcast: { ack: true } } })
+  const pub = await bchan(newClient(), t)
+  assertEq(await a.ch.send(msg('secret', { s: 1 })), 'ok')
+  await arrived(b)
+  deepEqual(b.got, [msg('secret', { s: 1 })])
+  await quiet(pub)
+
+  const ro = `ro:${rand()}`
+  const [wa, wb] = await peers(ro, { priv: true, a: { broadcast: { ack: true } } })
+  assertEq(await wa.ch.send(msg('nope', {})), 'error')
+  assertEq(await wa.ch.send({ ...msg('nope', {}), persist: true }), 'unauthorized')
+  await quiet(wb)
+  await closeAll()
+})
+
+await step('broadcast persist via send({persist:true}) then new client replays it with meta.replayed', async () => {
+  const t = `vault:replay-${rand()}`
+  const [a, b] = await peers(t, { priv: true, a: { broadcast: { ack: true } } })
+  const ids = []
+  for (const seq of [1, 2, 3]) {
+    assertEq(await a.ch.send({ ...msg('saved', { seq }), persist: true }), 'ok')
+    await arrived(b, seq)
+    assert(UUID.test(b.got[seq - 1].meta?.id), `live persisted message carries meta.id: ${JSON.stringify(b.got[seq - 1])}`)
+    assert(!b.got[seq - 1].meta.replayed, 'live copy is not marked replayed')
+    ids.push(b.got[seq - 1].meta.id)
+  }
+  const since = Date.now() - 60000
+  const c = await bchan((await signedIn()).sb, t, { private: true, broadcast: { replay: { since, limit: 2 } } })
+  await arrived(c, 2)
+  await sleep(300)
+  deepEqual(c.got, [2, 3].map((seq, i) => ({ ...msg('saved', { seq }), meta: { replayed: true, id: ids[i + 1] } })))
+  const all = await bchan((await signedIn()).sb, t, { private: true, broadcast: { replay: { since, limit: 100 } } })
+  await arrived(all, 3)
+  deepEqual(all.got.map((m) => m.payload.seq), [1, 2, 3])
+  const future = await bchan((await signedIn()).sb, t, { private: true, broadcast: { replay: { since: Date.now() + 3_600_000, limit: 10 } } })
+  await quiet(future)
+  await closeAll()
+})
+
+await step('broadcast httpSend persist then replay', async () => {
+  const t = `vault:http-${rand()}`
+  const [, b, ca] = await peers(t, { priv: true })
+  deepEqual(await ca.channel(t, { config: { private: true } }).httpSend('h', { v: 1 }, { persist: { ttl: 3600 } }), { success: true })
+  await arrived(b)
+  const id = b.got[0].meta?.id
+  assert(UUID.test(id), `meta.id ${JSON.stringify(b.got[0])}`)
+  const c = await bchan((await signedIn()).sb, t, { private: true, broadcast: { replay: { since: Date.now() - 60000 } } })
+  await arrived(c)
+  deepEqual(c.got, [{ ...msg('h', { v: 1 }), meta: { replayed: true, id } }])
+  await closeAll()
+})
+
+await step('broadcast persist ttl expires from replay', async () => {
+  const t = `vault:ttl-${rand()}`
+  const [a] = await peers(t, { priv: true, a: { broadcast: { ack: true } } })
+  assertEq(await a.ch.send({ ...msg('short', { s: 1 }), persist: { ttl: 1 } }), 'ok')
+  assertEq(await a.ch.send({ ...msg('bad', {}), persist: { ttl: 0 } }), 'persistence_invalid_ttl')
+  assertEq(await a.ch.send({ ...msg('bad', {}), persist: { ttl: 259201 } }), 'persistence_invalid_ttl')
+  const since = Date.now() - 60000
+  const early = await bchan((await signedIn()).sb, t, { private: true, broadcast: { replay: { since } } })
+  await arrived(early)
+  assertEq(early.got[0].event, 'short')
+  await sleep(2200)
+  const late = await bchan((await signedIn()).sb, t, { private: true, broadcast: { replay: { since } } })
+  await quiet(late)
+  await closeAll()
+})
+
+await step('broadcast realtime.send from rpc reaches private subscriber with meta.id', async () => {
+  const t = `room:ann-${rand()}`
+  const { sb } = await signedIn()
+  const b = await bchan((await signedIn()).sb, t, { private: true })
+  must(await sb.rpc('rt_announce', { p_topic: t, p_event: 'announce', p_body: { text: 'hi', n: 2 } }))
+  await arrived(b)
+  const id = b.got[0].meta?.id
+  assert(UUID.test(id), `meta.id ${JSON.stringify(b.got[0])}`)
+  deepEqual(b.got[0], { ...msg('announce', { text: 'hi', n: 2, id }), meta: { id } })
+  must(await sb.rpc('rt_announce_bin', { p_topic: t, p_event: 'blob', p_hex: 'deadbeef00' }))
+  await arrived(b, 2)
+  assertEq(b.got[1].event, 'blob')
+  assertEq(hex(b.got[1].payload), 'deadbeef00')
+  assert(UUID.test(b.got[1].meta?.id), 'binary meta.id')
+  const before = b.got.length
+  must(await newClient().rpc('rt_announce', { p_topic: t, p_event: 'anon', p_body: { x: 1 } }))
+  await sleep(QUIET_MS)
+  assertEq(b.got.length, before, 'anon send is swallowed, nothing delivered')
+  await closeAll()
+})
+
+await step('broadcast broadcast_changes from a trigger', async () => {
+  const b = await bchan((await signedIn()).sb, 'bc-changes', { private: true })
+  const a = admin()
+  const row = must(await a.from('rt_bc').insert({ note: 'one' }).select().single())
+  must(await a.from('rt_bc').update({ note: 'two' }).eq('id', row.id).select())
+  must(await a.from('rt_bc').delete().eq('id', row.id).select())
+  await arrived(b, 3)
+  deepEqual(b.got.map((m) => m.event), ['INSERT', 'UPDATE', 'DELETE'])
+  const [ins, upd, del] = b.got.map((m) => m.payload)
+  const base = { table: 'rt_bc', schema: 'public' }
+  deepEqual(ins, { ...base, id: b.got[0].meta.id, operation: 'INSERT', record: { id: row.id, note: 'one' }, old_record: null })
+  deepEqual(upd, { ...base, id: b.got[1].meta.id, operation: 'UPDATE', record: { id: row.id, note: 'two' }, old_record: { id: row.id, note: 'one' } })
+  deepEqual(del, { ...base, id: b.got[2].meta.id, operation: 'DELETE', record: null, old_record: { id: row.id, note: 'two' } })
+  await closeAll()
+})
+
+await step('broadcast vsn 1.0.0 client receives JSON broadcast from vsn 2.0.0 sender', async () => {
+  const t = `bc-v1in-${rand()}`
+  const v1 = await bchan(rawClient({ params: { apikey: PUBLISHABLE_KEY }, vsn: '1.0.0' }).realtime, t)
+  const v2 = await bchan(newClient(), t, { broadcast: { ack: true } })
+  assertEq(await v2.ch.send(msg('bin', new Uint8Array([1, 2, 3]).buffer)), 'ok')
+  assertEq(await v2.ch.send(msg('json', { from: 'v2', list: [1, 2] })), 'ok')
+  await arrived(v1)
+  await sleep(300)
+  deepEqual(v1.got, [msg('json', { from: 'v2', list: [1, 2] })])
+  await closeAll()
+})
+
+await step('broadcast vsn 1.0.0 broadcast both directions', async () => {
+  const t = `bc-v1both-${rand()}`
+  const v1 = await bchan(rawClient({ params: { apikey: PUBLISHABLE_KEY }, vsn: '1.0.0' }).realtime, t, { broadcast: { ack: true } })
+  const v2 = await bchan(newClient(), t, { broadcast: { ack: true } })
+  assertEq(await v1.ch.send(msg('up', { dir: 'v1->v2' })), 'ok')
+  await arrived(v2)
+  deepEqual(v2.got, [msg('up', { dir: 'v1->v2' })])
+  assertEq(await v2.ch.send(msg('down', { dir: 'v2->v1' })), 'ok')
+  await arrived(v1)
+  deepEqual(v1.got, [msg('down', { dir: 'v2->v1' })])
+  await closeAll()
+})
+
+await step('broadcast unicode topic and event', async () => {
+  const t = `室内-🚀-${rand()}`
+  const ev = 'événement-🎉-日本語'
+  const longEv = 'é'.repeat(127) + 'a'
+  assertEq(Buffer.byteLength(longEv), 255)
+  const [a, b] = await peers(t, { a: { broadcast: { ack: true } } })
+  const payload = { msg: 'héllo 🌍', fam: '👩‍👩‍👧', zh: '你好' }
+  assertEq(await a.ch.send(msg(ev, payload)), 'ok')
+  assertEq(await a.ch.send(msg(longEv, { long: true })), 'ok')
+  deepEqual(await newClient().channel(t).httpSend(ev, payload), { success: true })
+  await arrived(b, 3)
+  deepEqual(b.got, [msg(ev, payload), msg(longEv, { long: true }), msg(ev, payload)])
   await closeAll()
 })
 

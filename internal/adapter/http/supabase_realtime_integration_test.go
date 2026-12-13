@@ -103,6 +103,7 @@ func startRTBackend(t *testing.T, ctx context.Context) *rtBackend {
 
 	allowAnon := true
 	private := "auth.uid() is not null AND realtime.topic() <> 'denied'"
+	writable := private + " AND realtime.topic() NOT LIKE 'ro:%'"
 	cfg := &domain.Config{
 		Version: 1,
 		Project: domain.Project{Name: "rtcompat"},
@@ -113,7 +114,8 @@ func startRTBackend(t *testing.T, ctx context.Context) *rtBackend {
 		},
 		Realtime: &domain.Realtime{Limits: domain.RealtimeLimits{MaxChangesPerTx: intPtr(5)}, Policies: []domain.RealtimePolicy{
 			{Operations: []string{"select"}, Using: private},
-			{Operations: []string{"insert"}, WithCheck: private},
+			{Operations: []string{"insert"}, WithCheck: writable},
+			{Operations: []string{"insert"}, Extensions: []string{"persistence"}, WithCheck: "realtime.topic() LIKE 'vault:%'"},
 		}},
 		Tables: map[string]domain.Table{
 			"rt_items": {
@@ -142,6 +144,13 @@ func startRTBackend(t *testing.T, ctx context.Context) *rtBackend {
 				Fields: []domain.Field{
 					{Name: "id", Type: "bigserial", PrimaryKey: true},
 					{Name: "title", Type: "text"},
+				},
+			},
+			"rt_bc": {
+				Realtime: &domain.TableRealtime{},
+				Fields: []domain.Field{
+					{Name: "id", Type: "bigserial", PrimaryKey: true},
+					{Name: "note", Type: "text"},
 				},
 			},
 			"rt_nopk": {
@@ -174,10 +183,30 @@ func startRTBackend(t *testing.T, ctx context.Context) *rtBackend {
 				Returns: domain.FuncReturn{Type: "void"},
 				Body:    "BEGIN INSERT INTO rt_full (title) VALUES (p_title); END;",
 			},
+			"rt_announce": {
+				Language: "plpgsql", Security: "invoker", Volatility: "volatile",
+				Args:    []domain.FuncArg{{Name: "p_topic", Type: "text"}, {Name: "p_event", Type: "text"}, {Name: "p_body", Type: "jsonb"}},
+				Returns: domain.FuncReturn{Type: "void"},
+				Body:    "BEGIN PERFORM realtime.send(p_body, p_event, p_topic, true); END;",
+			},
+			"rt_announce_bin": {
+				Language: "plpgsql", Security: "invoker", Volatility: "volatile",
+				Args:    []domain.FuncArg{{Name: "p_topic", Type: "text"}, {Name: "p_event", Type: "text"}, {Name: "p_hex", Type: "text"}},
+				Returns: domain.FuncReturn{Type: "void"},
+				Body:    "BEGIN PERFORM realtime.send_binary(decode(p_hex, 'hex'), p_event, p_topic, true); END;",
+			},
 		},
 	}
 	if err := app.NewMigrator(owner.Database).Apply(ctx, cfg); err != nil {
 		t.Fatalf("migrate: %v", err)
+	}
+	if _, err := owner.Exec(ctx, `CREATE OR REPLACE FUNCTION rt_bc_fanout() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM realtime.broadcast_changes('bc-changes', TG_OP, TG_OP, TG_TABLE_NAME, TG_TABLE_SCHEMA, NEW, OLD, TG_LEVEL);
+  RETURN NULL;
+END $$;
+CREATE TRIGGER rt_bc_fanout AFTER INSERT OR UPDATE OR DELETE ON rt_bc FOR EACH ROW EXECUTE FUNCTION rt_bc_fanout();`); err != nil {
+		t.Fatalf("rt_bc trigger: %v", err)
 	}
 	keys := app.NewJWTKeyManager(owner.Database)
 	if _, err := keys.Active(ctx); err != nil {
