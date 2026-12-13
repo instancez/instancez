@@ -407,7 +407,7 @@ func TestTypnameOf(t *testing.T) {
 		"BIGSERIAL": "int8", "bigint": "int8", "serial": "int4", "integer": "int4", "int": "int4", "smallint": "int2",
 		"boolean": "bool", "text": "text", "VARCHAR(20)": "varchar", "uuid": "uuid", "timestamptz": "timestamptz",
 		"timestamp with time zone": "timestamptz", "numeric(10,2)": "numeric", "double precision": "float8", "float": "float8",
-		"real": "float4", "jsonb": "jsonb", "text[]": "_text", "bigint[]": "_int8", "geometry": "geometry",
+		"real": "float4", "double": "float8", "char": "bpchar", "char(3)": "bpchar", "character(3)": "bpchar", "jsonb": "jsonb", "text[]": "_text", "bigint[]": "_int8", "geometry": "geometry",
 	} {
 		if got := typnameOf(in); got != want {
 			t.Errorf("typnameOf(%q) = %q, want %q", in, got, want)

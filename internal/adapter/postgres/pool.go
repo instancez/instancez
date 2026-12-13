@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -408,7 +409,7 @@ func (db *DB) Begin(ctx context.Context) (domain.Tx, error) {
 			return nil, &domain.DatabaseError{Op: "set_session_vars", Err: err}
 		}
 	}
-	return &Tx{tx: tx}, nil
+	return &Tx{tx: tx, roles: db.roles}, nil
 }
 
 // buildSessionSetup composes the SET LOCAL statements for a transaction.
@@ -429,29 +430,7 @@ func buildSessionSetup(ctx context.Context, roles *domain.Roles) string {
 		hasSession = true
 	}
 	if hasSession {
-		role := session.Role
-		if role == "" {
-			if session.IsAuthenticated {
-				role = "authenticated"
-			} else {
-				role = "anon"
-			}
-		}
-		isAuthed := "false"
-		if session.IsAuthenticated {
-			isAuthed = "true"
-		}
-		// For service_role we deliberately leave app.user_id empty so that
-		// auth.uid() (NULLIF(current_setting('app.user_id',true),'')::uuid)
-		// resolves to NULL, matching Supabase — a service_role token has no
-		// subject. inz-minted service tokens carry a synthetic all-zeros
-		// `sub` only to satisfy the middleware's non-empty-sub requirement;
-		// that synthetic value must NOT leak into auth.uid(). service_role has
-		// BYPASSRLS, so RLS does not depend on auth.uid() here anyway.
-		userID := session.UserID
-		if role == "service_role" {
-			userID = ""
-		}
+		role, userID, isAuthed := sessionParams(session)
 		fmt.Fprintf(&b, "SET LOCAL app.user_id = %s;", quote(userID))
 		fmt.Fprintf(&b, "SET LOCAL app.role = %s;", quote(role))
 		fmt.Fprintf(&b, "SET LOCAL app.email = %s;", quote(session.Email))
@@ -472,6 +451,27 @@ func buildSessionSetup(ctx context.Context, roles *domain.Roles) string {
 		fmt.Fprintf(&b, "SET LOCAL realtime.capture = 'on'; SET LOCAL realtime.max_changes = '%d';", n)
 	}
 	return b.String()
+}
+
+// sessionParams resolves the app.role, app.user_id and app.is_authenticated values for a session.
+func sessionParams(session domain.Session) (role, userID, isAuthed string) {
+	role = session.Role
+	if role == "" {
+		if session.IsAuthenticated {
+			role = "authenticated"
+		} else {
+			role = "anon"
+		}
+	}
+	isAuthed = "false"
+	if session.IsAuthenticated {
+		isAuthed = "true"
+	}
+	userID = session.UserID
+	if role == "service_role" {
+		userID = ""
+	}
+	return role, userID, isAuthed
 }
 
 func quote(s string) string {
@@ -519,7 +519,8 @@ func collectRows(rows pgx.Rows) ([]map[string]any, error) {
 
 // Tx wraps a pgx transaction implementing domain.Tx.
 type Tx struct {
-	tx pgx.Tx
+	tx    pgx.Tx
+	roles *domain.Roles
 }
 
 func (t *Tx) Query(ctx context.Context, query string, args ...any) ([]map[string]any, error) {
@@ -618,4 +619,51 @@ func nullToNil(b json.RawMessage) json.RawMessage {
 		return nil
 	}
 	return b
+}
+
+const sessionSwitchSQL = `SELECT set_config('role', $1, true), set_config('app.user_id', $2, true), set_config('app.role', $3, true),
+  set_config('app.email', $4, true), set_config('app.jwt', $5, true), set_config('app.is_authenticated', $6, true),
+  set_config('statement_timeout', $7, true)`
+
+// QuerySessions runs each statement under its own session in one pipelined round trip.
+func (t *Tx) QuerySessions(ctx context.Context, stmts []domain.SessionStmt, timeout time.Duration) ([][]map[string]any, error) {
+	if t.roles == nil {
+		return nil, &domain.DatabaseError{Op: "query_sessions", Err: fmt.Errorf("session batches need the request pool")}
+	}
+	if len(stmts) == 0 {
+		return nil, nil
+	}
+	ms := strconv.FormatInt(max(timeout.Milliseconds(), 1), 10)
+	b := &pgx.Batch{}
+	var prev domain.Session
+	for i, s := range stmts {
+		if i == 0 || s.Session != prev {
+			role, userID, isAuthed := sessionParams(s.Session)
+			b.Queue(sessionSwitchSQL, t.roles.AssumableFromSession(s.Session), userID, role, s.Session.Email, s.Session.JWT, isAuthed, ms)
+			prev = s.Session
+		}
+		b.Queue(s.SQL, s.Args...)
+	}
+	br := t.tx.SendBatch(ctx, b)
+	defer func() { _ = br.Close() }()
+	out := make([][]map[string]any, len(stmts))
+	prev = domain.Session{}
+	for i, s := range stmts {
+		if i == 0 || s.Session != prev {
+			if _, err := br.Exec(); err != nil {
+				return nil, &domain.DatabaseError{Op: "query_sessions", Err: err}
+			}
+			prev = s.Session
+		}
+		rows, err := br.Query()
+		if err != nil {
+			return nil, &domain.DatabaseError{Op: "query_sessions", Err: err}
+		}
+		out[i], err = collectRows(rows)
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }

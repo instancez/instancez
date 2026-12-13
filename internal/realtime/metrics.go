@@ -47,7 +47,7 @@ var realtimeDefs = []metricDef{
 	{"instancez_realtime_messages_dropped_total", "Dropped messages", counter, []string{"reason"}, [][]string{{"malformed", "binary_on_v1", "queue_full", "foreign_conn", "unknown_host"}}},
 	{"instancez_realtime_messages_total", "Realtime messages", counter, []string{"direction", "type"}, [][]string{directions, messageTypes}},
 	{"instancez_realtime_rate_limited_total", "Rate limited events", counter, []string{"kind"}, [][]string{{"messages", "presence", "connections", "channels", "payload", "queue"}}},
-	{"instancez_realtime_rls_checks_total", "Realtime RLS checks", counter, []string{"result"}, [][]string{{"allow", "deny"}}},
+	{"instancez_realtime_rls_checks_total", "Realtime RLS checks", counter, []string{"result"}, [][]string{{"allow", "deny", "error"}}},
 	{"instancez_realtime_send_errors_total", "Serve send errors", counter, []string{"reason"}, [][]string{{"unknown_conn", "timeout", "http", "unauthorized"}}},
 }
 

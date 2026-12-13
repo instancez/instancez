@@ -42,6 +42,8 @@ type Engine struct {
 	lastSweep    time.Time
 	lastMaintain time.Time
 	boots        map[string]string
+
+	disp dispatchState
 }
 
 func New(d Deps) *Engine {

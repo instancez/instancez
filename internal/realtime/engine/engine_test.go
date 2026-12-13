@@ -56,6 +56,8 @@ type fakeDB struct {
 	commits   int
 	rollbacks int
 	begins    int
+	sessions  func(stmts []domain.SessionStmt) ([][]map[string]any, error)
+	batches   int
 }
 
 func (f *fakeDB) WithRLS(ctx context.Context, s domain.Session) (context.Context, error) {
@@ -159,7 +161,7 @@ func (s *fakeSender) Send(_ context.Context, url string, b realtime.Batch) (real
 }
 
 type fix struct {
-	t      *testing.T
+	t      testing.TB
 	e      *Engine
 	db     *fakeDB
 	sender *fakeSender
@@ -177,7 +179,7 @@ type fix struct {
 	insertArgs [][]any
 }
 
-func newFix(t *testing.T) *fix {
+func newFix(t testing.TB) *fix {
 	t.Helper()
 	t.Setenv("INSTANCEZ_PUBLISHABLE_KEY", testPK)
 	t.Setenv("INSTANCEZ_SECRET_KEY", testSK)
@@ -305,7 +307,7 @@ func events(res realtime.Result) []string {
 	return out
 }
 
-func data(t *testing.T, m realtime.Outbound) map[string]any {
+func data(t testing.TB, m realtime.Outbound) map[string]any {
 	t.Helper()
 	var d map[string]any
 	if err := json.Unmarshal(m.Data, &d); err != nil {
@@ -314,7 +316,7 @@ func data(t *testing.T, m realtime.Outbound) map[string]any {
 	return d
 }
 
-func replyOf(t *testing.T, res realtime.Result) (status string, response map[string]any) {
+func replyOf(t testing.TB, res realtime.Result) (status string, response map[string]any) {
 	t.Helper()
 	for _, m := range res.Messages {
 		if m.Event == "phx_reply" {

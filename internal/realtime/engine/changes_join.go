@@ -246,7 +246,7 @@ func typnameOf(sqlType string) string {
 		return "timestamptz"
 	case "timestamp without time zone":
 		return "timestamp"
-	case "double precision", "float":
+	case "double precision", "double", "float":
 		return "float8"
 	case "real":
 		return "float4"
@@ -254,7 +254,7 @@ func typnameOf(sqlType string) string {
 		return "numeric"
 	case "character varying":
 		return "varchar"
-	case "character":
+	case "character", "char":
 		return "bpchar"
 	}
 	return t

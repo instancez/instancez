@@ -207,3 +207,15 @@ type Dispatcher interface {
 type CaptureDrainer interface {
 	DrainCapture(ctx context.Context) ([]Captured, []Gen, error)
 }
+
+// SessionStmt is one statement to run under its own session.
+type SessionStmt struct {
+	Session Session
+	SQL     string
+	Args    []any
+}
+
+// SessionBatcher runs statements, each under its own session, in one round trip.
+type SessionBatcher interface {
+	QuerySessions(ctx context.Context, stmts []SessionStmt, timeout time.Duration) ([][]map[string]any, error)
+}

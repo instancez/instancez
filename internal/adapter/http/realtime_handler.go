@@ -36,7 +36,7 @@ type RealtimeDeps struct {
 	Secret         string
 	PreviousSecret string
 	Enabled        bool
-	Dispatcher     domain.Dispatcher // nil until the engine implements it
+	Dispatcher     domain.Dispatcher
 	sweeper        func(context.Context)
 }
 
@@ -87,6 +87,7 @@ func NewRealtimeFromEnv(_ context.Context, getenv func(string) string, db domain
 	if gatewayURL != "" {
 		logger.Info("realtime gateway is remote", "url", gatewayURL)
 		rd.Engine = engine.New(deps)
+		rd.Dispatcher = rd.Engine
 		return rd, nil
 	}
 	port := 0
@@ -104,6 +105,7 @@ func NewRealtimeFromEnv(_ context.Context, getenv func(string) string, db domain
 	})
 	deps.Local, deps.LocalSender = ref, rd.Hub
 	rd.Engine = engine.New(deps)
+	rd.Dispatcher = rd.Engine
 	up.eng = rd.Engine
 	return rd, nil
 }

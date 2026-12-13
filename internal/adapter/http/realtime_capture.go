@@ -13,6 +13,8 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/instancez/instancez/internal/domain"
+	"github.com/instancez/instancez/internal/realtime"
+	"github.com/instancez/instancez/internal/realtime/engine"
 )
 
 const (
@@ -114,6 +116,9 @@ func afterCommit(c *gin.Context, rows []domain.Captured, gens []domain.Gen) {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), dispatchBudget)
 	defer cancel()
+	if host, err := realtime.NormalizeServeHost(c.Request.Host); err == nil {
+		ctx = engine.WithHost(ctx, host)
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			slog.Error("realtime dispatch panic", "panic", r)

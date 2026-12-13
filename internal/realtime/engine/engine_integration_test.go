@@ -19,7 +19,7 @@ import (
 )
 
 type itEnv struct {
-	t      *testing.T
+	t      testing.TB
 	owner  domain.OwnerDB
 	req    domain.RequestDB
 	km     *app.JWTKeyManager
@@ -106,7 +106,7 @@ func itEvent(eng *Engine, gw, conn, event, topic, joinRef, ref string, payload a
 	return eng.Event(context.Background(), ev)
 }
 
-func mustEvent(t *testing.T, eng *Engine, gw, conn, event, topic, joinRef string, payload any, apikey string) realtime.Result {
+func mustEvent(t testing.TB, eng *Engine, gw, conn, event, topic, joinRef string, payload any, apikey string) realtime.Result {
 	t.Helper()
 	res, err := itEvent(eng, gw, conn, event, topic, joinRef, "r"+joinRef, payload, apikey)
 	if err != nil {
