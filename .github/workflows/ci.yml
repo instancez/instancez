@@ -193,6 +193,45 @@ jobs:
         run: npm run test:e2e
         working-directory: dashboard
 
+  realtime-e2e:
+    # Real inz serve and gateway processes behind Node proxies, driven by supabase-js
+    # through failure cases (kill -9, drain, DB pause). Needs docker for `docker pause`.
+    name: Realtime e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: instancez
+          POSTGRES_PASSWORD: instancez
+          POSTGRES_DB: instancez
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U instancez"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      INSTANCEZ_TEST_DATABASE_URL: postgres://instancez:instancez@localhost:5432/instancez?sslmode=disable
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27'
+          cache: true
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: test/e2e/realtime/package-lock.json
+      - run: go build -o inz ./cmd/inz
+      - run: npm ci
+        working-directory: test/e2e/realtime
+      - run: node run.mjs
+        working-directory: test/e2e/realtime
+
   lint:
     name: Lint
     runs-on: ubuntu-latest
@@ -222,7 +261,7 @@ jobs:
     # fails itself unless every dependency succeeded.
     name: CI gate
     if: always()
-    needs: [go-unit, go-integration, dashboard, e2e, lint]
+    needs: [go-unit, go-integration, dashboard, e2e, realtime-e2e, lint]
     runs-on: ubuntu-latest
     steps:
       - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')

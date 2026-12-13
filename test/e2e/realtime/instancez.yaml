@@ -1,0 +1,18 @@
+version: 1
+project:
+  name: rte2e
+auth:
+  jwt_expiry: 1h
+  allow_anonymous: true
+  email:
+    verify_email: false
+realtime:
+  limits:
+    messages_per_second: 100
+tables:
+  rt_items:
+    rls_enabled: false
+    realtime: true
+    fields:
+      - { name: id, type: bigserial, primary_key: true }
+      - { name: title, type: text }
