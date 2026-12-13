@@ -80,13 +80,30 @@ func (l *lockedBuffer) String() string {
 	return l.b.String()
 }
 
+var (
+	inzBinOnce sync.Once
+	inzBinPath string
+	inzBinErr  error
+)
+
+// buildInz builds cmd/inz once per test run and shares it.
 func buildInz(t *testing.T) string {
 	t.Helper()
-	bin := filepath.Join(t.TempDir(), "inz")
-	if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/inz").CombinedOutput(); err != nil {
-		t.Fatalf("build inz: %v\n%s", err, out)
+	inzBinOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "inz-bin")
+		if err != nil {
+			inzBinErr = err
+			return
+		}
+		inzBinPath = filepath.Join(dir, "inz")
+		if out, err := exec.Command("go", "build", "-o", inzBinPath, "../../cmd/inz").CombinedOutput(); err != nil {
+			inzBinErr = fmt.Errorf("build inz: %w\n%s", err, out)
+		}
+	})
+	if inzBinErr != nil {
+		t.Fatal(inzBinErr)
 	}
-	return bin
+	return inzBinPath
 }
 
 // startDev runs `inz dev --embedded-pg` in proj and returns once the HTTP server answers.

@@ -17,15 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func buildInzBinary(t *testing.T) string {
-	t.Helper()
-	bin := filepath.Join(t.TempDir(), "inz")
-	cmd := exec.Command("go", "build", "-o", bin, "./cmd/inz")
-	cmd.Dir = "../.."
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, string(out))
-	return bin
-}
+func buildInzBinary(t *testing.T) string { return buildInz(t) }
 
 func inzEnv(t *testing.T, url string) []string {
 	return append(os.Environ(), "INSTANCEZ_CLOUD_API="+url, "HOME="+t.TempDir())
