@@ -205,7 +205,7 @@ func TestGenerateRealtimeCaptureFunctionsPinned(t *testing.T) {
 
 func TestCaptureFunctionGrants(t *testing.T) {
 	got := strings.Join(generateRealtimeFunctionGrants(domain.DefaultRoles()), "\n")
-	mustContain(t, got, "REVOKE ALL ON FUNCTION realtime._subscribed(text, text), realtime._ensure_buffer(), realtime.capture(), realtime.capture_update(), realtime.capture_prime(), realtime.drain(), realtime.drain_gens() FROM PUBLIC;")
+	mustContain(t, got, "REVOKE ALL ON FUNCTION realtime._subscribed(text, text), realtime._ensure_buffer(), realtime.capture(), realtime.capture_update(), realtime.capture_prime(), realtime.capture_messages(), realtime.drain(), realtime.drain_gens() FROM PUBLIC;")
 	mustContain(t, got, "GRANT EXECUTE ON FUNCTION realtime.drain(), realtime.drain_gens() TO ")
 }
 
@@ -215,8 +215,8 @@ func TestPlanRealtimeToggleOnOff(t *testing.T) {
 	roles := domain.DefaultRoles()
 
 	enabled := strings.Join(planUpdateStatements(off, on, roles), "\n")
-	if n := strings.Count(enabled, "CREATE OR REPLACE TRIGGER inz_rt_"); n != 4 {
-		t.Errorf("toggle on: want 4 triggers, got %d", n)
+	if n := strings.Count(enabled, "CREATE OR REPLACE TRIGGER inz_rt_"); n != 5 {
+		t.Errorf("toggle on: want 4 table triggers plus inz_rt_msg, got %d", n)
 	}
 	mustNotContain(t, enabled, "DROP TRIGGER IF EXISTS inz_rt_")
 
@@ -225,7 +225,7 @@ func TestPlanRealtimeToggleOnOff(t *testing.T) {
 	for _, trg := range []string{"inz_rt_ins", "inz_rt_upd_pre", "inz_rt_upd", "inz_rt_del"} {
 		mustContain(t, joined, "DROP TRIGGER IF EXISTS "+trg+" ON todos;")
 	}
-	mustNotContain(t, joined, "CREATE OR REPLACE TRIGGER inz_rt_")
+	mustNotContain(t, joined, "CREATE OR REPLACE TRIGGER inz_rt_ins")
 
 	mustContain(t, strings.Join(planFromScratchStatements(on, roles), "\n"), "CREATE OR REPLACE TRIGGER inz_rt_ins")
 	mustNotContain(t, strings.Join(planFromScratchStatements(off, roles), "\n"), "TRIGGER inz_rt_ins")
@@ -263,7 +263,7 @@ func TestPlanRealtimeRenameAndToggleOff(t *testing.T) {
 
 	joined := strings.Join(planUpdateStatements(old, updated, domain.DefaultRoles()), "\n")
 	mustContain(t, joined, "DROP TRIGGER IF EXISTS inz_rt_ins ON memos;")
-	mustNotContain(t, joined, "CREATE OR REPLACE TRIGGER inz_rt_")
+	mustNotContain(t, joined, "CREATE OR REPLACE TRIGGER inz_rt_ins")
 }
 
 func TestRealtimeCacheKeyNoDotCollision(t *testing.T) {

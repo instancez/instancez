@@ -151,6 +151,53 @@ BEGIN
   END LOOP;
 END $$;`,
 
+		`CREATE OR REPLACE FUNCTION realtime._send(p_payload jsonb, p_binary bytea, p_event text, p_topic text, p_private boolean)
+RETURNS void LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+DECLARE
+  generated_id uuid := gen_random_uuid();
+BEGIN
+  IF p_topic IS NULL OR p_topic = '' THEN
+    RAISE EXCEPTION 'realtime.send: topic must not be empty' USING ERRCODE = '22023';
+  END IF;
+  IF p_event IS NULL OR octet_length(p_event) NOT BETWEEN 1 AND 255 THEN
+    RAISE EXCEPTION 'realtime.send: event must be 1 to 255 bytes' USING ERRCODE = '22023';
+  END IF;
+  IF p_payload IS NOT NULL AND jsonb_typeof(p_payload) = 'object' AND NOT p_payload ? 'id' THEN
+    p_payload := jsonb_set(p_payload, '{id}', to_jsonb(generated_id));
+  END IF;
+  PERFORM realtime._ensure_partition();
+  PERFORM set_config('realtime.topic', p_topic, true);
+  BEGIN
+    INSERT INTO realtime.messages (id, payload, binary_payload, event, topic, private, extension)
+    VALUES (generated_id, p_payload, p_binary, p_event, p_topic, p_private, 'broadcast');
+  EXCEPTION WHEN insufficient_privilege THEN
+    RAISE WARNING 'WarnSendingBroadcastMessage: %', SQLERRM;
+  END;
+END $$;`,
+
+		`CREATE OR REPLACE FUNCTION realtime.send(payload jsonb, event text, topic text, private boolean DEFAULT true)
+RETURNS void LANGUAGE sql SET search_path = pg_catalog AS $$
+  SELECT realtime._send(payload, NULL, event, topic, private) $$;`,
+
+		`CREATE OR REPLACE FUNCTION realtime.send_binary(payload bytea, event text, topic text, private boolean DEFAULT true)
+RETURNS void LANGUAGE sql SET search_path = pg_catalog AS $$
+  SELECT realtime._send(NULL, payload, event, topic, private) $$;`,
+
+		`CREATE OR REPLACE FUNCTION realtime.broadcast_changes(topic_name text, event_name text, operation text,
+  table_name text, table_schema text, new record, old record, level text DEFAULT 'ROW')
+RETURNS void LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+  IF level = 'STATEMENT' THEN
+    RAISE EXCEPTION 'function can only be triggered for each row, not for each statement';
+  END IF;
+  IF operation NOT IN ('INSERT', 'UPDATE', 'DELETE') THEN
+    RAISE EXCEPTION 'Unexpected operation type: %', operation;
+  END IF;
+  PERFORM realtime.send(
+    jsonb_build_object('old_record', old, 'record', new, 'operation', operation, 'table', table_name, 'schema', table_schema),
+    event_name, topic_name);
+END $$;`,
+
 		`CREATE OR REPLACE FUNCTION realtime._probe(p_topic text, p_ext text[]) RETURNS uuid[]
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
   WITH ins AS (
@@ -210,10 +257,10 @@ func generateRealtimeFunctionGrants(roles domain.Roles) []string {
 	return []string{
 		`REVOKE ALL ON FUNCTION realtime.maintain() FROM PUBLIC;`,
 		fmt.Sprintf(`GRANT EXECUTE ON FUNCTION realtime.maintain() TO %s;`, roles.Service),
-		`REVOKE ALL ON FUNCTION realtime._ensure_partition(timestamp), realtime._probe(text, text[]) FROM PUBLIC;`,
-		fmt.Sprintf(`GRANT EXECUTE ON FUNCTION realtime._ensure_partition(timestamp), realtime._probe(text, text[]) TO %s;`, apiRoles),
+		`REVOKE ALL ON FUNCTION realtime._ensure_partition(timestamp), realtime._probe(text, text[]), realtime._send(jsonb, bytea, text, text, boolean) FROM PUBLIC;`,
+		fmt.Sprintf(`GRANT EXECUTE ON FUNCTION realtime._ensure_partition(timestamp), realtime._probe(text, text[]), realtime._send(jsonb, bytea, text, text, boolean) TO %s;`, apiRoles),
 		fmt.Sprintf(`GRANT EXECUTE ON FUNCTION realtime.topic(), realtime.authorize(text, text[], text[]) TO %s;`, apiRoles),
-		`REVOKE ALL ON FUNCTION realtime._subscribed(text, text), realtime._ensure_buffer(), realtime.capture(), realtime.capture_update(), realtime.capture_prime(), realtime.drain(), realtime.drain_gens() FROM PUBLIC;`,
+		`REVOKE ALL ON FUNCTION realtime._subscribed(text, text), realtime._ensure_buffer(), realtime.capture(), realtime.capture_update(), realtime.capture_prime(), realtime.capture_messages(), realtime.drain(), realtime.drain_gens() FROM PUBLIC;`,
 		fmt.Sprintf(`GRANT EXECUTE ON FUNCTION realtime.drain(), realtime.drain_gens() TO %s;`, apiRoles),
 	}
 }
@@ -405,6 +452,35 @@ BEGIN
   PERFORM realtime._subscribed(TG_TABLE_SCHEMA, TG_TABLE_NAME);
   RETURN NULL;
 END $$;`,
+
+		`CREATE OR REPLACE FUNCTION realtime.capture_messages() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  cap  bigint := coalesce(nullif(current_setting('realtime.max_changes', true), '')::bigint, 1000);
+  have bigint := coalesce(nullif(current_setting('realtime.captured_n', true), '')::bigint, 0);
+  n    bigint;
+BEGIN
+  IF current_setting('realtime.over', true) = 'on' THEN RETURN NULL; END IF;
+  PERFORM realtime._ensure_buffer();
+  INSERT INTO pg_temp.inz_rt_changes (kind, schema_name, table_name, new)
+    SELECT 'B', 'realtime', 'messages', jsonb_build_object(
+      'id', m.id, 'topic', m.topic, 'event', m.event, 'private', coalesce(m.private, false),
+      'payload', m.payload, 'binary_payload', replace(encode(m.binary_payload, 'base64'), E'\n', ''))
+    FROM inz_new m WHERE NOT m.skip_broadcast AND m.extension = 'broadcast'
+    LIMIT cap - have + 1;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  IF n > 0 THEN
+    PERFORM set_config('realtime.captured_n', (have + n)::text, true);
+    PERFORM set_config('realtime.captured', 'on', true);
+    IF have + n > cap THEN PERFORM set_config('realtime.over', 'on', true); END IF;
+  END IF;
+  RETURN NULL;
+END $$;`,
+
+		fmt.Sprintf(`CREATE OR REPLACE TRIGGER inz_rt_msg AFTER INSERT ON realtime.messages
+  REFERENCING NEW TABLE AS inz_new FOR EACH STATEMENT
+  WHEN (%s)
+  EXECUTE FUNCTION realtime.capture_messages();`, realtimeCaptureOn),
 
 		`CREATE OR REPLACE FUNCTION realtime.drain()
 RETURNS TABLE (seq bigint, kind "char", schema_name text, table_name text, new jsonb, old jsonb, total int, ts timestamptz)
