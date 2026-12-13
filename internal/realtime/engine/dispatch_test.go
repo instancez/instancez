@@ -336,6 +336,17 @@ func TestDispatchTooManyChangesMarkerOnlyCountUnknown(t *testing.T) {
 	}
 }
 
+func TestDispatchTooManyChangesCappedCountSaysMoreThan(t *testing.T) {
+	f := newDfix(t, bnd2{conn: "c1", topic: "realtime:a", id: 1, table: "plain"})
+	over := cap2(1, 'I', "plain", msgRow(1), "")
+	over.Total = 1001
+	f.run(over)
+	want := "TooManyChanges: more than 1000 changes in one transaction exceed max_changes_per_tx (1000); refetch"
+	if s := f.sent(); len(s) != 1 || s[0].data["message"] != want {
+		t.Fatalf("sent %+v", s)
+	}
+}
+
 func TestDispatchExactlyAtCapSendsEvents(t *testing.T) {
 	f := newDfix(t, bnd2{conn: "c1", topic: "realtime:a", id: 1, table: "plain"})
 	c := cap2(1, 'I', "plain", msgRow(1), "")

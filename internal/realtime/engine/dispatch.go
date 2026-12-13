@@ -225,7 +225,7 @@ func (e *Engine) sendTooMany(ctx context.Context, tables []tableKey, subs map[ta
 	}
 	slices.Sort(keys)
 	count := "more than " + strconv.Itoa(limit)
-	if total > limit {
+	if total > limit+1 {
 		count = strconv.Itoa(total)
 	}
 	msg := fmt.Sprintf("TooManyChanges: %s changes in one transaction exceed max_changes_per_tx (%d); refetch", count, limit)

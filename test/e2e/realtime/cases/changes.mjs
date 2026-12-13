@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createClient } from '@supabase/supabase-js'
-import { newClient, pausePg, unpausePg, BIN, DSN, PUBLISHABLE, SECRET } from '../procs.mjs'
+import { newClient, pausePg, unpausePg, freePorts, BIN, DSN, PUBLISHABLE, SECRET } from '../procs.mjs'
 import { join, assert, assertEq, waitFor, sleep, tally, assertDelivered, assertNoDuplicates } from '../util.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -97,7 +97,8 @@ export const cases = [
         for (const id of t.keys()) assert(written.includes(id), `subscriber ${i} got phantom id ${id}`)
       })
       const survivors = subs.filter((_, i) => i % 2 === 1)
-      survivors.forEach((s, i) => assert(s.got.length >= written.length - 1, `survivor ${i} lost events (${s.got.length}/${written.length})`))
+      await waitFor(() => survivors.every((s) => s.got.length >= written.length), 'survivors catch up', 15000)
+      survivors.forEach((s, i) => assertDelivered(s.got, written, `survivor ${i}`))
     },
   },
 
@@ -144,12 +145,11 @@ export const cases = [
       okIds.push(after)
       await waitFor(() => subs.every((s) => s.got.some((p) => p.new.id === after)), 'subscribers see the post-recovery write', 45000)
       await sleep(1000)
-      const inDb = new Set((await stack.db.query('SELECT id::int AS id FROM rt_items')).rows.map((r) => r.id))
+      const dbRows = (await stack.db.query('SELECT id::int AS id, title FROM rt_items')).rows
       subs.forEach((s, i) => {
         assertNoDuplicates(s.got, `subscriber ${i}`)
         for (const p of s.got) {
-          assert(inDb.has(p.new.id), `subscriber ${i} got phantom event for id ${p.new.id}`)
-          assert(!failedTitles.includes(p.new.title) || inDb.has(p.new.id), `failed write ${p.new.title} leaked`)
+          assert(dbRows.some((r) => r.id === p.new.id && r.title === p.new.title), `subscriber ${i} got phantom event ${p.new.id} ${p.new.title}`)
         }
         assert(s.got.some((p) => p.new.id === okIds[0]), `subscriber ${i} missed the pre-outage write`)
       })
@@ -163,7 +163,7 @@ export const cases = [
       const dir = mkdtempSync(path.join(tmpdir(), 'inz-rte2e-dev-'))
       const cfg = path.join(dir, 'instancez.yaml')
       copyFileSync(path.join(here, '..', 'instancez.yaml'), cfg)
-      const port = 20000 + Math.floor(Math.random() * 20000)
+      const [port] = await freePorts(1)
       const log = []
       const dev = spawn(BIN, ['dev', '--config', cfg, '--port', String(port), '--watch', '--dashboard', 'disabled', '--no-telemetry'], {
         cwd: dir,

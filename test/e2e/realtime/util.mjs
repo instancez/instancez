@@ -1,3 +1,4 @@
+import { deepStrictEqual } from 'node:assert/strict'
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 export const assert = (cond, msg) => {
@@ -52,13 +53,12 @@ export const tally = (got) => {
   return m
 }
 
-// assertDelivered checks every id arrived exactly once; `strict` also forbids ids outside `ids`.
-export const assertDelivered = (got, ids, label, strict = true) => {
-  const t = tally(got)
-  for (const id of ids) if (t.get(id) !== 1) throw new Error(`${label}: id ${id} delivered ${t.get(id) ?? 0} times`)
-  if (strict && t.size !== ids.length) throw new Error(`${label}: got ${t.size} distinct ids, want ${ids.length}`)
-}
-
 export const assertNoDuplicates = (got, label) => {
   for (const [id, n] of tally(got)) if (n !== 1) throw new Error(`${label}: id ${id} delivered ${n} times`)
+}
+
+// assertDelivered checks every id arrived exactly once and nothing else did.
+export const assertDelivered = (got, ids, label) => {
+  assertNoDuplicates(got, label)
+  deepStrictEqual([...tally(got).keys()].sort((a, b) => a - b), [...ids].sort((a, b) => a - b), label)
 }

@@ -3,6 +3,7 @@
 import { createClient } from '@supabase/supabase-js'
 import { RealtimeClient } from '@supabase/realtime-js'
 import http from 'node:http'
+import { deepStrictEqual as deepEqual } from 'node:assert/strict'
 
 const URL = process.env.INSTANCEZ_URL
 const PUBLISHABLE_KEY = process.env.INSTANCEZ_PUBLISHABLE_KEY
@@ -339,8 +340,6 @@ const QUIET_MS = 1000
 const PC = (table, event = '*', extra = {}) => ({ event, schema: 'public', table, ...extra })
 const admin = () => newClient({}, SECRET_KEY)
 const must = ({ data, error }) => (assert(!error, `rest: ${error?.message}`), data)
-const sortKeys = (o) => (o && typeof o === 'object' && !Array.isArray(o) ? Object.fromEntries(Object.keys(o).sort().map((k) => [k, sortKeys(o[k])])) : o)
-const canon = (o) => JSON.stringify(sortKeys(o))
 
 // watch subscribes one channel with the given postgres_changes bindings; events[i] collects binding i payloads.
 const watch = async (client, specs, config = {}, { expect = 'SUBSCRIBED' } = {}) => {
@@ -359,7 +358,18 @@ const watch = async (client, specs, config = {}, { expect = 'SUBSCRIBED' } = {})
 const eventsOf = (w, i = 0, n = 1) => waitFor(() => w.events[i].length >= n && w.events[i], () => `${n} event(s) on binding ${i}, have ${w.events[i].length}`)
 const expectQuiet = async (...ws) => {
   await sleep(QUIET_MS)
-  for (const w of ws) for (const e of w.events) assertEq(e.length, 0, `unexpected events ${canon(e)}`)
+  for (const w of ws) for (const e of w.events) assertEq(e.length, 0, `unexpected events ${JSON.stringify(e)}`)
+}
+
+// rawJoin opens a vsn 1.0.0 socket and joins `topic` with the given postgres_changes bindings; raw collects text frames.
+const rawJoin = async (topic, specs) => {
+  const raw = []
+  const ws = new globalThis.WebSocket(`${wsEndpoint}/websocket?apikey=${PUBLISHABLE_KEY}&vsn=1.0.0`)
+  ws.onmessage = (m) => raw.push(String(m.data))
+  await waitFor(() => ws.readyState === 1, 'raw socket open')
+  ws.send(JSON.stringify({ topic, event: 'phx_join', ref: '1', join_ref: '1', payload: { config: { broadcast: { self: false }, presence: { key: '' }, private: false, postgres_changes: specs } } }))
+  await waitFor(() => raw.some((r) => r.includes('"phx_reply"')), 'raw join reply')
+  return { raw, ws }
 }
 
 await step('postgres_changes INSERT via REST insert', async () => {
@@ -369,9 +379,9 @@ await step('postgres_changes INSERT via REST insert', async () => {
   assertEq(p.eventType, 'INSERT')
   assertEq(p.schema, 'public')
   assertEq(p.table, 'rt_full')
-  assertEq(canon(p.new), canon({ id: row.id, title: 'ins', n: 1 }))
-  assertEq(canon(p.old), '{}')
-  assertEq(canon(p.errors), 'null')
+  deepEqual(p.new, { id: row.id, title: 'ins', n: 1 })
+  deepEqual(p.old, {})
+  deepEqual(p.errors, null)
   assert(!Number.isNaN(Date.parse(p.commit_timestamp)), `commit_timestamp ${p.commit_timestamp}`)
   assert(Date.now() - Date.parse(p.commit_timestamp) < 60000, 'commit_timestamp is recent')
   await closeAll()
@@ -384,8 +394,8 @@ await step('postgres_changes UPDATE old has pk only', async () => {
   must(await a.from('rt_basic').update({ title: 'after' }).eq('id', row.id).select())
   const [p] = await eventsOf(w)
   assertEq(p.eventType, 'UPDATE')
-  assertEq(canon(p.new), canon({ id: row.id, title: 'after' }))
-  assertEq(canon(p.old), canon({ id: row.id }))
+  deepEqual(p.new, { id: row.id, title: 'after' })
+  deepEqual(p.old, { id: row.id })
   await closeAll()
 })
 
@@ -395,8 +405,8 @@ await step('postgres_changes UPDATE old full with old: full', async () => {
   const row = must(await a.from('rt_full').insert({ title: 'before', n: 1 }).select().single())
   must(await a.from('rt_full').update({ title: 'after', n: 2 }).eq('id', row.id).select())
   const [p] = await eventsOf(w)
-  assertEq(canon(p.new), canon({ id: row.id, title: 'after', n: 2 }))
-  assertEq(canon(p.old), canon({ id: row.id, title: 'before', n: 1 }))
+  deepEqual(p.new, { id: row.id, title: 'after', n: 2 })
+  deepEqual(p.old, { id: row.id, title: 'before', n: 1 })
   await closeAll()
 })
 
@@ -418,8 +428,21 @@ await step('postgres_changes DELETE on RLS table old is pk only', async () => {
   must(await admin().from('rt_items').delete().eq('id', row.id).select())
   const [p] = await eventsOf(w)
   assertEq(p.eventType, 'DELETE')
-  assertEq(canon(p.old), canon({ id: row.id }))
-  assertEq(canon(p.new), '{}')
+  deepEqual(p.old, { id: row.id })
+  deepEqual(p.new, {})
+  await closeAll()
+})
+
+await step('postgres_changes DELETE filter on non-PK column of RLS table does not fire', async () => {
+  const { a } = await bootUsers()
+  const byTitle = await watch(a.sb, [PC('rt_items', 'DELETE', { filter: 'title=eq.secret-title' })])
+  const adm = admin()
+  const row = must(await adm.from('rt_items').insert({ title: 'secret-title', owner_id: a.id }).select().single())
+  const byId = await watch(a.sb, [PC('rt_items', 'DELETE', { filter: `id=eq.${row.id}` })])
+  must(await adm.from('rt_items').delete().eq('id', row.id).select())
+  const [p] = await eventsOf(byId)
+  deepEqual(p.old, { id: row.id })
+  await expectQuiet(byTitle)
   await closeAll()
 })
 
@@ -432,9 +455,9 @@ await step('postgres_changes filter eq/in/neq', async () => {
   const ns = (w) => w.events[0].map((p) => p.new.n).sort()
   await waitFor(() => inn.events[0].length === 2 && neq.events[0].length === 2 && eq.events[0].length === 1, 'filtered events')
   await sleep(QUIET_MS)
-  assertEq(canon(ns(eq)), '[2]')
-  assertEq(canon(ns(inn)), '[1,3]')
-  assertEq(canon(ns(neq)), '[1,3]')
+  deepEqual(ns(eq), [2])
+  deepEqual(ns(inn), [1,3])
+  deepEqual(ns(neq), [1,3])
   await closeAll()
 })
 
@@ -447,7 +470,7 @@ await step("postgres_changes event '*' receives all three", async () => {
   await eventsOf(w, 0, 3)
   await sleep(300)
   assertEq(w.events[0].map((p) => p.eventType).join(','), 'INSERT,UPDATE,DELETE')
-  assertEq(canon(w.events[0][2].old), canon({ id: row.id, title: 'star', n: 2 }))
+  deepEqual(w.events[0][2].old, { id: row.id, title: 'star', n: 2 })
   await closeAll()
 })
 
@@ -482,8 +505,8 @@ await step("postgres_changes RLS hides other user's rows", async () => {
   await eventsOf(wa)
   await eventsOf(wb)
   await sleep(QUIET_MS)
-  assertEq(canon(wa.events[0].map((p) => p.new.title)), '["for-a"]')
-  assertEq(canon(wb.events[0].map((p) => p.new.title)), '["for-b"]')
+  deepEqual(wa.events[0].map((p) => p.new.title), ["for-a"])
+  deepEqual(wb.events[0].map((p) => p.new.title), ["for-b"])
   await closeAll()
 })
 
@@ -534,7 +557,7 @@ await step('postgres_changes too many changes -> system error', async () => {
   must(await admin().from('rt_full').insert(Array.from({ length: 10 }, (_, i) => ({ title: 'bulk', n: i }))))
   await waitFor(() => w.pcSystem('error').length > 0, 'TooManyChanges system error')
   const m = w.pcSystem('error')[0].message
-  assert(/^TooManyChanges: 6 changes in one transaction exceed max_changes_per_tx \(5\); refetch$/.test(m), m)
+  assert(/^TooManyChanges: more than 5 changes in one transaction exceed max_changes_per_tx \(5\); refetch$/.test(m), m)
   assertEq(w.events[0].length, 0, 'no partial inserts delivered')
   must(await admin().from('rt_full').insert({ title: 'small', n: 1 }))
   const [p] = await eventsOf(w)
@@ -562,8 +585,8 @@ await step('postgres_changes same filter different select gets two payload shape
   const row = must(await admin().from('rt_full').insert({ title: 'shape', n: 7 }).select().single())
   const [narrow] = await eventsOf(w, 0)
   const [wide] = await eventsOf(w, 1)
-  assertEq(canon(narrow.new), canon({ id: row.id }))
-  assertEq(canon(wide.new), canon({ id: row.id, title: 'shape', n: 7 }))
+  deepEqual(narrow.new, { id: row.id })
+  deepEqual(wide.new, { id: row.id, title: 'shape', n: 7 })
   await closeAll()
 })
 
@@ -575,7 +598,7 @@ await step('postgres_changes DELETE filter on non-PK column does not fire with o
   const byId = await watch(sb, [PC('rt_basic', 'DELETE', { filter: `id=eq.${row.id}` })])
   must(await a.from('rt_basic').delete().eq('id', row.id).select())
   const [p] = await eventsOf(byId)
-  assertEq(canon(p.old), canon({ id: row.id }))
+  deepEqual(p.old, { id: row.id })
   await expectQuiet(byTitle)
   await closeAll()
 })
@@ -583,21 +606,24 @@ await step('postgres_changes DELETE filter on non-PK column does not fire with o
 await step('postgres_changes vsn 1.0.0 postgres_changes', async () => {
   const rt = rawClient({ params: { apikey: PUBLISHABLE_KEY }, vsn: '1.0.0' }).realtime
   const w = await watch({ channel: (n, o) => rt.channel(n, o) }, [PC('rt_basic', 'INSERT')])
+  const { raw, ws } = await rawJoin('realtime:raw-v1', [PC('rt_basic', 'INSERT')])
   const row = must(await admin().from('rt_basic').insert({ title: 'v1' }).select().single())
   const [p] = await eventsOf(w)
-  assertEq(canon(p.new), canon({ id: row.id, title: 'v1' }))
+  const frame = JSON.parse(await waitFor(() => raw.find((r) => r.includes('"postgres_changes"') && r.includes('"columns"')), 'raw v1 change frame'))
+  assert(!Array.isArray(frame), 'v1 frame is an object, not a v2 array')
+  assertEq(frame.topic, 'realtime:raw-v1')
+  assertEq(frame.event, 'postgres_changes')
+  assertEq(frame.payload.data.type, 'INSERT')
+  assertEq(frame.payload.data.record.id, row.id)
+  ws.close()
+  deepEqual(p.new, { id: row.id, title: 'v1' })
   assertEq(p.eventType, 'INSERT')
   await closeAll()
 })
 
 await step('postgres_changes types round-trip', async () => {
   const w = await watch(newClient(), [PC('rt_types', 'INSERT')])
-  const raw = []
-  const ws = new globalThis.WebSocket(`${wsEndpoint}/websocket?apikey=${PUBLISHABLE_KEY}&vsn=1.0.0`)
-  ws.onmessage = (m) => raw.push(String(m.data))
-  await waitFor(() => ws.readyState === 1, 'raw socket open')
-  ws.send(JSON.stringify({ topic: 'realtime:raw-types', event: 'phx_join', ref: '1', join_ref: '1', payload: { config: { broadcast: { self: false }, presence: { key: '' }, private: false, postgres_changes: [PC('rt_types', 'INSERT')] } } }))
-  await waitFor(() => raw.some((r) => r.includes('"phx_reply"')), 'raw join reply')
+  const { raw, ws } = await rawJoin('realtime:raw-types', [PC('rt_types', 'INSERT')])
   const rowId = Math.floor(Math.random() * 1e9)
   const uid = '3f2b8a1e-5d4c-4b6a-9e0f-1a2b3c4d5e6f'
   must(await admin().from('rt_types').insert({
@@ -611,13 +637,13 @@ await step('postgres_changes types round-trip', async () => {
   assertEq(p.new.flag, true)
   assertEq(p.new.uid, uid)
   assertEq(new Date(p.new.ts).toISOString(), '2026-12-12T10:11:12.345Z')
-  assertEq(canon(p.new.doc), canon({ a: [1, { b: null }] }))
-  assertEq(canon(p.new.tags), canon(['x', 'y z']))
+  deepEqual(p.new.doc, { a: [1, { b: null }] })
+  deepEqual(p.new.tags, ['x', 'y z'])
   assertEq(p.new.nothing, null)
   const frame = await waitFor(() => raw.find((r) => r.includes('"postgres_changes"') && r.includes('"columns"')), 'raw change frame')
   assert(frame.includes('"big":9007199254740993'), `wire keeps int8 exact: ${frame}`)
   const cols = Object.fromEntries(JSON.parse(frame).payload.data.columns.map((c) => [c.name, c.type]))
-  assertEq(canon(cols), canon({ id: 'int8', big: 'int8', num: 'numeric', flag: 'bool', uid: 'uuid', ts: 'timestamptz', doc: 'jsonb', tags: '_text', nothing: 'text' }))
+  deepEqual(cols, { id: 'int8', big: 'int8', num: 'numeric', flag: 'bool', uid: 'uuid', ts: 'timestamptz', doc: 'jsonb', tags: '_text', nothing: 'text' })
   ws.close()
   await closeAll()
 })

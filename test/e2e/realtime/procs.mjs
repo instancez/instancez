@@ -21,7 +21,7 @@ export const HOST = 'localhost'
 export const HOST_B = 'hostb.test'
 
 // freePorts holds all listeners open at once so the returned ports are distinct.
-const freePorts = async (n) => {
+export const freePorts = async (n) => {
   const servers = await Promise.all(
     Array.from({ length: n }, () => new Promise((resolve, reject) => {
       const s = net.createServer()
