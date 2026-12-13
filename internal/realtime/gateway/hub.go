@@ -179,7 +179,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "Gateway draining")
 		return
 	}
-	host, err := realtime.NormalizeHost(r.Host)
+	host, err := h.cfg.Hosts.Normalize(r.Host)
 	if err != nil || !h.cfg.Hosts.Allow(host) {
 		h.metrics.Inc("instancez_realtime_messages_dropped_total", "unknown_host")
 		h.log.Warn("rejecting unknown host", "host", trunc(r.Host), "reason", "unknown_host")
@@ -413,7 +413,7 @@ func (h *Hub) Send(ctx context.Context, _ string, b realtime.Batch) (realtime.Se
 	if err := realtime.CheckVersion(b.V); err != nil {
 		return realtime.SendResp{}, err
 	}
-	host, err := realtime.NormalizeHost(b.Host)
+	host, err := h.cfg.Hosts.Normalize(b.Host)
 	if err != nil {
 		return realtime.SendResp{}, err
 	}

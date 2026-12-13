@@ -98,3 +98,33 @@ func TestSendSpanRecordsError(t *testing.T) {
 		t.Error("failed send must mark the span as error")
 	}
 }
+
+func TestErrorSpanKeepsTypeNotText(t *testing.T) {
+	r := recorder()
+	eng := New(Deps{Remote: &fakeSender{err: errors.New("leaky-error-text")}})
+	ctx := WithHost(context.Background(), "h.example.com")
+	_, _ = eng.Route(ctx, "", []RoutedMsg{{Event: "broadcast", To: []Target{{Recipient: realtime.Recipient{Conn: "c1"}, GatewayID: "gw8", URL: "http://gw8:1"}}}})
+	for _, s := range r.Ended() {
+		if s.Name() != "realtime.send" || attrs(s)["server.address"] != "gw8:1" {
+			continue
+		}
+		if len(s.Events()) != 0 || s.Status().Description == "leaky-error-text" || attrs(s)["error.type"] != "*errors.errorString" {
+			t.Errorf("span leaks error text: events=%v status=%v attrs=%v", s.Events(), s.Status(), attrs(s))
+		}
+		return
+	}
+	t.Fatal("no send span")
+}
+
+func TestUnknownClientEventIsBoundedInSpanName(t *testing.T) {
+	r := recorder()
+	f := newFix(t)
+	_, _ = f.e.Event(context.Background(), frameEv("frame", testPK, "evil_event_8f3a", "realtime:r", "1", "2", nil))
+	if span(r, "realtime.event evil_event_8f3a") != nil {
+		t.Fatal("client event name leaked into span name")
+	}
+	s := span(r, "realtime.event other")
+	if s == nil || attrs(s)["rpc.method"] != "other" {
+		t.Fatalf("want bounded span, got %v", s)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -27,7 +28,9 @@ type Server struct {
 	db         domain.Database
 	devMode    bool
 	realtime   *RealtimeDeps
+	leaseMu    sync.Mutex
 	stopLeases func()
+	shutDown   bool
 }
 
 // ServerDeps holds all dependencies for the HTTP server.
@@ -200,7 +203,7 @@ func (s *Server) Start() error {
 		handler = otelhttp.NewHandler(handler, "instancez.http")
 	}
 	s.httpServer = buildHTTPServer(s.cfg.Server.Port, handler)
-	s.stopLeases = s.realtime.startLeases()
+	s.beginLeases()
 
 	// In dev the human banner already prints the API URL, so keep this to the
 	// debug stream; in prod it's part of the single JSON startup record.
@@ -215,11 +218,24 @@ func (s *Server) Start() error {
 	return nil
 }
 
+// beginLeases starts the in-process hub's lease loop unless Shutdown already ran.
+func (s *Server) beginLeases() {
+	s.leaseMu.Lock()
+	defer s.leaseMu.Unlock()
+	if !s.shutDown {
+		s.stopLeases = s.realtime.startLeases()
+	}
+}
+
 // Shutdown gracefully stops the server.
 func (s *Server) Shutdown(ctx context.Context) error {
+	s.leaseMu.Lock()
+	s.shutDown = true
 	if s.stopLeases != nil {
 		s.stopLeases()
+		s.stopLeases = nil
 	}
+	s.leaseMu.Unlock()
 	s.realtime.drain(ctx)
 	if s.httpServer == nil {
 		return nil

@@ -53,17 +53,19 @@ func (e *Engine) MaybeMaintain(ctx context.Context) {
 	}
 }
 
-func (e *Engine) sweep(ctx context.Context, callerGW string) {
-	if _, err := e.reap(ctx, callerGW, reapQuery{sql: sqlDeadRows, rest: []any{""}}); err != nil {
+// sweep returns how many rows it reaped.
+func (e *Engine) sweep(ctx context.Context, callerGW string) int {
+	n, err := e.reap(ctx, callerGW, reapQuery{sql: sqlDeadRows, rest: []any{""}})
+	if err != nil {
 		e.d.Logger.Warn("realtime sweep failed", "host", hostOf(ctx), "err", err)
 	}
 	rows, err := e.query(ctx, sqlExpireGateways)
 	if err != nil {
 		e.d.Logger.Warn("realtime gateway expiry failed", "host", hostOf(ctx), "err", err)
-		return
+		return n
 	}
 	if len(rows) == 0 {
-		return
+		return n
 	}
 	e.d.Metrics.Add("instancez_realtime_gateway_leases_expired_total", int64(len(rows)))
 	e.mu.Lock()
@@ -71,6 +73,7 @@ func (e *Engine) sweep(ctx context.Context, callerGW string) {
 		delete(e.boots, str(r["id"]))
 	}
 	e.mu.Unlock()
+	return n
 }
 
 func (e *Engine) execCount(ctx context.Context, sql string, args ...any) (n int64, err error) {

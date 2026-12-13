@@ -84,7 +84,7 @@ func (e *Engine) Event(ctx context.Context, ev realtime.Event) (realtime.Result,
 	if ev.Frame != nil {
 		method, topic = ev.Frame.Event, ev.Frame.Topic
 	}
-	ctx, span := realtime.StartSpan(ctx, "realtime.event "+method, trace.SpanKindServer, realtime.MessagingAttrs(method, topic)...)
+	ctx, span := realtime.StartSpan(ctx, "realtime.event "+realtime.BoundedEvent(method), trace.SpanKindServer, realtime.MessagingAttrs(method, topic)...)
 	res, err := e.event(ctx, ev)
 	outcome := "ok"
 	switch {

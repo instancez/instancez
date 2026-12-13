@@ -36,7 +36,6 @@ type RealtimeDeps struct {
 	Secret         string
 	PreviousSecret string
 	Enabled        bool
-	GatewayURL     string
 }
 
 // NewRealtimeFromEnv reads the INSTANCEZ_REALTIME_* env and builds the engine and, when no remote gateway is declared, the in-process hub.
@@ -60,11 +59,11 @@ func NewRealtimeFromEnv(_ context.Context, getenv func(string) string, db domain
 		Enabled:        true,
 		Secret:         getenv("INSTANCEZ_REALTIME_GATEWAY_SECRET"),
 		PreviousSecret: getenv("INSTANCEZ_REALTIME_GATEWAY_SECRET_PREVIOUS"),
-		GatewayURL:     strings.TrimSpace(getenv("INSTANCEZ_REALTIME_GATEWAY_URL")),
 	}
-	if rd.GatewayURL != "" {
-		if u, err := url.Parse(rd.GatewayURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return nil, fmt.Errorf("INSTANCEZ_REALTIME_GATEWAY_URL: want an http(s) URL, got %q", rd.GatewayURL)
+	gatewayURL := strings.TrimSpace(getenv("INSTANCEZ_REALTIME_GATEWAY_URL"))
+	if gatewayURL != "" {
+		if u, err := url.Parse(gatewayURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return nil, fmt.Errorf("INSTANCEZ_REALTIME_GATEWAY_URL: want an http(s) URL, got %q", gatewayURL)
 		}
 	}
 	if logger == nil {
@@ -74,7 +73,8 @@ func NewRealtimeFromEnv(_ context.Context, getenv func(string) string, db domain
 		DB: db, Keys: keys, Config: cfg, Caps: caps, Logger: logger, Metrics: realtime.Default,
 		Remote: remoteSender(rd.Secret, logger),
 	}
-	if rd.GatewayURL != "" {
+	if gatewayURL != "" {
+		logger.Info("realtime gateway is remote", "url", gatewayURL)
 		rd.Engine = engine.New(deps)
 		return rd, nil
 	}
@@ -89,7 +89,7 @@ func NewRealtimeFromEnv(_ context.Context, getenv func(string) string, db domain
 	ref := realtime.GatewayRef{ID: "gw-" + realtime.NewConnID(), Boot: realtime.NewBoot(), URL: advertise + "/realtime/v1/_send"}
 	up := &localUpstream{}
 	rd.Hub = gateway.NewHub(gateway.Config{
-		Ref: ref, Upstream: up, Hosts: realtime.HostPolicy{Open: true}, Logger: logger, Metrics: realtime.Default,
+		Ref: ref, Upstream: up, Hosts: realtime.HostPolicy{Open: true, Loose: true}, Logger: logger, Metrics: realtime.Default,
 	})
 	deps.Local, deps.LocalSender = ref, rd.Hub
 	rd.Engine = engine.New(deps)
@@ -115,14 +115,13 @@ func remoteSender(secret string, logger *slog.Logger) realtime.Sender {
 	return &noSecretSender{logger: logger}
 }
 
-// noSecretSender fails cross-replica sends when no gateway secret is configured.
+// noSecretSender fails cross-replica sends when no gateway secret is configured; the engine counts the error.
 type noSecretSender struct {
 	logger  *slog.Logger
 	lastLog atomic.Int64
 }
 
 func (s *noSecretSender) Send(context.Context, string, realtime.Batch) (realtime.SendResp, error) {
-	realtime.Default.Inc("instancez_realtime_send_errors_total", "unauthorized")
 	now := time.Now().UnixNano()
 	if last := s.lastLog.Load(); now-last >= noSecretLogEvery && s.lastLog.CompareAndSwap(last, now) {
 		s.logger.Error("realtime send to another gateway needs INSTANCEZ_REALTIME_GATEWAY_SECRET", "reason", "unauthorized")
@@ -198,7 +197,7 @@ func (r *RealtimeDeps) mount(root *gin.RouterGroup, logger *slog.Logger) {
 	}
 }
 
-// readContract decodes the body into dst and validates the version and host; it answers 400 itself on failure.
+// readContract decodes the body into dst and validates the host; the version is checked downstream.
 func readContract(c *gin.Context, dst any, host *string) bool {
 	raw, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, maxRealtimeBody))
 	if err != nil {
@@ -214,13 +213,7 @@ func readContract(c *gin.Context, dst any, host *string) bool {
 		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "bad request"})
 		return false
 	}
-	var head struct{ V int }
-	_ = json.Unmarshal(raw, &head)
-	if err := realtime.CheckVersion(head.V); err != nil {
-		abortVersion(c)
-		return false
-	}
-	h, err := realtime.NormalizeHost(*host)
+	h, err := realtime.NormalizeServeHost(*host)
 	if err != nil {
 		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "invalid host"})
 		return false
@@ -239,7 +232,7 @@ func respond(c *gin.Context, logger *slog.Logger, what, host string, res any, er
 	case errors.Is(err, realtime.ErrContractVersion):
 		abortVersion(c)
 	case err != nil:
-		logger.Warn("realtime "+what+" failed", "host", host, "reason", "engine_error")
+		logger.Warn("realtime "+what+" failed", "host", host, "reason", "engine_error", "error_type", fmt.Sprintf("%T", err))
 		c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
 	default:
 		c.JSON(http.StatusOK, res)

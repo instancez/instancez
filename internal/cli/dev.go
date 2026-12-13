@@ -200,17 +200,15 @@ func runDev(opts devOptions) error {
 	// below) so handlers see live engine state once Start has run; before
 	// Start they fall back to nil/cfg.
 	var engine *app.Engine
-	realtimeDeps, err := instancezhttp.NewRealtimeFromEnv(ctx, os.Getenv, authDB, km, func() *domain.Config {
+	liveCfg := func() *domain.Config {
 		if engine == nil {
 			return cfg
 		}
 		return engine.Config()
-	}, logger)
+	}
+	realtimeDeps, err := instancezhttp.NewRealtimeFromEnv(ctx, os.Getenv, authDB, km, liveCfg, logger)
 	if err != nil {
 		return err
-	}
-	if realtimeDeps.GatewayURL != "" {
-		logger.Info("realtime gateway is remote", "url", realtimeDeps.GatewayURL)
 	}
 	httpServer := instancezhttp.NewServer(instancezhttp.ServerDeps{
 		Config:          cfg,
@@ -234,12 +232,7 @@ func runDev(opts devOptions) error {
 			}
 			return engine.Drift()
 		},
-		ConfigFn: func() *domain.Config {
-			if engine == nil {
-				return cfg
-			}
-			return engine.Config()
-		},
+		ConfigFn: liveCfg,
 		UpdateConfigFn: func(c *domain.Config) {
 			if engine != nil {
 				engine.SetConfig(c)

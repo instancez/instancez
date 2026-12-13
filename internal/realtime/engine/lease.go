@@ -55,7 +55,7 @@ func (e *Engine) lease(ctx context.Context, r realtime.LeaseReq) (int, realtime.
 		return swept, realtime.LeaseResp{}, err
 	}
 	e.markSwept()
-	e.sweep(ctx, gw.ID)
+	swept += e.sweep(ctx, gw.ID)
 	e.MaybeMaintain(ctx)
 	return swept, resp, nil
 }

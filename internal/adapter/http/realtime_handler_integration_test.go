@@ -131,16 +131,3 @@ func TestTwoServeReplicasInProcessCrossDelivery(t *testing.T) {
 		})
 	}
 }
-
-func sendErrors(reason string) int {
-	var sb strings.Builder
-	realtime.Default.WriteProm(&sb)
-	for _, l := range strings.Split(sb.String(), "\n") {
-		if strings.HasPrefix(l, `instancez_realtime_send_errors_total{reason="`+reason+`"}`) {
-			var n int
-			_, _ = fmt.Sscanf(l[strings.LastIndex(l, " ")+1:], "%d", &n)
-			return n
-		}
-	}
-	return 0
-}

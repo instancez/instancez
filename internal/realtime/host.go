@@ -47,6 +47,72 @@ func NormalizeHost(h string) (string, error) {
 	return h, nil
 }
 
+// NormalizeServeHost is the loose form for hosts serve never dials: it also accepts IP literals, bracketed v6 and ports.
+func NormalizeServeHost(h string) (string, error) {
+	for i := 0; i < len(h); i++ {
+		if h[i] >= 0x80 {
+			return "", errBadHost
+		}
+	}
+	h = strings.ToLower(h)
+	var port string
+	switch {
+	case strings.HasPrefix(h, "["):
+		end := strings.IndexByte(h, ']')
+		if end < 0 {
+			return "", errBadHost
+		}
+		rest := h[end+1:]
+		h = h[1:end]
+		if a, err := netip.ParseAddr(h); err != nil || !a.Is6() {
+			return "", errBadHost
+		}
+		if rest != "" {
+			if rest[0] != ':' {
+				return "", errBadHost
+			}
+			port = rest[1:]
+			if !validPort(port) {
+				return "", errBadHost
+			}
+		}
+	default:
+		if _, err := netip.ParseAddr(h); err != nil {
+			if strings.Count(h, ":") > 1 {
+				return "", errBadHost
+			}
+			if i := strings.LastIndexByte(h, ':'); i >= 0 {
+				if !validPort(h[i+1:]) {
+					return "", errBadHost
+				}
+				h = h[:i]
+			}
+		}
+	}
+	if a, err := netip.ParseAddr(h); err == nil {
+		return a.String(), nil
+	}
+	h = strings.TrimSuffix(h, ".")
+	if h == "" || len(h) > 253 {
+		return "", errBadHost
+	}
+	labels := strings.Split(h, ".")
+	for _, l := range labels {
+		if !validLabel(l) {
+			return "", errBadHost
+		}
+	}
+	if allDigits(labels[len(labels)-1]) {
+		return "", errBadHost
+	}
+	return h, nil
+}
+
+func validPort(p string) bool {
+	n, err := strconv.ParseUint(p, 10, 16)
+	return err == nil && n != 0 && p[0] != '0'
+}
+
 func validLabel(l string) bool {
 	if l == "" || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
 		return false
@@ -74,6 +140,7 @@ type HostPolicy struct {
 	Suffixes, Exact []string
 	Single          string
 	Open            bool // any valid host; only for a fixed upstream with no allowlist
+	Loose           bool // validate with NormalizeServeHost; for in-process hubs that never dial the host
 }
 
 // NewHostPolicy normalizes entries and errors on any invalid one.
@@ -103,8 +170,16 @@ func NewHostPolicy(suffixes, exact []string, single string) (HostPolicy, error) 
 	return p, nil
 }
 
+// Normalize validates host with the policy's strictness.
+func (p HostPolicy) Normalize(host string) (string, error) {
+	if p.Loose {
+		return NormalizeServeHost(host)
+	}
+	return NormalizeHost(host)
+}
+
 func (p HostPolicy) Allow(host string) bool {
-	h, err := NormalizeHost(host)
+	h, err := p.Normalize(host)
 	if err != nil {
 		return false
 	}

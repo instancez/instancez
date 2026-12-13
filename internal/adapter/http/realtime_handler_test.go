@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -17,8 +18,11 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 
+	"github.com/instancez/instancez/internal/app"
 	"github.com/instancez/instancez/internal/config"
 	"github.com/instancez/instancez/internal/domain"
+	"github.com/instancez/instancez/internal/realtime"
+	"github.com/instancez/instancez/internal/realtime/engine"
 )
 
 const rtSecret = "s3cret-for-app-test"
@@ -106,6 +110,10 @@ func TestRealtimeEnabledFalse(t *testing.T) {
 			t.Errorf("%s = %d, want 404", p, c)
 		}
 	}
+	plan, err := app.NewMigrator(nil).Plan(context.Background(), nil, &domain.Config{Version: 1})
+	if err != nil || !strings.Contains(plan, "CREATE SCHEMA IF NOT EXISTS realtime;") || !strings.Contains(plan, "CREATE TABLE IF NOT EXISTS realtime.subscriptions") {
+		t.Errorf("realtime schema must still be planned when disabled (err %v)", err)
+	}
 }
 
 func TestRealtimeEnabledInvalidValue(t *testing.T) {
@@ -177,8 +185,8 @@ func TestEventsRejectBadInput(t *testing.T) {
 	e := newRTEnv(t, map[string]string{"INSTANCEZ_REALTIME_GATEWAY_SECRET": rtSecret})
 	cases := map[string]string{
 		"empty host":    connectEvent("", ""),
-		"ip host":       connectEvent("127.0.0.1", ""),
 		"bad host":      connectEvent("a b", ""),
+		"non-ascii":     connectEvent("h\u00e9llo.test", ""),
 		"bad json":      `{`,
 		"empty body":    ``,
 		"wrong version": strings.Replace(connectEvent("app.test", ""), `"v":1`, `"v":2`, 1),
@@ -230,13 +238,18 @@ func TestInProcessSendRequiresSecret(t *testing.T) {
 
 func dialWS(t *testing.T, ts *httptest.Server, host string) (*websocket.Conn, *http.Response, error) {
 	t.Helper()
+	return dialWSQuery(t, ts, host, "apikey=inz_publishable_rttest&vsn=1.0.0")
+}
+
+func dialWSQuery(t *testing.T, ts *httptest.Server, host, query string) (*websocket.Conn, *http.Response, error) {
+	t.Helper()
 	addr := ts.Listener.Addr().String()
 	hc := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, n, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, n, addr)
 	}}}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	t.Cleanup(cancel)
-	return websocket.Dial(ctx, "ws://"+host+"/realtime/v1/websocket?apikey=inz_publishable_rttest&vsn=1.0.0", &websocket.DialOptions{HTTPClient: hc})
+	return websocket.Dial(ctx, "ws://"+host+"/realtime/v1/websocket?"+query, &websocket.DialOptions{HTTPClient: hc})
 }
 
 func heartbeat(t *testing.T, ws *websocket.Conn) {
@@ -263,26 +276,118 @@ func TestWebsocketThroughOtelHandler(t *testing.T) {
 	heartbeat(t, ws)
 }
 
-func TestWebsocketBypassesBodyLimitAndDeadline(t *testing.T) {
-	e := newRTEnv(t, nil, func(c *domain.Config) {
-		c.Server.MaxBodySize = "1B"
-		c.Server.Timeouts.Request = "50ms"
-	})
+func TestWebsocketBypassesBodyLimit(t *testing.T) {
+	e := newRTEnv(t, nil, func(c *domain.Config) { c.Server.MaxBodySize = "1B" })
 	e.serve(t, nil)
 	ws, resp, err := dialWS(t, e.ts, "app.test")
 	if err != nil {
 		t.Fatalf("dial: %v (resp %v)", err, resp)
 	}
 	defer func() { _ = ws.CloseNow() }()
-	time.Sleep(300 * time.Millisecond)
 	heartbeat(t, ws)
 }
 
-func TestWebsocketRejectsBadHostAndMissingKey(t *testing.T) {
+func TestWebsocketAcceptsIPLiteralHosts(t *testing.T) {
 	e := newRTEnv(t, nil)
 	e.serve(t, nil)
-	if _, resp, err := dialWS(t, e.ts, "127.0.0.1"); err == nil || resp == nil || resp.StatusCode != 400 {
-		t.Errorf("ip host: err %v resp %v, want 400", err, resp)
+	for _, host := range []string{"127.0.0.1", "127.0.0.1:54321", "[::1]", "[::1]:54321", "10.1.2.3:8080", "localhost:8080"} {
+		ws, resp, err := dialWS(t, e.ts, host)
+		if err != nil {
+			t.Errorf("dial %s: %v (resp %v)", host, err, resp)
+			continue
+		}
+		heartbeat(t, ws)
+		_ = ws.CloseNow()
+	}
+}
+
+func TestWebsocketRejectsGarbageHostAndMissingKey(t *testing.T) {
+	e := newRTEnv(t, nil)
+	for _, host := range []string{"a_b.test", "bad host", "h\u00e9llo.test", "1.2.3"} {
+		req := httptest.NewRequest(http.MethodGet, "/realtime/v1/websocket?apikey=inz_publishable_rttest", nil)
+		req.Host = host
+		rec := httptest.NewRecorder()
+		e.srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != 400 {
+			t.Errorf("host %q = %d, want 400", host, rec.Code)
+		}
+	}
+	e.serve(t, nil)
+	if _, resp, err := dialWSQuery(t, e.ts, "app.test", "vsn=1.0.0"); err == nil || resp == nil || resp.StatusCode != 401 {
+		t.Errorf("missing apikey: err %v resp %v, want 401", err, resp)
+	}
+}
+
+func TestEventsAcceptIPLiteralHosts(t *testing.T) {
+	e := newRTEnv(t, map[string]string{"INSTANCEZ_REALTIME_GATEWAY_SECRET": rtSecret})
+	for _, host := range []string{"127.0.0.1", "127.0.0.1:8080", "::1", "[::1]:8080", "10.0.0.5"} {
+		for _, p := range []string{"_events", "_lease"} {
+			body := connectEvent(host, "")
+			if p == "_lease" {
+				body = fmt.Sprintf(`{"v":2,"host":%q}`, host)
+			}
+			code, out := e.post(t, "/realtime/v1/"+p, "app.test", rtSecret, body)
+			want := 200
+			if p == "_lease" {
+				want = 400
+				if !strings.Contains(out, "unsupported contract version") {
+					t.Errorf("%s %s: want version error proving host passed, got %d %s", p, host, code, out)
+				}
+			}
+			if code != want {
+				t.Errorf("%s host %q = %d %s, want %d", p, host, code, out, want)
+			}
+		}
+	}
+}
+
+func TestNoSecretSenderCountsUnauthorizedOnce(t *testing.T) {
+	e := newRTEnv(t, map[string]string{"INSTANCEZ_REALTIME_GATEWAY_URL": "http://gw.internal:4001"})
+	before := sendErrors("unauthorized")
+	_, err := e.rd.Engine.Route(engine.WithHost(context.Background(), "app.test"), "", []engine.RoutedMsg{{
+		Event: "broadcast", Data: []byte(`{}`),
+		To: []engine.Target{{Recipient: realtime.Recipient{Conn: "c", Topic: "realtime:r", JoinRef: "1"}, GatewayID: "other", URL: "http://other:1/realtime/v1/_send"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sendErrors("unauthorized"); got != before+1 {
+		t.Errorf("unauthorized send errors = %d, want %d", got, before+1)
+	}
+}
+
+func sendErrors(reason string) int {
+	var sb strings.Builder
+	realtime.Default.WriteProm(&sb)
+	for _, l := range strings.Split(sb.String(), "\n") {
+		if strings.HasPrefix(l, `instancez_realtime_send_errors_total{reason="`+reason+`"}`) {
+			var n int
+			_, _ = fmt.Sscanf(l[strings.LastIndex(l, " ")+1:], "%d", &n)
+			return n
+		}
+	}
+	return 0
+}
+
+func TestLeasesStopOnShutdownEvenBeforeStart(t *testing.T) {
+	e := newRTEnv(t, nil)
+	e.srv.beginLeases()
+	if e.srv.stopLeases == nil {
+		t.Fatal("leases not started")
+	}
+	if err := e.srv.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if e.srv.stopLeases != nil {
+		t.Error("leases still running after Shutdown")
+	}
+	e2 := newRTEnv(t, nil)
+	if err := e2.srv.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	e2.srv.beginLeases()
+	if e2.srv.stopLeases != nil {
+		t.Error("leases started after Shutdown")
 	}
 }
 

@@ -140,3 +140,52 @@ func TestOpenPolicyAllowsAnyValidHost(t *testing.T) {
 		t.Error("zero policy must deny everything")
 	}
 }
+
+func TestNormalizeServeHost(t *testing.T) {
+	ok := map[string]string{
+		"127.0.0.1":       "127.0.0.1",
+		"127.0.0.1:54321": "127.0.0.1",
+		"10.1.2.3:8080":   "10.1.2.3",
+		"[::1]:8080":      "::1",
+		"[::1]":           "::1",
+		"::1":             "::1",
+		"[FE80::1]:9":     "fe80::1",
+		"LocalHost:8080":  "localhost",
+		"App.Test.":       "app.test",
+		"a.instancez.app": "a.instancez.app",
+	}
+	for in, want := range ok {
+		if got, err := NormalizeServeHost(in); err != nil || got != want {
+			t.Errorf("%q = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	bad := []string{"", ":8080", "127.0.0.1:0", "127.0.0.1:99999", "127.0.0.1:abc", "[::1", "::1]:80", "a b", "héllo.test", "a..b", "-a.test", "a_b.test", "1.2.3", "[127.0.0.1]:80x", strings.Repeat("a", 254)}
+	for _, in := range bad {
+		if got, err := NormalizeServeHost(in); err == nil {
+			t.Errorf("%q accepted as %q", in, got)
+		}
+	}
+}
+
+func TestNormalizeHostStillRejectsIPs(t *testing.T) {
+	for _, in := range []string{"127.0.0.1", "[::1]:80", "10.0.0.1:8080"} {
+		if _, err := NormalizeHost(in); err == nil {
+			t.Errorf("strict NormalizeHost accepted %q", in)
+		}
+	}
+}
+
+func TestLooseHostPolicyAllowsIPs(t *testing.T) {
+	p := HostPolicy{Open: true, Loose: true}
+	for _, h := range []string{"127.0.0.1:80", "[::1]:80", "app.test"} {
+		if !p.Allow(h) {
+			t.Errorf("loose open policy rejected %q", h)
+		}
+	}
+	if p.Allow("héllo.test") || p.Allow("") {
+		t.Error("loose policy accepted garbage")
+	}
+	if (HostPolicy{Open: true}).Allow("127.0.0.1") {
+		t.Error("strict policy must still reject IPs")
+	}
+}
