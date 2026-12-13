@@ -1,0 +1,48 @@
+package engine
+
+const (
+	sqlLockTopics = `SELECT pg_advisory_xact_lock(h) FROM (SELECT DISTINCT hashtextextended(k, 0) AS h FROM unnest($1::text[]) AS k ORDER BY h) s`
+
+	sqlCountOthers = `SELECT count(*)::int AS n FROM realtime.subscriptions WHERE conn_id = $1 AND topic <> $2`
+
+	sqlConnTopics = `SELECT topic, private FROM realtime.subscriptions WHERE conn_id = $1`
+
+	sqlGetSub = `SELECT conn_id, topic, private, join_ref, gateway_id, boot, vsn, role,
+  COALESCE(user_id::text, '') AS user_id, COALESCE(email, '') AS email, claims::text AS claims,
+  extract(epoch FROM token_exp)::bigint AS token_exp, self, ack, presence_enabled
+FROM realtime.subscriptions WHERE conn_id = $1 AND topic = $2`
+
+	sqlBumpBindingGen = `WITH d AS (DELETE FROM realtime.bindings WHERE conn_id = $1 AND topic = ANY($2::text[]) RETURNING schema_name, table_name)
+INSERT INTO realtime.binding_gen (schema_name, table_name)
+SELECT DISTINCT schema_name, table_name FROM d
+ON CONFLICT (schema_name, table_name) DO UPDATE SET gen = realtime.binding_gen.gen + 1`
+
+	sqlDeletePresence = `DELETE FROM realtime.presence WHERE conn_id = $1 AND topic = ANY($2::text[])
+RETURNING topic, key, phx_ref, meta::text AS meta`
+
+	sqlDeleteSubs = `DELETE FROM realtime.subscriptions WHERE conn_id = $1 AND topic = ANY($2::text[])
+RETURNING topic, private, join_ref`
+
+	sqlInsertSub = `INSERT INTO realtime.subscriptions
+  (conn_id, topic, private, join_ref, gateway_id, boot, vsn, role, user_id, email, claims, token_exp,
+   self, ack, presence_enabled, presence_key, can_read, can_write, can_persist, can_presence_read, can_presence_write)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, '')::uuid, NULLIF($10, ''), $11::jsonb, to_timestamp(NULLIF($12::bigint, 0)),
+   $13, $14, $15, NULLIF($16, ''), $17, $18, $19, $20, $21)`
+
+	sqlUpdateIdentity = `UPDATE realtime.subscriptions SET role = $3, user_id = NULLIF($4, '')::uuid, email = NULLIF($5, ''),
+  claims = $6::jsonb, token_exp = to_timestamp(NULLIF($7::bigint, 0)),
+  can_read = $8, can_write = $9, can_persist = $10, can_presence_read = $11, can_presence_write = $12
+WHERE conn_id = $1 AND topic = $2`
+
+	sqlUpsertGateway = `INSERT INTO realtime.gateways (id, boot, url, lease_expires)
+VALUES ($1, $2, $3, now() + interval '60 seconds')
+ON CONFLICT (id) DO UPDATE SET boot = EXCLUDED.boot, url = EXCLUDED.url,
+  lease_expires = greatest(realtime.gateways.lease_expires, EXCLUDED.lease_expires)`
+
+	sqlLiveGateways = `SELECT DISTINCT s.topic, s.private, s.gateway_id, g.url
+FROM realtime.subscriptions s
+JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
+WHERE (s.topic, s.private) IN (SELECT * FROM unnest($1::text[], $2::boolean[]))`
+
+	sqlAuthorize = `SELECT read_ok, write_ok FROM realtime.authorize($1, $2::text[], $3::text[])`
+)

@@ -1,0 +1,91 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/instancez/instancez/internal/domain"
+)
+
+// AuthorizeTopic runs realtime.authorize as the session's own role and rolls the probes back.
+func (e *Engine) AuthorizeTopic(ctx context.Context, s Sub, read, write []string) (readOK, writeOK []bool, err error) {
+	if read == nil {
+		read = []string{}
+	}
+	if write == nil {
+		write = []string{}
+	}
+	err = e.withTx(ctx, s.Session, func(tx domain.Tx) error {
+		row, qerr := tx.QueryRow(ctx, sqlAuthorize, s.SubTopic, read, write)
+		if qerr != nil {
+			return qerr
+		}
+		if row == nil {
+			return fmt.Errorf("realtime.authorize returned no row")
+		}
+		if readOK, qerr = boolList(row["read_ok"], len(read)); qerr != nil {
+			return qerr
+		}
+		writeOK, qerr = boolList(row["write_ok"], len(write))
+		if qerr != nil {
+			return qerr
+		}
+		// Probe rows must never commit.
+		return errProbeRollback
+	})
+	if err == errProbeRollback {
+		err = nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, ok := range append(append([]bool{}, readOK...), writeOK...) {
+		if ok {
+			e.d.Metrics.Inc("instancez_realtime_rls_checks_total", "allow")
+		} else {
+			e.d.Metrics.Inc("instancez_realtime_rls_checks_total", "deny")
+		}
+	}
+	return readOK, writeOK, nil
+}
+
+var errProbeRollback = fmt.Errorf("probe rollback")
+
+func boolList(v any, want int) ([]bool, error) {
+	if v == nil && want == 0 {
+		return nil, nil
+	}
+	items, ok := v.([]any)
+	if !ok || len(items) != want {
+		return nil, fmt.Errorf("realtime.authorize: want %d booleans, got %v", want, v)
+	}
+	out := make([]bool, want)
+	for i, it := range items {
+		out[i], _ = it.(bool)
+	}
+	return out, nil
+}
+
+// channelCaps is the outcome of authorizing one private channel.
+type channelCaps struct{ Read, Write, Persist, PresenceRead, PresenceWrite bool }
+
+func (c channelCaps) canJoin() bool { return c.Read || c.PresenceRead }
+
+// authorizeChannel probes broadcast read, presence read when enabled, and the three write extensions.
+func (e *Engine) authorizeChannel(ctx context.Context, s Sub, presenceEnabled bool) (channelCaps, error) {
+	read := []string{"broadcast"}
+	if presenceEnabled {
+		read = append(read, "presence")
+	}
+	r, w, err := e.AuthorizeTopic(ctx, s, read, []string{"broadcast", "presence", "persistence"})
+	if err != nil {
+		return channelCaps{}, err
+	}
+	c := channelCaps{Read: r[0], Write: w[0], PresenceWrite: w[1], Persist: w[2]}
+	if presenceEnabled {
+		c.PresenceRead = r[1]
+	}
+	return c, nil
+}
+
+var publicCaps = channelCaps{Read: true, Write: true, PresenceRead: true, PresenceWrite: true}
