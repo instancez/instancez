@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
+	"slices"
 	"strconv"
 	"unicode/utf8"
 
@@ -39,11 +39,9 @@ WHERE (s.topic, s.private) IN (SELECT * FROM unnest($1::text[], $2::boolean[])) 
 // ErrInvalidTTL is a persist ttl outside 1..259200 seconds or not an integer.
 var ErrInvalidTTL = errors.New("persist ttl must be a positive integer of seconds from 1 to 259200")
 
-var intLiteral = regexp.MustCompile(`^-?[0-9]+$`)
-
 // ParsePersist reads meta.persist: true, {} and {ttl:null} mean the 72 h maximum.
 func ParsePersist(meta json.RawMessage) (ttl int, set bool, err error) {
-	if len(bytes.TrimSpace(meta)) == 0 || string(bytes.TrimSpace(meta)) == "null" {
+	if m := bytes.TrimSpace(meta); len(m) == 0 || string(m) == "null" {
 		return 0, false, nil
 	}
 	var m map[string]json.RawMessage
@@ -54,7 +52,7 @@ func ParsePersist(meta json.RawMessage) (ttl int, set bool, err error) {
 	if !ok {
 		return 0, false, nil
 	}
-	switch s := string(bytes.TrimSpace(raw)); s {
+	switch string(raw) {
 	case "false", "null":
 		return 0, false, nil
 	case "true":
@@ -64,13 +62,12 @@ func ParsePersist(meta json.RawMessage) (ttl int, set bool, err error) {
 	if json.Unmarshal(raw, &opts) != nil || opts == nil {
 		return 0, true, ErrInvalidTTL
 	}
-	t, ok := opts["ttl"]
-	if s := string(bytes.TrimSpace(t)); !ok || s == "null" {
+	t := string(opts["ttl"])
+	if t == "" || t == "null" {
 		return maxPersistTTL, true, nil
 	}
-	s := string(bytes.TrimSpace(t))
-	n, convErr := strconv.Atoi(s)
-	if !intLiteral.MatchString(s) || convErr != nil || n < 1 || n > maxPersistTTL {
+	n, convErr := strconv.Atoi(t)
+	if convErr != nil || n < 1 || n > maxPersistTTL {
 		return 0, true, ErrInvalidTTL
 	}
 	return n, true, nil
@@ -101,13 +98,10 @@ func (m message) routed(to []Target) RoutedMsg {
 	data := append([]byte(`{"event":`), mustJSON(m.event)...)
 	r := RoutedMsg{Event: "broadcast", To: to}
 	if m.isBinary() {
+		r.Binary = true
 		r.BinaryB64 = base64.StdEncoding.EncodeToString(m.bin)
 	} else {
-		d := m.data
-		if len(d) == 0 {
-			d = json.RawMessage("null")
-		}
-		data = append(append(data, `,"payload":`...), d...)
+		data = append(append(data, `,"payload":`...), m.data...)
 	}
 	r.Data = append(data, '}')
 	if m.id != "" {
@@ -141,7 +135,7 @@ func (e *Engine) onBroadcast(ctx context.Context, s Sub, f realtime.Frame) (real
 		}
 		p.Payload = nil
 	}
-	ttl, persist, perr := ParsePersist(p.Meta)
+	ttl, _, perr := ParsePersist(p.Meta)
 	var (
 		mine   []realtime.Outbound
 		ackErr string
@@ -150,9 +144,6 @@ func (e *Engine) onBroadcast(ctx context.Context, s Sub, f realtime.Frame) (real
 	if perr != nil {
 		ackErr = "persistence_invalid_ttl"
 	} else {
-		if !persist {
-			ttl = 0
-		}
 		_, ackErr, mine, err = e.broadcast(ctx, s.GatewayID, &s, s.SubTopic, s.Private, p.Event, p.Payload, bin, ttl)
 		if err != nil {
 			e.d.Logger.Warn("realtime broadcast failed", "host", hostOf(ctx), "conn_id", s.Conn, "topic", f.Topic, "err", err)
@@ -183,6 +174,14 @@ func (e *Engine) broadcast(ctx context.Context, callerGW string, from *Sub, topi
 		return "", "unauthorized", nil, nil
 	case !validEvent(event):
 		return "", "invalid_event", nil, nil
+	}
+	if bin == nil {
+		if len(data) == 0 {
+			data = json.RawMessage("null")
+		}
+		if !json.Valid(data) {
+			return "", "invalid_payload", nil, nil
+		}
 	}
 	msg := message{topic: topic, private: private, event: event, data: data, bin: bin}
 	if limit := e.limits().MaxPayload; limit > 0 && msg.size() > limit {
@@ -226,10 +225,8 @@ func (e *Engine) persist(ctx context.Context, m message, ttl int) (string, error
 		var payload, bin any
 		if m.isBinary() {
 			bin = m.bin
-		} else if len(m.data) > 0 {
-			payload = string(m.data)
 		} else {
-			payload = "null"
+			payload = string(m.data)
 		}
 		row, err := tx.QueryRow(ctx, sqlInsertMessage, m.topic, payload, bin, m.event, m.private, ttl)
 		if err != nil {
@@ -292,13 +289,16 @@ func (e *Engine) dispatchMessages(ctx context.Context, rows []domain.Captured) {
 			continue
 		}
 		m := message{topic: s.Topic, private: s.Private, event: s.Event, data: s.Payload, id: s.ID}
-		if s.BinaryPayload != nil && *s.BinaryPayload != "" {
+		if len(m.data) == 0 {
+			m.data = json.RawMessage("null")
+		}
+		if s.BinaryPayload != nil {
 			b, err := base64.StdEncoding.DecodeString(*s.BinaryPayload)
 			if err != nil {
 				e.d.Logger.Warn("realtime message binary is not base64", "host", hostOf(ctx), "id", s.ID)
 				continue
 			}
-			m.bin, m.data = b, nil
+			m.bin, m.data = append([]byte{}, b...), nil
 		}
 		if limit > 0 && m.size() > limit {
 			e.d.Metrics.Inc("instancez_realtime_rate_limited_total", "payload")
@@ -306,7 +306,7 @@ func (e *Engine) dispatchMessages(ctx context.Context, rows []domain.Captured) {
 			continue
 		}
 		msgs = append(msgs, m)
-		if k := (TopicKey{topicPrefix + m.topic, m.private}); !containsKey(keys, k) {
+		if k := (TopicKey{topicPrefix + m.topic, m.private}); !slices.Contains(keys, k) {
 			keys = append(keys, k)
 		}
 	}
@@ -326,13 +326,4 @@ func (e *Engine) dispatchMessages(ctx context.Context, rows []domain.Captured) {
 		}
 	}
 	e.routeLogged(ctx, out)
-}
-
-func containsKey(keys []TopicKey, k TopicKey) bool {
-	for _, x := range keys {
-		if x == k {
-			return true
-		}
-	}
-	return false
 }

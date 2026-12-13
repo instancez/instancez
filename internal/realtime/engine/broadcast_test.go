@@ -536,3 +536,41 @@ func TestDispatchMessagesPublicAndPrivateKeysDiffer(t *testing.T) {
 		t.Fatalf("a private message reached a public subscriber: %+v", msgs)
 	}
 }
+
+func TestServePathZeroByteBinary(t *testing.T) {
+	f := newBcFix(t, false)
+	ev := bcEv(nil)
+	ev.Frame.Payload = json.RawMessage(`{"type":"broadcast","event":"empty"}`)
+	ev.Frame.Binary, ev.Frame.PayloadB64 = true, ""
+	local := broadcastsTo(f.send(ev))
+	if len(local) != 1 || !local[0].Binary || local[0].BinaryB64 != "" || string(local[0].Data) != `{"event":"empty"}` {
+		t.Fatalf("local = %+v", local)
+	}
+	if r := f.remote("http://gw2"); len(r) != 1 || !r[0].Binary {
+		t.Fatalf("remote = %+v", r)
+	}
+}
+
+func TestDispatchMessagesZeroByteBinary(t *testing.T) {
+	f := newBcFix(t, true)
+	f.recips = []map[string]any{{"topic": "realtime:a", "private": true, "conn_id": "c2", "join_ref": "1", "gateway_id": "gw2", "url": "http://gw2"}}
+	f.e.Dispatch(WithHost(context.Background(), "h"), []domain.Captured{
+		{Kind: 'B', New: json.RawMessage(`{"id":"z","topic":"a","event":"e","private":true,"payload":null,"binary_payload":""}`)},
+	}, nil)
+	if m := f.remote("http://gw2"); len(m) != 1 || !m[0].Binary || string(m[0].Data) != `{"event":"e"}` {
+		t.Fatalf("delivered %+v", m)
+	}
+}
+
+func TestBroadcastRejectsInvalidJSON(t *testing.T) {
+	f := newBcFix(t, true)
+	from := &Sub{CanWrite: true}
+	for _, bad := range []string{`{"a":`, `NaN`, `1 2`} {
+		if _, ack, err := f.e.Broadcast(context.Background(), from, "room", true, "x", json.RawMessage(bad), nil, 0); err != nil || ack != "invalid_payload" {
+			t.Fatalf("%s: ack=%q err=%v", bad, ack, err)
+		}
+	}
+	if len(f.recipArg) != 0 {
+		t.Fatal("invalid payload reached the database")
+	}
+}

@@ -29,6 +29,7 @@ type RoutedMsg struct {
 	Event     string
 	Data      json.RawMessage
 	BinaryB64 string
+	Binary    bool
 	Meta      json.RawMessage
 	To        []Target
 }
@@ -51,7 +52,7 @@ func (e *Engine) Route(ctx context.Context, caller string, msgs []RoutedMsg) ([]
 			urls[t.GatewayID] = t.URL
 		}
 		for gwID, to := range perGW {
-			out := realtime.Outbound{Event: m.Event, Data: m.Data, BinaryB64: m.BinaryB64, Meta: m.Meta, To: to}
+			out := realtime.Outbound{Event: m.Event, Data: m.Data, BinaryB64: m.BinaryB64, Binary: m.Binary, Meta: m.Meta, To: to}
 			if gwID == caller {
 				mine = append(mine, out)
 				continue

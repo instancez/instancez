@@ -335,6 +335,17 @@ func TestRealtimeSendRollbackNotDelivered(t *testing.T) {
 	}
 }
 
+func TestRealtimeSendZeroByteBinary(t *testing.T) {
+	d := bcEnv(t, bcPolicies(false)...)
+	eng := d.eng("gw1", d.req)
+	d.bcJoin(eng, "gw2", "rx", "room", true, nil)
+	d.sendSQL(eng, `SELECT realtime.send_binary(''::bytea, 'empty', 'room', true)`)
+	got := d.delivered("http://gw2")
+	if len(got) != 1 || !got[0].Binary || got[0].BinaryB64 != "" {
+		t.Fatalf("delivered %+v", got)
+	}
+}
+
 func TestRealtimeSendOversizeDropped(t *testing.T) {
 	d := bcEnv(t, bcPolicies(false)...)
 	d.cfg.Store(&domain.Config{Version: 1, Auth: &domain.Auth{}, Realtime: &domain.Realtime{Policies: bcPolicies(false), Limits: domain.RealtimeLimits{MaxPayload: ptr("10")}}})

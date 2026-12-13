@@ -59,6 +59,7 @@ type Outbound struct {
 	Event     string          `json:"event"`
 	Data      json.RawMessage `json:"data"`
 	BinaryB64 string          `json:"binary_b64,omitempty"`
+	Binary    bool            `json:"binary,omitempty"`
 	Meta      json.RawMessage `json:"meta,omitempty"`
 	To        []Recipient     `json:"to"`
 }

@@ -138,6 +138,17 @@ func TestAssembleBroadcastV1V2(t *testing.T) {
 			t.Errorf("%q %q %d %v", event, meta, enc, payload)
 		}
 	})
+	t.Run("zero-byte binary flag", func(t *testing.T) {
+		m := realtime.Outbound{Event: "broadcast", Data: json.RawMessage(`{"event":"empty"}`), Binary: true}
+		f := mustFrame(t, newAssembled(m), phx.V2, r)
+		_, event, _, enc, payload := decodeKind4(t, f.data)
+		if event != "empty" || enc != 0 || len(payload) != 0 {
+			t.Errorf("%q %d %v", event, enc, payload)
+		}
+		if _, err := newAssembled(m).frame(phx.V1, r); !errors.Is(err, errBinaryOnV1) {
+			t.Errorf("v1 must skip, got %v", err)
+		}
+	})
 	t.Run("v1 binary is skipped", func(t *testing.T) {
 		_, err := newAssembled(binMsg).frame(phx.V1, r)
 		if !errors.Is(err, errBinaryOnV1) {

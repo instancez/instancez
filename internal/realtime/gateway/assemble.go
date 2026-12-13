@@ -162,7 +162,7 @@ func parseBroadcast(m realtime.Outbound) (*broadcastParts, error) {
 		return nil, errors.New("broadcast meta is not JSON")
 	}
 	bc := &broadcastParts{event: d.Event, payload: d.Payload}
-	if m.BinaryB64 != "" {
+	if m.Binary || m.BinaryB64 != "" {
 		bin, err := base64.StdEncoding.DecodeString(m.BinaryB64)
 		if err != nil {
 			return nil, fmt.Errorf("binary_b64: %w", err)
