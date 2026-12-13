@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -49,6 +50,7 @@ type fakeDB struct {
 	domain.Database
 	mu        sync.Mutex
 	handler   func(sql string, args []any) ([]map[string]any, error)
+	execRows  map[string]int64
 	stmts     []string
 	roles     []string
 	commits   int
@@ -110,6 +112,9 @@ func (t *fakeTx) QueryRow(_ context.Context, sql string, args ...any) (map[strin
 
 func (t *fakeTx) Exec(_ context.Context, sql string, args ...any) (int64, error) {
 	_, err := t.run(sql, args)
+	if n, ok := t.f.execRows[sql]; ok {
+		return n, err
+	}
 	return 1, err
 }
 
@@ -259,8 +264,6 @@ func (f *fix) userToken(sub string, ttl time.Duration) string {
 	return f.token(jwt.MapClaims{"sub": sub, "role": "authenticated", "exp": time.Now().Add(ttl).Unix()})
 }
 
-func str2(s string) *string { return &s }
-
 func frameEv(kind, apikey, event, topic, joinRef, ref string, payload any) realtime.Event {
 	b, _ := json.Marshal(payload)
 	if payload == nil {
@@ -269,7 +272,7 @@ func frameEv(kind, apikey, event, topic, joinRef, ref string, payload any) realt
 	return realtime.Event{
 		V: 1, Gateway: realtime.GatewayRef{ID: "gw1", Boot: "b1", URL: "http://gw1"}, Host: "h.example.com",
 		Conn: "c1", APIKey: apikey, Vsn: "2.0.0", Kind: kind,
-		Frame: &realtime.Frame{JoinRef: str2(joinRef), Ref: str2(ref), Topic: topic, Event: event, Payload: b},
+		Frame: &realtime.Frame{JoinRef: &joinRef, Ref: &ref, Topic: topic, Event: event, Payload: b},
 	}
 }
 
@@ -473,8 +476,8 @@ func TestJoinChannelLimit(t *testing.T) {
 			if resp["reason"] != "ChannelRateLimitReached: Too many channels" || len(res.Messages) != 1 {
 				t.Fatalf("limit must be a retryable error without phx_close: %v %v", resp, events(res))
 			}
-			if f.db.commits != 0 || f.db.ran(sqlInsertSub) != 0 {
-				t.Fatalf("limit hit must roll back")
+			if f.db.ran(sqlInsertSub) != 0 || f.db.ran(sqlLockTopics) != 0 {
+				t.Fatalf("limit hit must not open the join tx")
 			}
 		}
 	}
@@ -516,7 +519,6 @@ func TestAccessTokenTable(t *testing.T) {
 	authed := map[string]any{"sub": testUA, "role": "authenticated"}
 	cases := []tc{
 		{name: "empty", token: func(*fix) string { return "" }, wantReply: true},
-		{name: "same claims", token: func(f *fix) string { return "" }, wantReply: true},
 		{name: "publishable switches to anon", token: func(*fix) string { return testPK }, wantReply: true, wantRole: "anon", wantUpdate: true},
 		{name: "secret switches to service", token: func(*fix) string { return testSK }, wantReply: true, wantRole: "service_role", wantUpdate: true},
 		{name: "expired", token: func(f *fix) string { return f.userToken(testUA, -time.Hour) }, wantClose: true},
@@ -845,7 +847,7 @@ func TestJoinHookFailRollsBack(t *testing.T) {
 		boom := errors.New("boom")
 		f.e.OnJoin(func(context.Context, domain.Tx, *Join) error { return boom })
 		_, err := f.e.Event(context.Background(), joinEv(testPK, "realtime:r", map[string]any{}))
-		if !errors.Is(err, boom) || f.db.commits != 0 || f.db.rollbacks != 1 {
+		if !errors.Is(err, boom) || f.db.commits != 1 || f.db.rollbacks != 1 {
 			t.Fatalf("err=%v commits=%d rollbacks=%d", err, f.db.commits, f.db.rollbacks)
 		}
 	})
@@ -860,7 +862,7 @@ func TestJoinHookFailRollsBack(t *testing.T) {
 		if status != "error" || resp["reason"] != "bad binding" || events(res)[1] != "phx_close" || len(res.Channels) != 0 {
 			t.Fatalf("got %s %v %v", status, resp, events(res))
 		}
-		if f.db.commits != 0 || f.db.rollbacks != 1 {
+		if f.db.commits != 1 || f.db.rollbacks != 1 {
 			t.Fatalf("commits=%d rollbacks=%d", f.db.commits, f.db.rollbacks)
 		}
 	})
@@ -886,8 +888,8 @@ func TestJoinPrivateAuthorization(t *testing.T) {
 		if status != "error" || resp["reason"] != "Unauthorized: You do not have permissions to read from this Channel topic: r" || events(res)[1] != "phx_close" {
 			t.Fatalf("got %s %v %v", status, resp, events(res))
 		}
-		if f.db.ran(sqlInsertSub) != 0 || f.db.commits != 0 {
-			t.Fatal("denied join must not persist")
+		if f.db.ran(sqlInsertSub) != 0 || f.db.ran(sqlLockTopics) != 0 {
+			t.Fatal("denied join must not persist or lock")
 		}
 	})
 	t.Run("presence read only is enough", func(t *testing.T) {
@@ -904,7 +906,7 @@ func TestJoinPrivateAuthorization(t *testing.T) {
 	t.Run("runs as the user", func(t *testing.T) {
 		f := newFix(t)
 		f.event(joinEv(testPK, "realtime:r", map[string]any{"access_token": f.userToken(testUA, time.Hour), "config": map[string]any{"private": true}}))
-		if !containsRole(f.db.roles, "authenticated") {
+		if !slices.Contains(f.db.roles, "authenticated") {
 			t.Fatalf("authorize must run as the user: %v", f.db.roles)
 		}
 		if f.db.rollbacks == 0 {
@@ -927,15 +929,6 @@ func TestJoinPrivateAuthorization(t *testing.T) {
 			t.Fatalf("authorize args %v", seen)
 		}
 	})
-}
-
-func containsRole(roles []string, r string) bool {
-	for _, x := range roles {
-		if x == r {
-			return true
-		}
-	}
-	return false
 }
 
 func TestJoinStoresExpAndGrantExp(t *testing.T) {
@@ -1228,5 +1221,35 @@ func TestRouteUsesLocalSenderForLocalGateway(t *testing.T) {
 	}
 	if len(local.batches["http://gw2"]) != 1 || len(remote.batches["http://gw3"]) != 1 || len(local.batches) != 1 || len(remote.batches) != 1 {
 		t.Fatalf("local=%v remote=%v", local.batches, remote.batches)
+	}
+}
+
+func TestAccessTokenStaleJoinRefDoesNotGrant(t *testing.T) {
+	f := newFix(t)
+	f.db.execRows = map[string]int64{sqlUpdateIdentity: 0}
+	f.sub = subRowFor("realtime:r", "1", "authenticated", testUA, false, map[string]any{"sub": testUA})
+	res := f.event(frameEv("frame", testPK, "access_token", "realtime:r", "1", "9", map[string]any{"access_token": f.userToken(testUB, time.Hour)}))
+	if status, resp := replyOf(t, res); status != "error" || resp["reason"] != "unmatched topic" || len(res.Channels) != 0 {
+		t.Fatalf("0 rows updated must not send a grant: %v %v", res.Messages, res.Channels)
+	}
+}
+
+func TestJoinAuthorizesBeforeTakingTopicLock(t *testing.T) {
+	f := newFix(t)
+	f.event(joinEv(testPK, "realtime:r", map[string]any{"config": map[string]any{"private": true}}))
+	var order []string
+	prev := f.db.handler
+	f.db.handler = func(sql string, args []any) ([]map[string]any, error) {
+		switch sql {
+		case sqlAuthorize:
+			order = append(order, "authorize")
+		case sqlLockTopics:
+			order = append(order, "lock")
+		}
+		return prev(sql, args)
+	}
+	f.event(joinEv(testPK, "realtime:r", map[string]any{"config": map[string]any{"private": true}}))
+	if fmt.Sprint(order) != "[authorize lock]" {
+		t.Fatalf("authorize must run before the lock tx opens: %v", order)
 	}
 }

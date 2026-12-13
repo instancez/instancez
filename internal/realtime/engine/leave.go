@@ -57,10 +57,6 @@ func (e *Engine) dropTx(ctx context.Context, tx domain.Tx, conn string, keys []T
 	return outs, diffFanout(prev, cur, keys), nil
 }
 
-func (e *Engine) disconnect(ctx context.Context, ev realtime.Event) (realtime.Result, error) {
-	return e.dropConn(ctx, ev.Gateway.ID, ev.Conn, ev.Host, ev.Reason)
-}
-
 // dropConn deletes every row of a conn, taking topic locks in one sorted batch.
 func (e *Engine) dropConn(ctx context.Context, callerGW, conn, host, reason string) (realtime.Result, error) {
 	rows, err := e.query(ctx, sqlConnTopics, conn)

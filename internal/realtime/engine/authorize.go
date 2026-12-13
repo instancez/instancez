@@ -2,7 +2,9 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/instancez/instancez/internal/domain"
 )
@@ -33,13 +35,13 @@ func (e *Engine) AuthorizeTopic(ctx context.Context, s Sub, read, write []string
 		// Probe rows must never commit.
 		return errProbeRollback
 	})
-	if err == errProbeRollback {
+	if errors.Is(err, errProbeRollback) {
 		err = nil
 	}
 	if err != nil {
 		return nil, nil, err
 	}
-	for _, ok := range append(append([]bool{}, readOK...), writeOK...) {
+	for _, ok := range slices.Concat(readOK, writeOK) {
 		if ok {
 			e.d.Metrics.Inc("instancez_realtime_rls_checks_total", "allow")
 		} else {

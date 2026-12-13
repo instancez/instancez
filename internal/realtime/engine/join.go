@@ -163,11 +163,38 @@ func (e *Engine) doJoin(ctx context.Context, ev realtime.Event, c chanID) (realt
 		sub.TokenExp = &t
 	}
 
+	lim := e.limits()
+	rows, err := e.query(ctx, sqlCountOthers, sub.Conn, sub.Topic)
+	if err != nil {
+		return realtime.Result{}, err
+	}
+	var others int64
+	if len(rows) > 0 {
+		others, _ = integer(rows[0]["n"])
+	}
+	if lim.ChannelsPerConnection > 0 && int(others) >= lim.ChannelsPerConnection {
+		e.d.Metrics.Inc("instancez_realtime_rate_limited_total", "channels")
+		return realtime.Result{}, &joinFailure{reason: "ChannelRateLimitReached: Too many channels", metric: "limit"}
+	}
+	caps := publicCaps
+	if sub.Private {
+		if caps, err = e.authorizeChannel(ctx, sub, p.Config.Presence.Enabled); err != nil {
+			return realtime.Result{}, err
+		}
+		if !caps.canJoin() {
+			// ponytail: a failed rejoin keeps the old row; the lease sweep cleans it.
+			return realtime.Result{}, &joinFailure{
+				reason:    "Unauthorized: You do not have permissions to read from this Channel topic: " + sub.SubTopic,
+				permanent: true, metric: "unauthorized",
+			}
+		}
+	}
+
 	var out joinOutcome
 	locks := []TopicKey{{f.Topic, false}, {f.Topic, true}}
 	err = e.WithTopicLock(ctx, locks, func(tx domain.Tx) error {
 		var ierr error
-		out, ierr = e.joinTx(ctx, tx, ev, sub, p, id)
+		out, ierr = e.joinTx(ctx, tx, ev, sub, p, id, caps, lim)
 		return ierr
 	})
 	if err != nil {
@@ -195,32 +222,10 @@ func (e *Engine) doJoin(ctx context.Context, ev realtime.Event, c chanID) (realt
 
 func (c chanID) noRef() chanID { c.ref = ""; return c }
 
-func (e *Engine) joinTx(ctx context.Context, tx domain.Tx, ev realtime.Event, sub Sub, p joinPayload, id identity) (joinOutcome, error) {
+func (e *Engine) joinTx(ctx context.Context, tx domain.Tx, ev realtime.Event, sub Sub, p joinPayload, id identity, caps channelCaps, lim realtime.Limits) (joinOutcome, error) {
 	var out joinOutcome
 	c := chanOf(ev)
-	lim := e.limits()
-
-	rows, err := tx.Query(ctx, sqlCountOthers, sub.Conn, sub.Topic)
-	if err != nil {
-		return out, err
-	}
-	if n, _ := integer(first(rows)["n"]); lim.ChannelsPerConnection > 0 && int(n) >= lim.ChannelsPerConnection {
-		e.d.Metrics.Inc("instancez_realtime_rate_limited_total", "channels")
-		return out, &joinFailure{reason: "ChannelRateLimitReached: Too many channels", metric: "limit"}
-	}
-
-	caps := publicCaps
-	if sub.Private {
-		if caps, err = e.authorizeChannel(ctx, sub, p.Config.Presence.Enabled); err != nil {
-			return out, err
-		}
-		if !caps.canJoin() {
-			return out, &joinFailure{
-				reason:    "Unauthorized: You do not have permissions to read from this Channel topic: " + sub.SubTopic,
-				permanent: true, metric: "unauthorized",
-			}
-		}
-	}
+	var err error
 
 	key := TopicKey{sub.Topic, sub.Private}
 	prev, err := liveGateways(ctx, tx, []TopicKey{key})
@@ -274,13 +279,6 @@ func (e *Engine) joinTx(ctx context.Context, tx domain.Tx, ev realtime.Event, su
 	sort.SliceStable(j.After, func(a, b int) bool { return afterRank(j.After[a]) < afterRank(j.After[b]) })
 	out.join = j
 	return out, nil
-}
-
-func first(rows []map[string]any) map[string]any {
-	if len(rows) == 0 {
-		return nil
-	}
-	return rows[0]
 }
 
 func claimsJSON(c map[string]any) string {

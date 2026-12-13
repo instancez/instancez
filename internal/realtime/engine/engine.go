@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/instancez/instancez/internal/app"
@@ -78,7 +79,7 @@ func (e *Engine) Event(ctx context.Context, ev realtime.Event) (realtime.Result,
 	case "connect":
 		res = e.connect(ev)
 	case "disconnect":
-		res, err = e.disconnect(ctx, ev)
+		res, err = e.dropConn(ctx, ev.Gateway.ID, ev.Conn, ev.Host, ev.Reason)
 	case "frame":
 		if ev.Frame == nil {
 			return realtime.Result{}, fmt.Errorf("frame event without frame")
@@ -195,13 +196,7 @@ func systemMsg(c chanID, status, message string) realtime.Outbound {
 	})
 }
 
-func subTopic(topic string) string {
-	const prefix = "realtime:"
-	if len(topic) >= len(prefix) && topic[:len(prefix)] == prefix {
-		return topic[len(prefix):]
-	}
-	return topic
-}
+func subTopic(topic string) string { return strings.TrimPrefix(topic, "realtime:") }
 
 func mustJSON(v any) json.RawMessage {
 	b, err := json.Marshal(v)

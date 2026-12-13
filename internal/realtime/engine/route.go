@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -59,11 +60,7 @@ func (e *Engine) Route(ctx context.Context, caller string, msgs []RoutedMsg) ([]
 			j.batch.Messages = append(j.batch.Messages, out)
 		}
 	}
-	list := make([]sendJob, 0, len(jobs))
-	for _, j := range jobs {
-		list = append(list, *j)
-	}
-	e.dispatch(ctx, list)
+	e.dispatch(ctx, jobs)
 	return mine, nil
 }
 
@@ -75,7 +72,7 @@ func (e *Engine) senderFor(gwID string) realtime.Sender {
 }
 
 // dispatch sends batches concurrently, bounded; failures are counted and logged, never returned.
-func (e *Engine) dispatch(ctx context.Context, jobs []sendJob) {
+func (e *Engine) dispatch(ctx context.Context, jobs map[string]*sendJob) {
 	if len(jobs) == 0 {
 		return
 	}
@@ -86,7 +83,7 @@ func (e *Engine) dispatch(ctx context.Context, jobs []sendJob) {
 		sem <- struct{}{}
 		go func() {
 			defer func() { <-sem; wg.Done() }()
-			e.sendOne(ctx, j)
+			e.sendOne(ctx, *j)
 		}()
 	}
 	wg.Wait()
@@ -112,18 +109,20 @@ func (e *Engine) sendOne(ctx context.Context, j sendJob) {
 		e.d.Logger.Warn("realtime send failed", "host", j.batch.Host, "gateway", j.gw.ID, "reason", reason)
 		return
 	}
-	for _, conn := range resp.Unknown {
-		e.d.Metrics.Inc("instancez_realtime_send_errors_total", "unknown_conn")
-		go e.dropUnknown(ctx, j.gw.ID, j.batch.Host, conn)
+	if len(resp.Unknown) > 0 {
+		e.d.Metrics.Add("instancez_realtime_send_errors_total", int64(len(resp.Unknown)), "unknown_conn")
+		go e.dropUnknown(ctx, j.gw.ID, j.batch.Host, resp.Unknown)
 	}
 }
 
-// dropUnknown deletes the rows of a conn the gateway no longer holds.
-func (e *Engine) dropUnknown(ctx context.Context, gwID, host, conn string) {
+// dropUnknown deletes the rows of conns a gateway no longer holds, one goroutine per gateway.
+func (e *Engine) dropUnknown(ctx context.Context, gwID, host string, conns []string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(WithHost(ctx, host)), dropTimeout)
 	defer cancel()
-	if _, err := e.dropConn(ctx, gwID, conn, host, "unknown_conn"); err != nil {
-		e.d.Logger.Warn("drop unknown conn failed", "host", host, "conn_id", conn, "err", err)
+	for _, conn := range conns {
+		if _, err := e.dropConn(ctx, gwID, conn, host, "unknown_conn"); err != nil {
+			e.d.Logger.Warn("drop unknown conn failed", "host", host, "conn_id", conn, "err", err)
+		}
 	}
 }
 
@@ -144,22 +143,15 @@ func (e *Engine) sendFanout(ctx context.Context, callerGW string, changes []fano
 			j.batch.Channels = append(j.batch.Channels, op)
 		}
 	}
-	list := make([]sendJob, 0, len(jobs))
-	for _, j := range jobs {
-		list = append(list, *j)
-	}
-	e.dispatch(ctx, list)
+	e.dispatch(ctx, jobs)
 }
 
 // callerFanoutOps are the fanout ops answered in the response of the calling gateway.
 func callerFanoutOps(callerGW string, changes []fanoutChange) []realtime.ChannelOp {
 	var ops []realtime.ChannelOp
 	for _, ch := range changes {
-		for _, g := range ch.gws {
-			if g.ID == callerGW {
-				ops = append(ops, realtime.ChannelOp{Op: "fanout", Topic: ch.key.Topic, Private: ch.key.Private, Fanout: ch.mode})
-				break
-			}
+		if slices.ContainsFunc(ch.gws, func(g gateway) bool { return g.ID == callerGW }) {
+			ops = append(ops, realtime.ChannelOp{Op: "fanout", Topic: ch.key.Topic, Private: ch.key.Private, Fanout: ch.mode})
 		}
 	}
 	return ops

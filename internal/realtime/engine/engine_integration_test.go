@@ -5,6 +5,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sync"
 	"testing"
 	"time"
@@ -27,9 +28,24 @@ type itEnv struct {
 
 func itSetup(t *testing.T, policies ...domain.RealtimePolicy) *itEnv {
 	t.Helper()
+	owner, req := dbboot.StartContainer(t)
+	return itSetupWith(t, owner, req, policies...)
+}
+
+func itSetupPool(t *testing.T, poolMax int, policies ...domain.RealtimePolicy) *itEnv {
+	t.Helper()
+	owner, req, err := dbboot.Bootstrap(context.Background(), dbboot.StartRawContainer(t), domain.PoolConfig{Max: poolMax, Min: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = owner.Close(); _ = req.Close() })
+	return itSetupWith(t, owner, req, policies...)
+}
+
+func itSetupWith(t *testing.T, owner domain.OwnerDB, req domain.RequestDB, policies ...domain.RealtimePolicy) *itEnv {
+	t.Helper()
 	t.Setenv("INSTANCEZ_PUBLISHABLE_KEY", testPK)
 	t.Setenv("INSTANCEZ_SECRET_KEY", testSK)
-	owner, req := dbboot.StartContainer(t)
 	cfg := &domain.Config{Version: 1, Auth: &domain.Auth{}, Realtime: &domain.Realtime{Policies: policies}}
 	if err := app.NewMigrator(owner).Apply(context.Background(), cfg); err != nil {
 		t.Fatalf("apply: %v", err)
@@ -206,9 +222,7 @@ func TestPrivateJoinNeedsBroadcastOrPresenceRead(t *testing.T) {
 }
 
 func merge(a, b map[string]any) map[string]any {
-	for k, v := range b {
-		a[k] = v
-	}
+	maps.Copy(a, b)
 	return a
 }
 
@@ -478,5 +492,38 @@ func TestSubForRoundTrip(t *testing.T) {
 	}
 	if s, err := eng.SubFor(context.Background(), "nope", "realtime:r"); s != nil || err != nil {
 		t.Fatalf("missing: %v %v", s, err)
+	}
+}
+
+func TestRegressionPrivateJoinDoesNotNeedSecondPoolConn(t *testing.T) {
+	env := itSetupPool(t, 1, domain.RealtimePolicy{Operations: []string{"select"}, Using: "true"})
+	eng := env.engine("gw1", nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ev := frameEv("frame", testPK, "phx_join", fmt.Sprintf("realtime:p%d", i), "1", "2", privCfg(nil))
+			ev.Conn = fmt.Sprint("c", i)
+			ev.Gateway = realtime.GatewayRef{ID: "gw1", Boot: "b1", URL: "http://gw1"}
+			res, err := eng.Event(ctx, ev)
+			if err != nil {
+				t.Errorf("join %d: %v", i, err)
+				return
+			}
+			if status, _ := replyOf(t, res); status != "ok" {
+				t.Errorf("join %d status %s", i, status)
+			}
+		}()
+	}
+	wg.Wait()
+	if n := env.count(`SELECT count(*) AS n FROM realtime.subscriptions`); n != 8 {
+		t.Fatalf("rows = %d", n)
+	}
+	tok := env.user(testUA, nil)
+	if res := mustEvent(t, eng, "gw1", "c0", "access_token", "realtime:p0", "1", map[string]any{"access_token": tok}, testPK); events(res)[0] != "phx_reply" {
+		t.Fatalf("refresh on a 1-conn pool: %v", events(res))
 	}
 }

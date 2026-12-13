@@ -1,7 +1,7 @@
 package engine
 
 const (
-	sqlLockTopics = `SELECT pg_advisory_xact_lock(h) FROM (SELECT DISTINCT hashtextextended(k, 0) AS h FROM unnest($1::text[]) AS k ORDER BY h) s`
+	sqlLockTopics = `SELECT pg_advisory_xact_lock(h) FROM (SELECT DISTINCT hashtextextended(k, 0) AS h FROM unnest($1::text[]) AS k) s ORDER BY h`
 
 	sqlCountOthers = `SELECT count(*)::int AS n FROM realtime.subscriptions WHERE conn_id = $1 AND topic <> $2`
 
@@ -32,7 +32,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, '')::uuid, NULLIF($10, ''), $
 	sqlUpdateIdentity = `UPDATE realtime.subscriptions SET role = $3, user_id = NULLIF($4, '')::uuid, email = NULLIF($5, ''),
   claims = $6::jsonb, token_exp = to_timestamp(NULLIF($7::bigint, 0)),
   can_read = $8, can_write = $9, can_persist = $10, can_presence_read = $11, can_presence_write = $12
-WHERE conn_id = $1 AND topic = $2`
+WHERE conn_id = $1 AND topic = $2 AND join_ref = $13`
 
 	sqlUpsertGateway = `INSERT INTO realtime.gateways (id, boot, url, lease_expires)
 VALUES ($1, $2, $3, now() + interval '60 seconds')

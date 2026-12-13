@@ -46,18 +46,26 @@ func (e *Engine) accessToken(ctx context.Context, ev realtime.Event, sub *subRow
 	}
 
 	key := TopicKey{sub.Topic, sub.Private}
-	var gws map[TopicKey][]gateway
+	var (
+		gws     map[TopicKey][]gateway
+		updated bool
+	)
 	err = e.withTx(ctx, serviceSession, func(tx domain.Tx) error {
-		if _, err := tx.Exec(ctx, sqlUpdateIdentity, sub.Conn, sub.Topic, id.session.Role, id.session.UserID, id.session.Email,
-			claimsJSON(id.claims), id.exp, caps.Read, caps.Write, caps.Persist, caps.PresenceRead, caps.PresenceWrite); err != nil {
+		n, err := tx.Exec(ctx, sqlUpdateIdentity, sub.Conn, sub.Topic, id.session.Role, id.session.UserID, id.session.Email,
+			claimsJSON(id.claims), id.exp, caps.Read, caps.Write, caps.Persist, caps.PresenceRead, caps.PresenceWrite, sub.JoinRef)
+		if err != nil {
 			return err
 		}
+		updated = n > 0
 		var lerr error
 		gws, lerr = liveGateways(ctx, tx, []TopicKey{key})
 		return lerr
 	})
 	if err != nil {
 		return realtime.Result{}, err
+	}
+	if !updated {
+		return unmatchedTopic(ev), nil
 	}
 	grant := &realtime.Grant{
 		Private: sub.Private, Read: caps.Read, Write: caps.Write, Presence: sub.PresenceEnabled,
