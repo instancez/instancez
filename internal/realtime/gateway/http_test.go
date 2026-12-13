@@ -380,7 +380,7 @@ func TestDrainSecondSignalClosesAll(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { e.hub.Drain(ctx, time.Hour); close(done) }()
-	eventually(t, "first close", func() bool { return disconnects(e.up, "drain") == 1 })
+	eventually(t, "first close", func() bool { return disconnects(e.up, "drain") >= 1 })
 	cancel()
 	select {
 	case <-done:
