@@ -694,7 +694,6 @@ await step('postgres_changes types round-trip', async () => {
   await closeAll()
 })
 
-
 // ---- broadcast ----
 await step('broadcast JSON between two clients', async () => {
   const t = `bc-json-${rand()}`
@@ -761,7 +760,8 @@ await step('broadcast send before subscribe falls back to REST batch', async () 
   deepEqual(b.got, [msg('via-rest', { n: 7 })])
   assertEq(await unjoined.send(msg('too-big', { blob: BIG })), 'error')
   assertEq(await unjoined.send({ ...msg('persisted', {}), persist: true }), 'error')
-  await quiet({ got: b.got.slice(1) })
+  await sleep(QUIET_MS)
+  assertEq(b.got.length, 1, 'too-big and persist-denied sends were not delivered')
   await closeAll()
 })
 
@@ -782,7 +782,7 @@ await step('broadcast httpSend binary', async () => {
   deepEqual(await newClient().channel(t).httpSend('hb', new Uint8Array([9, 8, 7, 0, 255])), { success: true })
   await arrived(b)
   assertEq(b.got[0].event, 'hb')
-  assertEq(hex(b.got[0].payload), '090807 00ff'.replace(' ', ''))
+  assertEq(hex(b.got[0].payload), '09080700ff')
   await closeAll()
 })
 
@@ -859,7 +859,7 @@ await step('broadcast REST status codes', async () => {
   await closeAll()
 })
 
-await step('broadcast 1500 broadcasts in one second all arrive', async () => {
+await step('broadcast 1500-frame burst arrives delayed, complete and in order', async () => {
   const t = `bc-burst-${rand()}`
   const [a, b] = await peers(t)
   for (let i = 0; i < 1500; i++) a.ch.send(msg('burst', { i }))
@@ -936,16 +936,18 @@ await step('broadcast httpSend persist then replay', async () => {
 await step('broadcast persist ttl expires from replay', async () => {
   const t = `vault:ttl-${rand()}`
   const [a] = await peers(t, { priv: true, a: { broadcast: { ack: true } } })
-  assertEq(await a.ch.send({ ...msg('short', { s: 1 }), persist: { ttl: 1 } }), 'ok')
+  const early = (await signedIn()).sb
+  const late = (await signedIn()).sb
+  assertEq(await a.ch.send({ ...msg('short', { s: 1 }), persist: { ttl: 3 } }), 'ok')
   assertEq(await a.ch.send({ ...msg('bad', {}), persist: { ttl: 0 } }), 'persistence_invalid_ttl')
   assertEq(await a.ch.send({ ...msg('bad', {}), persist: { ttl: 259201 } }), 'persistence_invalid_ttl')
   const since = Date.now() - 60000
-  const early = await bchan((await signedIn()).sb, t, { private: true, broadcast: { replay: { since } } })
-  await arrived(early)
-  assertEq(early.got[0].event, 'short')
-  await sleep(2200)
-  const late = await bchan((await signedIn()).sb, t, { private: true, broadcast: { replay: { since } } })
-  await quiet(late)
+  const first = await bchan(early, t, { private: true, broadcast: { replay: { since } } })
+  await arrived(first)
+  assertEq(first.got[0].event, 'short')
+  await sleep(3300)
+  const second = await bchan(late, t, { private: true, broadcast: { replay: { since } } })
+  await quiet(second)
   await closeAll()
 })
 
