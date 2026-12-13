@@ -1,13 +1,20 @@
 import { newClient, derivedSecret, pausePg, unpausePg, rawClient, upgrade, SECRET, MASTER, HOST, HOST_B } from '../procs.mjs'
-import { join, assert, assertEq, waitFor, sleep, metric } from '../util.mjs'
+import { join, assert, assertEq, waitFor, sleep, metric, assertDelivered } from '../util.mjs'
 
 const gwPort = (stack, i = 0) => stack.gateways[i].port
 const gwUrl = (stack, i = 0) => `http://127.0.0.1:${gwPort(stack, i)}`
 const subscribe = async (stack, topic, opts = {}) => {
   const sb = await newClient(stack, opts)
-  const seen = join(sb, topic)
+  const got = []
+  const seen = join(sb, topic, {}, undefined, opts.changes ? (p) => got.push(p) : undefined)
   await seen.waitFor('SUBSCRIBED', 30000)
-  return { sb, seen }
+  return { sb, seen, got }
+}
+const writeRow = async (stack, title) => {
+  const admin = await newClient(stack, { key: SECRET })
+  const { data, error } = await admin.from('rt_items').insert({ title }).select().single()
+  assert(!error, `REST write: ${error?.message}`)
+  return data.id
 }
 const rowCount = async (stack, where = 'true', args = []) => (await stack.rows(where, args)).length
 const waitRows = (stack, want, where, args, ms = 15000) =>
@@ -41,13 +48,21 @@ export const cases = [
     stack: { serves: 2, gateways: 2 },
     async run(stack) {
       const seen = []
-      for (let i = 0; i < 20; i++) seen.push(join(await newClient(stack, { gateway: i % 2 }), 'kill'))
+      const got = Array.from({ length: 20 }, () => [])
+      for (let i = 0; i < 20; i++) seen.push(join(await newClient(stack, { gateway: i % 2 }), 'kill', {}, undefined, (p) => got[i].push(p)))
       await Promise.all(seen.map((s) => s.waitFor('SUBSCRIBED', 30000)))
+      const before = await writeRow(stack, 'before-kill')
+      await waitFor(() => got.every((g) => g.length >= 1), 'every client got the pre-kill change')
+      got.forEach((g, i) => assertDelivered(g, [before], `client ${i} pre-kill`))
       const stale = (await stack.rows(`gateway_id = 'gw0'`)).map((r) => r.conn_id)
       assertEq(stale.length, 10)
       await stack.kill('gw0')
       const killedAt = Date.now()
       await waitFor(async () => (await rowCount(stack, `gateway_id = 'gw1'`)) === 20, 'all 20 clients rejoined on gw1', 60000)
+      await waitFor(() => seen.every((s) => s.last() === 'SUBSCRIBED'), () => `clients resubscribed (${seen.map((s) => s.last())})`, 30000)
+      const after = await writeRow(stack, 'after-kill')
+      await waitFor(() => got.every((g) => g.some((p) => p.new.id === after)), 'every client got the post-failover change', 15000)
+      got.forEach((g, i) => assertDelivered(g, [before, after], `client ${i} after failover`))
       // lease TTL 60s plus a sweep tick; 82s is the spec's 80s with 2s of polling slack.
       await waitFor(async () => (await rowCount(stack, `conn_id = ANY($1)`, [stale])) === 0, 'stale gw0 rows swept', 82000)
       const took = (Date.now() - killedAt) / 1000
@@ -100,7 +115,7 @@ export const cases = [
     name: 'DB failover simulation',
     stack: { serves: 1, gateways: 1, env: { INSTANCEZ_GATEWAY_FORWARD_TIMEOUT: '3s' } },
     async run(stack) {
-      const before = await subscribe(stack, 'before')
+      const before = await subscribe(stack, 'before', { changes: true })
       await stack.db.query('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()')
       pausePg()
       const T0 = Date.now()
@@ -115,8 +130,21 @@ export const cases = [
       }
       await during.waitFor('SUBSCRIBED', 45000)
       assertEq(before.seen.last(), 'SUBSCRIBED')
-      await subscribe(stack, 'after')
+      const after = await subscribe(stack, 'after', { changes: true })
       await waitRows(stack, 3)
+      let id
+      await waitFor(async () => {
+        try {
+          id = await writeRow(stack, 'post-failover')
+          return true
+        } catch {
+          return false
+        }
+      }, 'REST write succeeds after the database recovers', 30000)
+      await waitFor(() => before.got.length >= 1 && after.got.length >= 1, 'post-failover change reaches both subscribers')
+      await sleep(500)
+      assertDelivered(before.got, [id], 'pre-outage client')
+      assertDelivered(after.got, [id], 'post-outage client')
     },
   },
 
@@ -212,8 +240,16 @@ export const cases = [
     name: 'multi-replica in-process',
     stack: { serves: 2 },
     async run(stack) {
-      const a = await subscribe(stack, 'shared', { gateway: 0 })
-      const b = await subscribe(stack, 'shared', { gateway: 1 })
+      const a = await subscribe(stack, 'shared', { gateway: 0, changes: true })
+      const b = await subscribe(stack, 'shared', { gateway: 1, changes: true })
+      const ids = []
+      for (let i = 0; i < 6; i++) ids.push(await writeRow(stack, `peer-${i}`))
+      await waitFor(() => a.got.length >= 6 && b.got.length >= 6, () => `peer changes on both replicas (${a.got.length}, ${b.got.length})`)
+      await sleep(500)
+      assertDelivered(a.got, ids, 'replica 0 client')
+      assertDelivered(b.got, ids, 'replica 1 client')
+      assertEq(a.got[0].new.title, 'peer-0')
+      assertEq(a.got[0].eventType, 'INSERT')
       const rows = await stack.rows()
       assertEq(new Set(rows.map((r) => r.gateway_id)).size, 2, 'one subscription per replica hub')
       const gws = (await stack.db.query('SELECT url FROM realtime.gateways')).rows.map((r) => r.url).sort()

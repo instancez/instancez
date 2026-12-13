@@ -19,8 +19,9 @@ export const waitFor = async (pred, what, ms = 15000) => {
 }
 
 // join subscribes and records every status and error message the channel sees.
-export const join = (client, name, config = {}, timeout) => {
+export const join = (client, name, config = {}, timeout, onChange) => {
   const ch = client.channel(name, { config })
+  if (onChange) ch.on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'rt_items' }, onChange)
   const seen = { statuses: [], errors: [], ch }
   ch.subscribe((status, err) => {
     seen.statuses.push(status)
@@ -42,4 +43,22 @@ export const metric = (text, name, label = '') => {
     if (m && has(m[1] || '')) sum += Number(m[2])
   }
   return sum
+}
+
+// tally counts how many times each row id was delivered to one subscriber.
+export const tally = (got) => {
+  const m = new Map()
+  for (const p of got) m.set(p.new.id, (m.get(p.new.id) || 0) + 1)
+  return m
+}
+
+// assertDelivered checks every id arrived exactly once; `strict` also forbids ids outside `ids`.
+export const assertDelivered = (got, ids, label, strict = true) => {
+  const t = tally(got)
+  for (const id of ids) if (t.get(id) !== 1) throw new Error(`${label}: id ${id} delivered ${t.get(id) ?? 0} times`)
+  if (strict && t.size !== ids.length) throw new Error(`${label}: got ${t.size} distinct ids, want ${ids.length}`)
+}
+
+export const assertNoDuplicates = (got, label) => {
+  for (const [id, n] of tally(got)) if (n !== 1) throw new Error(`${label}: id ${id} delivered ${n} times`)
 }

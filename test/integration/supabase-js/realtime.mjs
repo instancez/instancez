@@ -332,5 +332,295 @@ await step('heartbeatCallback reports ok', async () => {
   await closeAll()
 })
 
+// ---- postgres_changes ----
+const SECRET_KEY = process.env.INSTANCEZ_SECRET_KEY
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const QUIET_MS = 1000
+const PC = (table, event = '*', extra = {}) => ({ event, schema: 'public', table, ...extra })
+const admin = () => newClient({}, SECRET_KEY)
+const must = ({ data, error }) => (assert(!error, `rest: ${error?.message}`), data)
+const sortKeys = (o) => (o && typeof o === 'object' && !Array.isArray(o) ? Object.fromEntries(Object.keys(o).sort().map((k) => [k, sortKeys(o[k])])) : o)
+const canon = (o) => JSON.stringify(sortKeys(o))
+
+// watch subscribes one channel with the given postgres_changes bindings; events[i] collects binding i payloads.
+const watch = async (client, specs, config = {}, { expect = 'SUBSCRIBED' } = {}) => {
+  const ch = client.channel(`pc-${Math.random().toString(36).slice(2)}`, { config })
+  const w = { ch, events: specs.map(() => []), system: [], statuses: [], errors: [] }
+  specs.forEach((spec, i) => ch.on('postgres_changes', spec, (p) => w.events[i].push(p)))
+  ch.on('system', {}, (p) => w.system.push(p))
+  ch.subscribe((st, err) => {
+    w.statuses.push(st)
+    if (err) w.errors.push(err.message)
+  })
+  await waitFor(() => w.statuses.includes(expect), () => `status ${expect} (saw ${w.statuses} ${w.errors})`)
+  w.pcSystem = (status) => w.system.filter((s) => s.extension === 'postgres_changes' && s.status === status)
+  return w
+}
+const eventsOf = (w, i = 0, n = 1) => waitFor(() => w.events[i].length >= n && w.events[i], () => `${n} event(s) on binding ${i}, have ${w.events[i].length}`)
+const expectQuiet = async (...ws) => {
+  await sleep(QUIET_MS)
+  for (const w of ws) for (const e of w.events) assertEq(e.length, 0, `unexpected events ${canon(e)}`)
+}
+
+await step('postgres_changes INSERT via REST insert', async () => {
+  const w = await watch(newClient(), [PC('rt_full', 'INSERT')])
+  const row = must(await admin().from('rt_full').insert({ title: 'ins', n: 1 }).select().single())
+  const [p] = await eventsOf(w)
+  assertEq(p.eventType, 'INSERT')
+  assertEq(p.schema, 'public')
+  assertEq(p.table, 'rt_full')
+  assertEq(canon(p.new), canon({ id: row.id, title: 'ins', n: 1 }))
+  assertEq(canon(p.old), '{}')
+  assertEq(canon(p.errors), 'null')
+  assert(!Number.isNaN(Date.parse(p.commit_timestamp)), `commit_timestamp ${p.commit_timestamp}`)
+  assert(Date.now() - Date.parse(p.commit_timestamp) < 60000, 'commit_timestamp is recent')
+  await closeAll()
+})
+
+await step('postgres_changes UPDATE old has pk only', async () => {
+  const w = await watch(newClient(), [PC('rt_basic', 'UPDATE')])
+  const a = admin()
+  const row = must(await a.from('rt_basic').insert({ title: 'before' }).select().single())
+  must(await a.from('rt_basic').update({ title: 'after' }).eq('id', row.id).select())
+  const [p] = await eventsOf(w)
+  assertEq(p.eventType, 'UPDATE')
+  assertEq(canon(p.new), canon({ id: row.id, title: 'after' }))
+  assertEq(canon(p.old), canon({ id: row.id }))
+  await closeAll()
+})
+
+await step('postgres_changes UPDATE old full with old: full', async () => {
+  const w = await watch(newClient(), [PC('rt_full', 'UPDATE')])
+  const a = admin()
+  const row = must(await a.from('rt_full').insert({ title: 'before', n: 1 }).select().single())
+  must(await a.from('rt_full').update({ title: 'after', n: 2 }).eq('id', row.id).select())
+  const [p] = await eventsOf(w)
+  assertEq(canon(p.new), canon({ id: row.id, title: 'after', n: 2 }))
+  assertEq(canon(p.old), canon({ id: row.id, title: 'before', n: 1 }))
+  await closeAll()
+})
+
+const bootUsers = async () => {
+  const email2 = `rt2_${Date.now()}_${Math.floor(Math.random() * 1e6)}@example.com`
+  const sb2 = newClient()
+  const up = await sb2.auth.signUp({ email: email2, password })
+  assert(!up.error, `signUp2: ${up.error?.message}`)
+  const a = await signedIn()
+  const bSession = (await sb2.auth.signInWithPassword({ email: email2, password })).data.session
+  await waitFor(() => sb2.realtime.accessTokenValue === bSession.access_token, 'user B token')
+  return { a: { sb: a.sb, id: a.session.user.id }, b: { sb: sb2, id: bSession.user.id } }
+}
+
+await step('postgres_changes DELETE on RLS table old is pk only', async () => {
+  const { a } = await bootUsers()
+  const row = must(await a.sb.from('rt_items').insert({ title: 'mine', owner_id: a.id }).select().single())
+  const w = await watch(a.sb, [PC('rt_items', 'DELETE')])
+  must(await admin().from('rt_items').delete().eq('id', row.id).select())
+  const [p] = await eventsOf(w)
+  assertEq(p.eventType, 'DELETE')
+  assertEq(canon(p.old), canon({ id: row.id }))
+  assertEq(canon(p.new), '{}')
+  await closeAll()
+})
+
+await step('postgres_changes filter eq/in/neq', async () => {
+  const c = newClient()
+  const eq = await watch(c, [PC('rt_full', 'INSERT', { filter: 'n=eq.2' })])
+  const inn = await watch(c, [PC('rt_full', 'INSERT', { filter: 'n=in.(1,3)' })])
+  const neq = await watch(c, [PC('rt_full', 'INSERT', { filter: 'n=neq.2' })])
+  must(await admin().from('rt_full').insert([1, 2, 3].map((n) => ({ title: 'f', n }))))
+  const ns = (w) => w.events[0].map((p) => p.new.n).sort()
+  await waitFor(() => inn.events[0].length === 2 && neq.events[0].length === 2 && eq.events[0].length === 1, 'filtered events')
+  await sleep(QUIET_MS)
+  assertEq(canon(ns(eq)), '[2]')
+  assertEq(canon(ns(inn)), '[1,3]')
+  assertEq(canon(ns(neq)), '[1,3]')
+  await closeAll()
+})
+
+await step("postgres_changes event '*' receives all three", async () => {
+  const w = await watch(newClient(), [PC('rt_full', '*')])
+  const a = admin()
+  const row = must(await a.from('rt_full').insert({ title: 'star', n: 1 }).select().single())
+  must(await a.from('rt_full').update({ n: 2 }).eq('id', row.id).select())
+  must(await a.from('rt_full').delete().eq('id', row.id).select())
+  await eventsOf(w, 0, 3)
+  await sleep(300)
+  assertEq(w.events[0].map((p) => p.eventType).join(','), 'INSERT,UPDATE,DELETE')
+  assertEq(canon(w.events[0][2].old), canon({ id: row.id, title: 'star', n: 2 }))
+  await closeAll()
+})
+
+await step('postgres_changes two bindings same channel both fire with correct ids', async () => {
+  const w = await watch(newClient(), [PC('rt_full', 'INSERT'), PC('rt_full', 'INSERT', { filter: 'n=eq.1' }), PC('rt_basic', 'INSERT')])
+  const ids = w.ch.bindings.postgres_changes.map((b) => b.id)
+  assertEq(new Set(ids).size, 3, `distinct binding ids ${ids}`)
+  assert(ids.every((i) => Number.isInteger(i) && i !== 0), `ids ${ids}`)
+  const a = admin()
+  must(await a.from('rt_full').insert({ title: 'one', n: 1 }))
+  await eventsOf(w, 0)
+  await eventsOf(w, 1)
+  must(await a.from('rt_full').insert({ title: 'nine', n: 9 }))
+  must(await a.from('rt_basic').insert({ title: 'basic' }))
+  await eventsOf(w, 2)
+  await sleep(300)
+  assertEq(w.events[0].length, 2, 'unfiltered binding fires for both rt_full inserts')
+  assertEq(w.events[1].length, 1, 'n=eq.1 binding fires once')
+  assertEq(w.events[2].length, 1, 'rt_basic binding fires once')
+  assertEq(w.events[1][0].new.title, 'one')
+  assertEq(w.events[2][0].table, 'rt_basic')
+  await closeAll()
+})
+
+await step("postgres_changes RLS hides other user's rows", async () => {
+  const { a, b } = await bootUsers()
+  const wa = await watch(a.sb, [PC('rt_items', 'INSERT')])
+  const wb = await watch(b.sb, [PC('rt_items', 'INSERT')])
+  const adm = admin()
+  must(await adm.from('rt_items').insert({ title: 'for-a', owner_id: a.id }))
+  must(await adm.from('rt_items').insert({ title: 'for-b', owner_id: b.id }))
+  await eventsOf(wa)
+  await eventsOf(wb)
+  await sleep(QUIET_MS)
+  assertEq(canon(wa.events[0].map((p) => p.new.title)), '["for-a"]')
+  assertEq(canon(wb.events[0].map((p) => p.new.title)), '["for-b"]')
+  await closeAll()
+})
+
+await step('postgres_changes invalid filter -> system error, channel still SUBSCRIBED for broadcast', async () => {
+  const w = await watch(newClient(), [PC('rt_full', 'INSERT', { filter: 'n=bogus.1' })])
+  await waitFor(() => w.pcSystem('error').length > 0, 'postgres_changes system error')
+  assert(w.pcSystem('error')[0].message.length > 0, 'error message present')
+  assertEq(w.ch.state, 'joined')
+  assertEq(w.statuses.join(','), 'SUBSCRIBED')
+  must(await admin().from('rt_full').insert({ title: 'x', n: 1 }))
+  await expectQuiet(w)
+  await closeAll()
+})
+
+await step('postgres_changes table without realtime -> system error', async () => {
+  const w = await watch(newClient(), [PC('rt_plain', 'INSERT')])
+  await waitFor(() => w.pcSystem('error').length > 0, 'system error')
+  const m = w.pcSystem('error')[0].message
+  assert(m.startsWith('Unable to subscribe to changes with given parameters'), m)
+  assert(m.includes('table: rt_plain'), m)
+  must(await admin().from('rt_plain').insert({ title: 'x' }))
+  await expectQuiet(w)
+  await closeAll()
+})
+
+await step('postgres_changes change via rpc is delivered', async () => {
+  const w = await watch(newClient(), [PC('rt_full', 'INSERT')])
+  must(await admin().rpc('rt_add_full', { p_title: 'from-rpc' }))
+  const [p] = await eventsOf(w)
+  assertEq(p.new.title, 'from-rpc')
+  assertEq(p.table, 'rt_full')
+  await closeAll()
+})
+
+await step('postgres_changes Prefer tx=rollback delivers nothing', async () => {
+  const w = await watch(newClient(), [PC('rt_full', 'INSERT')])
+  const a = admin()
+  must(await a.from('rt_full').insert({ title: 'rolled-back', n: 1 }).rollback())
+  await expectQuiet(w)
+  must(await a.from('rt_full').insert({ title: 'committed', n: 2 }))
+  const [p] = await eventsOf(w)
+  assertEq(p.new.title, 'committed')
+  await closeAll()
+})
+
+await step('postgres_changes too many changes -> system error', async () => {
+  const w = await watch(newClient(), [PC('rt_full', 'INSERT')])
+  must(await admin().from('rt_full').insert(Array.from({ length: 10 }, (_, i) => ({ title: 'bulk', n: i }))))
+  await waitFor(() => w.pcSystem('error').length > 0, 'TooManyChanges system error')
+  const m = w.pcSystem('error')[0].message
+  assert(/^TooManyChanges: 6 changes in one transaction exceed max_changes_per_tx \(5\); refetch$/.test(m), m)
+  assertEq(w.events[0].length, 0, 'no partial inserts delivered')
+  must(await admin().from('rt_full').insert({ title: 'small', n: 1 }))
+  const [p] = await eventsOf(w)
+  assertEq(p.new.title, 'small')
+  await closeAll()
+})
+
+await step('postgres_changes postgres_changes_options.wait SUBSCRIBED after reply', async () => {
+  const w = await watch(newClient(), [PC('rt_full', 'INSERT')], { postgres_changes_options: { wait: true } })
+  must(await admin().from('rt_full').insert({ title: 'right-after', n: 1 }))
+  const [p] = await eventsOf(w)
+  assertEq(p.new.title, 'right-after')
+  await closeAll()
+})
+
+await step('postgres_changes wait true with invalid filter gives CHANNEL_ERROR', async () => {
+  const w = await watch(newClient(), [PC('rt_full', 'INSERT', { filter: 'n=bogus.1' })], { postgres_changes_options: { wait: true } }, { expect: 'CHANNEL_ERROR' })
+  assert(w.errors[0].includes('RealtimeDisabledForConfiguration:'), w.errors[0])
+  assert(!w.statuses.includes('SUBSCRIBED'), `statuses ${w.statuses}`)
+  await closeAll()
+})
+
+await step('postgres_changes same filter different select gets two payload shapes', async () => {
+  const w = await watch(newClient(), [PC('rt_full', 'INSERT', { select: ['id'] }), PC('rt_full', 'INSERT')])
+  const row = must(await admin().from('rt_full').insert({ title: 'shape', n: 7 }).select().single())
+  const [narrow] = await eventsOf(w, 0)
+  const [wide] = await eventsOf(w, 1)
+  assertEq(canon(narrow.new), canon({ id: row.id }))
+  assertEq(canon(wide.new), canon({ id: row.id, title: 'shape', n: 7 }))
+  await closeAll()
+})
+
+await step('postgres_changes DELETE filter on non-PK column does not fire with old pk', async () => {
+  const sb = newClient()
+  const byTitle = await watch(sb, [PC('rt_basic', 'DELETE', { filter: 'title=eq.gone' })])
+  const a = admin()
+  const row = must(await a.from('rt_basic').insert({ title: 'gone' }).select().single())
+  const byId = await watch(sb, [PC('rt_basic', 'DELETE', { filter: `id=eq.${row.id}` })])
+  must(await a.from('rt_basic').delete().eq('id', row.id).select())
+  const [p] = await eventsOf(byId)
+  assertEq(canon(p.old), canon({ id: row.id }))
+  await expectQuiet(byTitle)
+  await closeAll()
+})
+
+await step('postgres_changes vsn 1.0.0 postgres_changes', async () => {
+  const rt = rawClient({ params: { apikey: PUBLISHABLE_KEY }, vsn: '1.0.0' }).realtime
+  const w = await watch({ channel: (n, o) => rt.channel(n, o) }, [PC('rt_basic', 'INSERT')])
+  const row = must(await admin().from('rt_basic').insert({ title: 'v1' }).select().single())
+  const [p] = await eventsOf(w)
+  assertEq(canon(p.new), canon({ id: row.id, title: 'v1' }))
+  assertEq(p.eventType, 'INSERT')
+  await closeAll()
+})
+
+await step('postgres_changes types round-trip', async () => {
+  const w = await watch(newClient(), [PC('rt_types', 'INSERT')])
+  const raw = []
+  const ws = new globalThis.WebSocket(`${wsEndpoint}/websocket?apikey=${PUBLISHABLE_KEY}&vsn=1.0.0`)
+  ws.onmessage = (m) => raw.push(String(m.data))
+  await waitFor(() => ws.readyState === 1, 'raw socket open')
+  ws.send(JSON.stringify({ topic: 'realtime:raw-types', event: 'phx_join', ref: '1', join_ref: '1', payload: { config: { broadcast: { self: false }, presence: { key: '' }, private: false, postgres_changes: [PC('rt_types', 'INSERT')] } } }))
+  await waitFor(() => raw.some((r) => r.includes('"phx_reply"')), 'raw join reply')
+  const rowId = Math.floor(Math.random() * 1e9)
+  const uid = '3f2b8a1e-5d4c-4b6a-9e0f-1a2b3c4d5e6f'
+  must(await admin().from('rt_types').insert({
+    id: rowId, big: '9007199254740993', num: '12345.6789', flag: true, uid,
+    ts: '2026-12-12T10:11:12.345+00:00', doc: { a: [1, { b: null }] }, tags: ['x', 'y z'], nothing: null,
+  }))
+  const [p] = await eventsOf(w)
+  assertEq(p.new.id, rowId)
+  assertEq(p.new.big, 9007199254740992, 'int8 decodes to nearest double')
+  assertEq(p.new.num, 12345.6789)
+  assertEq(p.new.flag, true)
+  assertEq(p.new.uid, uid)
+  assertEq(new Date(p.new.ts).toISOString(), '2026-12-12T10:11:12.345Z')
+  assertEq(canon(p.new.doc), canon({ a: [1, { b: null }] }))
+  assertEq(canon(p.new.tags), canon(['x', 'y z']))
+  assertEq(p.new.nothing, null)
+  const frame = await waitFor(() => raw.find((r) => r.includes('"postgres_changes"') && r.includes('"columns"')), 'raw change frame')
+  assert(frame.includes('"big":9007199254740993'), `wire keeps int8 exact: ${frame}`)
+  const cols = Object.fromEntries(JSON.parse(frame).payload.data.columns.map((c) => [c.name, c.type]))
+  assertEq(canon(cols), canon({ id: 'int8', big: 'int8', num: 'numeric', flag: 'bool', uid: 'uuid', ts: 'timestamptz', doc: 'jsonb', tags: '_text', nothing: 'text' }))
+  ws.close()
+  await closeAll()
+})
+
 await closeAll()
 process.exit(failures ? 1 : 0)

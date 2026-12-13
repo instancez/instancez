@@ -111,15 +111,69 @@ func startRTBackend(t *testing.T, ctx context.Context) *rtBackend {
 			JWTExpiry: "1h", AllowAnonymous: &allowAnon,
 			Email: &domain.AuthEmail{VerifyEmail: false},
 		},
-		Realtime: &domain.Realtime{Policies: []domain.RealtimePolicy{
+		Realtime: &domain.Realtime{Limits: domain.RealtimeLimits{MaxChangesPerTx: intPtr(5)}, Policies: []domain.RealtimePolicy{
 			{Operations: []string{"select"}, Using: private},
 			{Operations: []string{"insert"}, WithCheck: private},
 		}},
 		Tables: map[string]domain.Table{
-			"rt_items": {Fields: []domain.Field{
+			"rt_items": {
+				Realtime:   &domain.TableRealtime{},
+				RLSEnabled: boolPtr(true),
+				Fields: []domain.Field{
+					{Name: "id", Type: "bigserial", PrimaryKey: true},
+					{Name: "title", Type: "text"},
+					{Name: "owner_id", Type: "uuid"},
+				},
+				RLS: []domain.RLSPolicy{
+					{Operations: []string{"select", "update", "delete"}, Using: "owner_id = auth.uid()"},
+					{Operations: []string{"insert"}, WithCheck: "owner_id = auth.uid()"},
+				},
+			},
+			"rt_full": {
+				Realtime: &domain.TableRealtime{Old: "full"},
+				Fields: []domain.Field{
+					{Name: "id", Type: "bigserial", PrimaryKey: true},
+					{Name: "title", Type: "text"},
+					{Name: "n", Type: "integer"},
+				},
+			},
+			"rt_basic": {
+				Realtime: &domain.TableRealtime{},
+				Fields: []domain.Field{
+					{Name: "id", Type: "bigserial", PrimaryKey: true},
+					{Name: "title", Type: "text"},
+				},
+			},
+			"rt_nopk": {
+				Realtime: &domain.TableRealtime{},
+				Fields:   []domain.Field{{Name: "title", Type: "text"}},
+			},
+			"rt_plain": {Fields: []domain.Field{
 				{Name: "id", Type: "bigserial", PrimaryKey: true},
 				{Name: "title", Type: "text"},
 			}},
+			"rt_types": {
+				Realtime: &domain.TableRealtime{},
+				Fields: []domain.Field{
+					{Name: "id", Type: "bigint", PrimaryKey: true},
+					{Name: "big", Type: "bigint"},
+					{Name: "num", Type: "numeric"},
+					{Name: "flag", Type: "boolean"},
+					{Name: "uid", Type: "uuid"},
+					{Name: "ts", Type: "timestamptz"},
+					{Name: "doc", Type: "jsonb"},
+					{Name: "tags", Type: "text[]"},
+					{Name: "nothing", Type: "text"},
+				},
+			},
+		},
+		RPC: map[string]domain.Function{
+			"rt_add_full": {
+				Language: "plpgsql", Security: "invoker", Volatility: "volatile",
+				Args:    []domain.FuncArg{{Name: "p_title", Type: "text"}},
+				Returns: domain.FuncReturn{Type: "void"},
+				Body:    "BEGIN INSERT INTO rt_full (title) VALUES (p_title); END;",
+			},
 		},
 	}
 	if err := app.NewMigrator(owner.Database).Apply(ctx, cfg); err != nil {
@@ -340,3 +394,6 @@ func mustParse(t *testing.T, raw string) *url.URL {
 	return u
 }
 
+func boolPtr(b bool) *bool { return &b }
+
+func intPtr(i int) *int { return &i }
