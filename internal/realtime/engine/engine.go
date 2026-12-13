@@ -54,7 +54,9 @@ func New(d Deps) *Engine {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
-	return &Engine{d: d, handlers: map[string]FrameHandler{}, boots: map[string]string{}}
+	e := &Engine{d: d, handlers: map[string]FrameHandler{}, boots: map[string]string{}}
+	RegisterChanges(e)
+	return e
 }
 
 // OnJoin, OnLeave and Handle must be called before the first Event.

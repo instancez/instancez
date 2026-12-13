@@ -174,6 +174,7 @@ type fix struct {
 	deleted    []map[string]any
 	connTopics []map[string]any
 	failExec   map[string]error
+	insertArgs [][]any
 }
 
 func newFix(t *testing.T) *fix {
@@ -198,6 +199,11 @@ func newFix(t *testing.T) *fix {
 func (f *fix) handle(sql string, args []any) ([]map[string]any, error) {
 	if err := f.failExec[sql]; err != nil {
 		return nil, err
+	}
+	if sql == sqlInsertBindings {
+		f.db.mu.Lock()
+		f.insertArgs = append(f.insertArgs, args)
+		f.db.mu.Unlock()
 	}
 	switch sql {
 	case sqlCountOthers:
