@@ -723,3 +723,57 @@ SELECT 'c' || g, 'realtime:room', false, 'k' || g, 'r' || g, '{"name":"user","st
 		}
 	}
 }
+
+func expireToken(env *itEnv, conn string) {
+	env.exec(`UPDATE realtime.subscriptions SET token_exp = now() - interval '1 minute' WHERE conn_id = $1`, conn)
+}
+
+func TestExpiredSubCannotTrackOrUntrack(t *testing.T) {
+	env := itSetup(t)
+	eng := env.engine("gw1", nil)
+	joinPresent(t, eng, "gw1", "c1", roomTopic, "ada")
+	presFrame(t, eng, "gw1", "c1", roomTopic, "track", map[string]any{"a": 1})
+	expireToken(env, "c1")
+	for _, ev := range []string{"track", "untrack"} {
+		res := presFrame(t, eng, "gw1", "c1", roomTopic, ev, map[string]any{"a": 2})
+		if s, resp := replyOf(t, res); s != "error" || len(resp) != 0 || len(msgsNamed(res, "presence_diff")) != 0 {
+			t.Fatalf("%s: %v", ev, events(res))
+		}
+	}
+	if env.count(`SELECT count(*) AS n FROM realtime.presence WHERE conn_id = 'c1' AND meta = '{"a":1}'`) != 1 {
+		t.Fatal("expired sub must not change presence")
+	}
+}
+
+func TestExpiredSubscriberGetsNoDiffOrState(t *testing.T) {
+	env := itSetup(t)
+	eng := env.engine("gw1", nil)
+	joinPresent(t, eng, "gw1", "c1", roomTopic, "ada")
+	joinPresent(t, eng, "gw1", "old", roomTopic, "")
+	expireToken(env, "old")
+	res := presFrame(t, eng, "gw1", "c1", roomTopic, "track", map[string]any{"a": 1})
+	if len(diffTo(res, "old")) != 0 || len(diffTo(res, "c1")) != 1 {
+		t.Fatalf("diff recipients wrong: %+v", msgsNamed(res, "presence_diff"))
+	}
+	joinPresent(t, eng, "gw1", "c2", roomTopic, "bob")
+	presFrame(t, eng, "gw1", "c2", roomTopic, "track", map[string]any{})
+	expireToken(env, "c2")
+	st := msgsNamed(joinPresent(t, eng, "gw1", "c3", roomTopic, ""), "presence_state")
+	if len(st) != 1 || len(metasOf(t, st[0].Data, "", "bob")) != 0 || len(metasOf(t, st[0].Data, "", "ada")) != 1 {
+		t.Fatalf("state must hide expired members: %s", st[0].Data)
+	}
+}
+
+func TestRegressionRateLimitedTrackDoesNotEnablePresence(t *testing.T) {
+	env := itSetup(t)
+	mustEvent(t, env.engine("gw1", nil), "gw1", "c1", "phx_join", roomTopic, "1", map[string]any{}, testPK)
+	env.exec(`UPDATE realtime.subscriptions SET presence_calls = 5, presence_window = now() WHERE conn_id = 'c1'`)
+	env.rows(sqlTrack, "c1", roomTopic, "ref", `{}`)
+	r := env.rows(`SELECT presence_enabled, presence_calls FROM realtime.subscriptions WHERE conn_id = 'c1'`)[0]
+	if r["presence_enabled"] != false || r["presence_calls"] != int32(6) {
+		t.Fatalf("row %v", r)
+	}
+	if env.count(`SELECT count(*) AS n FROM realtime.presence`) != 0 {
+		t.Fatal("rate limited call must store nothing")
+	}
+}

@@ -543,3 +543,17 @@ func TestTrackWithStaleJoinRefIsUnmatched(t *testing.T) {
 		t.Fatalf("%s %v", status, resp)
 	}
 }
+
+func TestMaxCallsSQLMatchesConst(t *testing.T) {
+	if maxCalls != strconv.Itoa(presenceMaxCalls) {
+		t.Fatalf("maxCalls %q != %d", maxCalls, presenceMaxCalls)
+	}
+}
+
+func TestTrackErrorBuildsNoDiff(t *testing.T) {
+	f := presenceFix(t, nil)
+	f.failExec[sqlTrack] = errors.New("db down")
+	if got := events(f.event(trackEv(map[string]any{}))); len(got) != 1 || got[0] != "phx_reply" {
+		t.Fatalf("events %v", got)
+	}
+}

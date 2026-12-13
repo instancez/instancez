@@ -171,7 +171,9 @@ func (e *Engine) doJoin(ctx context.Context, ev realtime.Event, c chanID) (realt
 		if p.Config.Presence.Enabled {
 			return realtime.Result{}, &joinFailure{reason: err.Error(), permanent: true, metric: "invalid"}
 		}
-		key, _ = PresenceKey(nil)
+		if key, err = PresenceKey(nil); err != nil {
+			return realtime.Result{}, err
+		}
 	}
 	p.Config.Presence.Key = mustJSON(key)
 

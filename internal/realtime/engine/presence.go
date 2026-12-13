@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 
 	"github.com/google/uuid"
 
@@ -27,11 +26,12 @@ const (
 FROM realtime.presence p
 JOIN realtime.subscriptions s ON s.conn_id = p.conn_id AND s.topic = p.topic
 JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
-WHERE p.topic = $1 AND p.private = $2
+WHERE p.topic = $1 AND p.private = $2 AND (s.token_exp IS NULL OR s.token_exp > now())
 ORDER BY p.key, p.updated_at`
 
 	sqlPresenceLeaveRecipients = `SELECT s.topic, s.private, s.conn_id, s.join_ref FROM realtime.subscriptions s
-WHERE (s.topic, s.private) IN (SELECT * FROM unnest($1::text[], $2::boolean[])) AND s.presence_enabled AND s.can_presence_read`
+WHERE (s.topic, s.private) IN (SELECT * FROM unnest($1::text[], $2::boolean[])) AND s.presence_enabled AND s.can_presence_read
+  AND (s.token_exp IS NULL OR s.token_exp > now())`
 
 	presenceRateWindow = `CASE WHEN presence_window > now() - interval '30 seconds' THEN presence_window ELSE now() END`
 	presenceRateCalls  = `CASE WHEN presence_window > now() - interval '30 seconds' THEN presence_calls + 1 ELSE 1 END`
@@ -43,16 +43,16 @@ FROM (SELECT 1) one LEFT JOIN (
   SELECT s.conn_id, s.join_ref, s.gateway_id, g.url
   FROM realtime.subscriptions s JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
   WHERE s.topic = $2 AND s.private = (SELECT private FROM rl) AND s.can_presence_read
-    AND (s.presence_enabled OR s.conn_id = $1)) r ON true`
+    AND (s.token_exp IS NULL OR s.token_exp > now()) AND (s.presence_enabled OR s.conn_id = $1)) r ON true`
 )
 
-var maxCalls = strconv.Itoa(presenceMaxCalls)
+const maxCalls = "5"
 
 // sqlTrack enables presence, counts the call, upserts the entry and lists recipients in one statement.
 var sqlTrack = `WITH rl AS (
   UPDATE realtime.subscriptions SET presence_enabled = presence_enabled OR (` + presenceRateCalls + `) <= ` + maxCalls + `,
     presence_calls = ` + presenceRateCalls + `, presence_window = ` + presenceRateWindow + `
-  WHERE conn_id = $1 AND topic = $2 AND can_presence_write
+  WHERE conn_id = $1 AND topic = $2 AND can_presence_write AND (token_exp IS NULL OR token_exp > now())
   RETURNING presence_calls, presence_key, private),
 cur AS (SELECT presence_enabled FROM realtime.subscriptions WHERE conn_id = $1 AND topic = $2),
 old AS (SELECT phx_ref, meta FROM realtime.presence WHERE conn_id = $1 AND topic = $2),
@@ -67,7 +67,7 @@ up AS (
 var sqlUntrack = `WITH rl AS (
   UPDATE realtime.subscriptions SET
     presence_calls = ` + presenceRateCalls + `, presence_window = ` + presenceRateWindow + `
-  WHERE conn_id = $1 AND topic = $2 AND can_presence_write
+  WHERE conn_id = $1 AND topic = $2 AND can_presence_write AND (token_exp IS NULL OR token_exp > now())
   RETURNING presence_calls, private),
 cur AS (SELECT presence_enabled FROM realtime.subscriptions WHERE conn_id = $1 AND topic = $2),
 d AS (
@@ -395,11 +395,14 @@ func (e *Engine) track(ctx context.Context, ev realtime.Event, c chanID, raw jso
 	}
 	ref := NewPhxRef()
 	s, o, err := e.run(ctx, ev, sqlTrack, true, ev.Conn, c.topic, ref, string(fields))
-	var leaves map[string][]Meta
-	if o.oldRef != "" {
-		leaves = map[string][]Meta{o.key: {{PhxRef: o.oldRef, Fields: o.oldMeta}}}
+	var diff json.RawMessage
+	if err == nil && s != nil && o.calls > 0 && o.calls <= presenceMaxCalls {
+		var leaves map[string][]Meta
+		if o.oldRef != "" {
+			leaves = map[string][]Meta{o.key: {{PhxRef: o.oldRef, Fields: o.oldMeta}}}
+		}
+		diff = encodeDiff(map[string][]Meta{o.key: {{PhxRef: ref, PhxRefPrev: o.oldRef, Fields: fields}}}, leaves)
 	}
-	diff := encodeDiff(map[string][]Meta{o.key: {{PhxRef: ref, PhxRefPrev: o.oldRef, Fields: fields}}}, leaves)
 	return e.settle(ctx, ev, s, o, err, diff)
 }
 
