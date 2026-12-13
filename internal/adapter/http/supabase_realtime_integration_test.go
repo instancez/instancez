@@ -58,7 +58,7 @@ func TestSupabaseJSRealtimeCompat(t *testing.T) {
 
 	for _, mode := range []string{"inprocess", "gateway", "disabled"} {
 		t.Run(mode, func(t *testing.T) {
-			if _, err := be.owner.Exec(ctx, `TRUNCATE realtime.subscriptions, realtime.gateways CASCADE`); err != nil {
+			if _, err := be.owner.Exec(ctx, `TRUNCATE realtime.subscriptions, realtime.gateways, realtime.presence CASCADE`); err != nil {
 				t.Fatal(err)
 			}
 			base := be.start(t, mode)
@@ -103,7 +103,8 @@ func startRTBackend(t *testing.T, ctx context.Context) *rtBackend {
 
 	allowAnon := true
 	private := "auth.uid() is not null AND realtime.topic() <> 'denied'"
-	writable := private + " AND realtime.topic() NOT LIKE 'ro:%'"
+	readable := private + " AND realtime.topic() NOT LIKE 'nopresr:%'"
+	writable := private + " AND realtime.topic() NOT LIKE 'ro:%' AND realtime.topic() NOT LIKE 'nopresw:%' AND realtime.topic() NOT LIKE 'wdrop:%'"
 	cfg := &domain.Config{
 		Version: 1,
 		Project: domain.Project{Name: "rtcompat"},
@@ -113,8 +114,11 @@ func startRTBackend(t *testing.T, ctx context.Context) *rtBackend {
 			Email: &domain.AuthEmail{VerifyEmail: false},
 		},
 		Realtime: &domain.Realtime{Limits: domain.RealtimeLimits{MaxChangesPerTx: intPtr(5)}, Policies: []domain.RealtimePolicy{
-			{Operations: []string{"select"}, Using: private},
+			{Operations: []string{"select"}, Using: readable},
+			{Operations: []string{"select"}, Extensions: []string{"broadcast"}, Using: "auth.uid() is not null AND realtime.topic() LIKE 'nopresr:%'"},
 			{Operations: []string{"insert"}, WithCheck: writable},
+			{Operations: []string{"insert"}, Extensions: []string{"broadcast"}, WithCheck: "auth.uid() is not null AND realtime.topic() LIKE 'nopresw:%'"},
+			{Operations: []string{"insert"}, Extensions: []string{"presence"}, WithCheck: "realtime.topic() LIKE 'wdrop:%' AND auth.uid() = '00000000-0000-0000-0000-0000000000aa'::uuid"},
 			{Operations: []string{"insert"}, Extensions: []string{"persistence"}, WithCheck: "realtime.topic() LIKE 'vault:%'"},
 		}},
 		Tables: map[string]domain.Table{

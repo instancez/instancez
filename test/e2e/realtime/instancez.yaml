@@ -12,6 +12,7 @@ server:
 realtime:
   limits:
     messages_per_second: 100
+    max_connections: 1000
   policies:
     - operations: [select]
       using: "auth.uid() is not null AND realtime.topic() LIKE 'vault:%'"
