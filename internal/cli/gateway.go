@@ -38,6 +38,8 @@ type gatewayConfig struct {
 	drain                     time.Duration
 }
 
+var hostname = os.Hostname
+
 func (c gatewayConfig) sendURL() string { return strings.TrimRight(c.advertise, "/") + "/send" }
 
 func newGatewayCmd() *cobra.Command {
@@ -111,8 +113,10 @@ func resolveGatewayConfig(getenv func(string) string, f gatewayFlags) (gatewayCo
 		return c, err
 	}
 	var err error
-	if c.forwardHost, err = envBool(getenv, "INSTANCEZ_GATEWAY_FORWARD_HOST"); err != nil {
-		return c, err
+	if v := getenv("INSTANCEZ_GATEWAY_FORWARD_HOST"); v != "" {
+		if c.forwardHost, err = parseBool(v); err != nil {
+			return c, fmt.Errorf("INSTANCEZ_GATEWAY_FORWARD_HOST: %w", err)
+		}
 	}
 	if c.hosts, err = gatewayHostPolicy(getenv, strings.Contains(c.upstream, "{host}") || c.forwardHost); err != nil {
 		return c, err
@@ -121,7 +125,9 @@ func resolveGatewayConfig(getenv func(string) string, f gatewayFlags) (gatewayCo
 		return c, err
 	}
 	if c.id = firstNonEmpty(f.id, getenv("INSTANCEZ_GATEWAY_ID")); c.id == "" {
-		c.id, _ = os.Hostname()
+		if c.id, _ = hostname(); c.id == "" {
+			c.id = "gw-" + realtime.NewConnID()
+		}
 	}
 	c.advertise = strings.TrimRight(firstNonEmpty(f.advertise, getenv("INSTANCEZ_GATEWAY_ADVERTISE_URL")), "/")
 	if c.advertise == "" {
@@ -133,10 +139,10 @@ func resolveGatewayConfig(getenv func(string) string, f gatewayFlags) (gatewayCo
 	if c.forwardTimeout, err = envDuration(getenv, "INSTANCEZ_GATEWAY_FORWARD_TIMEOUT", 30*time.Second); err != nil {
 		return c, err
 	}
-	if c.maxConns, err = envCount(getenv, "INSTANCEZ_GATEWAY_MAX_CONNECTIONS", 20000); err != nil {
+	if c.maxConns, err = envLimit(getenv, "INSTANCEZ_GATEWAY_MAX_CONNECTIONS", 20000); err != nil {
 		return c, err
 	}
-	if c.maxConnsPerHost, err = envCount(getenv, "INSTANCEZ_GATEWAY_MAX_CONNECTIONS_PER_HOST", 0); err != nil {
+	if c.maxConnsPerHost, err = envLimit(getenv, "INSTANCEZ_GATEWAY_MAX_CONNECTIONS_PER_HOST", 0); err != nil {
 		return c, err
 	}
 	secs, err := envCount(getenv, "INSTANCEZ_GATEWAY_DRAIN_SECONDS", 60)
@@ -186,18 +192,6 @@ func requireHTTPURL(name, raw string) error {
 	return nil
 }
 
-func envBool(getenv func(string) string, name string) (bool, error) {
-	v := getenv(name)
-	if v == "" {
-		return false, nil
-	}
-	b, err := strconv.ParseBool(v)
-	if err != nil {
-		return false, fmt.Errorf("%s: want true or false, got %q", name, v)
-	}
-	return b, nil
-}
-
 func envDuration(getenv func(string) string, name string, def time.Duration) (time.Duration, error) {
 	v := getenv(name)
 	if v == "" {
@@ -220,6 +214,15 @@ func envCount(getenv func(string) string, name string, def int) (int, error) {
 		return 0, fmt.Errorf("%s: want a non-negative integer, got %q", name, v)
 	}
 	return n, nil
+}
+
+// envLimit is envCount but a set value must be at least 1.
+func envLimit(getenv func(string) string, name string, def int) (int, error) {
+	n, err := envCount(getenv, name, def)
+	if err == nil && getenv(name) != "" && n == 0 {
+		return 0, fmt.Errorf("%s: must be at least 1 when set", name)
+	}
+	return n, err
 }
 
 func splitList(s string) []string {
@@ -270,12 +273,11 @@ func runGatewayWithTelemetry(ctx context.Context, cfg gatewayConfig, ln net.List
 
 // runGateway serves until the first signal, drains, and exits; a second signal closes the rest at once.
 func runGateway(ctx context.Context, cfg gatewayConfig, ln net.Listener, sigs <-chan os.Signal, logger *slog.Logger) error {
-	master := cfg.master
 	hub := gateway.NewHub(gateway.Config{
 		Ref: realtime.GatewayRef{ID: cfg.id, Boot: realtime.NewConnID(), URL: cfg.sendURL()},
 		Upstream: &realtime.HTTPUpstream{
 			Base: cfg.upstream, ForwardHost: cfg.forwardHost, Timeout: cfg.forwardTimeout,
-			Secret: func(host string) string { s, _ := realtime.DeriveHostSecret(master, host); return s },
+			Secret: func(host string) string { s, _ := realtime.DeriveHostSecret(cfg.master, host); return s },
 		},
 		Hosts: cfg.hosts, MaxConns: cfg.maxConns, MaxConnsPerHost: cfg.maxConnsPerHost,
 		ForwardTimeout: cfg.forwardTimeout, Logger: logger,

@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 
@@ -49,8 +50,8 @@ func (h *Hub) handleSend(w http.ResponseWriter, r *http.Request, masters []strin
 		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
-	var b realtime.Batch
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxSendBody)).Decode(&b); err != nil {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxSendBody))
+	if err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
 			writeError(w, http.StatusRequestEntityTooLarge, "request too large")
@@ -59,9 +60,20 @@ func (h *Hub) handleSend(w http.ResponseWriter, r *http.Request, masters []strin
 		writeError(w, http.StatusBadRequest, "bad request")
 		return
 	}
-	if !h.hostSecretMatches(tok, b.Host, masters) {
-		h.log.Warn("send rejected", "reason", "unauthorized")
+	// ponytail: the raw body is buffered up to 16 MiB before auth because the host lives in it; move the host to a header to cap this.
+	var head struct{ Host string }
+	if err := json.Unmarshal(raw, &head); err != nil {
+		writeError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !h.hostSecretMatches(tok, head.Host, masters) {
+		h.log.Warn("send rejected", "host", trunc(head.Host), "reason", "unauthorized")
 		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	var b realtime.Batch
+	if err := json.Unmarshal(raw, &b); err != nil {
+		writeError(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	resp, err := h.Send(r.Context(), "", b)

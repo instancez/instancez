@@ -45,7 +45,7 @@ func (h *Hub) waitEmpty(budget time.Duration) {
 	defer deadline.Stop()
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
-	for len(h.allConns()) > 0 {
+	for h.inflight.Load() > 0 {
 		select {
 		case <-deadline.C:
 			return

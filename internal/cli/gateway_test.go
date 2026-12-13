@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -98,6 +99,8 @@ func TestStartupRefusesHostUpstreamWithoutAllowlist(t *testing.T) {
 		"bad timeout":               with("INSTANCEZ_GATEWAY_FORWARD_TIMEOUT", "soon"),
 		"zero timeout":              with("INSTANCEZ_GATEWAY_FORWARD_TIMEOUT", "0s"),
 		"negative max conns":        with("INSTANCEZ_GATEWAY_MAX_CONNECTIONS", "-1"),
+		"zero max conns":            with("INSTANCEZ_GATEWAY_MAX_CONNECTIONS", "0"),
+		"zero per host":             with("INSTANCEZ_GATEWAY_MAX_CONNECTIONS_PER_HOST", "0"),
 		"bad per host":              with("INSTANCEZ_GATEWAY_MAX_CONNECTIONS_PER_HOST", "x"),
 		"negative drain":            with("INSTANCEZ_GATEWAY_DRAIN_SECONDS", "-5"),
 		"bad port env":              with("PORT", "99999"),
@@ -204,14 +207,23 @@ func TestGatewayRegisteredInRoot(t *testing.T) {
 }
 
 type upstreamSpy struct {
-	mu     sync.Mutex
-	events []realtime.Event
-	auths  []string
+	disconnectDelay time.Duration
+	hang            bool
+	mu              sync.Mutex
+	events          []realtime.Event
+	auths           []string
 }
 
 func (u *upstreamSpy) handler(w http.ResponseWriter, r *http.Request) {
 	var ev realtime.Event
 	_ = json.NewDecoder(r.Body).Decode(&ev)
+	if ev.Kind == "disconnect" {
+		if u.hang {
+			<-r.Context().Done()
+			return
+		}
+		time.Sleep(u.disconnectDelay)
+	}
 	u.mu.Lock()
 	u.events = append(u.events, ev)
 	u.auths = append(u.auths, r.Header.Get("Authorization"))
@@ -323,4 +335,75 @@ func TestRunGatewayExitsWhenListenerDies(t *testing.T) {
 	err = runGateway(context.Background(), cfg, ln, make(chan os.Signal), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	assert.Error(t, err)
 	assert.False(t, strings.Contains(err.Error(), "master-secret"))
+}
+
+func TestGatewayIDFallsBackWhenHostnameUnavailable(t *testing.T) {
+	old := hostname
+	defer func() { hostname = old }()
+	for name, fn := range map[string]func() (string, error){
+		"error": func() (string, error) { return "", errors.New("boom") },
+		"empty": func() (string, error) { return "", nil },
+	} {
+		hostname = fn
+		cfg, err := resolve(t, baseGatewayEnv(), gatewayFlags{})
+		require.NoError(t, err, name)
+		assert.True(t, strings.HasPrefix(cfg.id, "gw-") && len(cfg.id) > 10, "%s: %q", name, cfg.id)
+	}
+	hostname = func() (string, error) { return "pod-1", nil }
+	cfg, err := resolve(t, baseGatewayEnv(), gatewayFlags{})
+	require.NoError(t, err)
+	assert.Equal(t, "pod-1", cfg.id)
+}
+
+// startDrainGateway connects one socket, signals twice, and returns how long runGateway took to exit and the disconnects seen by then.
+func startDrainGateway(t *testing.T, spy *upstreamSpy) (time.Duration, []string) {
+	t.Helper()
+	up := httptest.NewServer(http.HandlerFunc(spy.handler))
+	defer up.Close()
+	env := baseGatewayEnv()
+	env["INSTANCEZ_GATEWAY_UPSTREAM"] = up.URL
+	env["INSTANCEZ_GATEWAY_DRAIN_SECONDS"] = "30"
+	cfg, err := resolveGatewayConfig(envMap(env), gatewayFlags{advertise: "http://127.0.0.1:1", id: "gw-test"})
+	require.NoError(t, err)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	sigs := make(chan os.Signal, 2)
+	done := make(chan error, 1)
+	go func() {
+		done <- runGateway(context.Background(), cfg, ln, sigs, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	}()
+	hc := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, n, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, n, ln.Addr().String())
+	}}}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	var ws *websocket.Conn
+	waitFor(t, "dial", func() bool {
+		ws, _, err = websocket.Dial(ctx, "ws://gw.example.com/realtime/v1/websocket?apikey=k", &websocket.DialOptions{HTTPClient: hc})
+		return err == nil
+	})
+	defer func() { _ = ws.CloseNow() }()
+	go func() { _, _, _ = ws.Read(ctx) }()
+	start := time.Now()
+	sigs <- syscall.SIGTERM
+	sigs <- syscall.SIGTERM
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("runGateway did not exit")
+	}
+	return time.Since(start), spy.reasons()
+}
+
+func TestRegressionDrainWaitsForDisconnectForwards(t *testing.T) {
+	spy := &upstreamSpy{disconnectDelay: 200 * time.Millisecond}
+	_, seen := startDrainGateway(t, spy)
+	assert.Equal(t, []string{"drain"}, seen, "disconnect must be delivered before exit")
+}
+
+func TestDrainBoundedWhenUpstreamHangs(t *testing.T) {
+	elapsed, _ := startDrainGateway(t, &upstreamSpy{hang: true})
+	assert.Less(t, elapsed, 4*time.Second)
+	assert.GreaterOrEqual(t, elapsed, 1500*time.Millisecond, "should have waited for the forward budget")
 }

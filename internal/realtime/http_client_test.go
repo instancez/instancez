@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -24,14 +25,8 @@ type rtFunc func(*http.Request) (*http.Response, error)
 func (f rtFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func okResponse(body string) *http.Response {
-	return &http.Response{StatusCode: 200, Body: ioNopCloser(body), Header: http.Header{}}
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}}
 }
-
-func ioNopCloser(s string) *nopBody { return &nopBody{strings.NewReader(s)} }
-
-type nopBody struct{ *strings.Reader }
-
-func (nopBody) Close() error { return nil }
 
 func dialTo(addr string) *http.Client {
 	return &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, n, _ string) (net.Conn, error) {
@@ -380,5 +375,29 @@ func TestHTTPSenderNoRedirects(t *testing.T) {
 	defer front.Close()
 	if _, err := (&HTTPSender{}).Send(context.Background(), front.URL, Batch{V: 1}); err == nil || landed.Load() != 0 {
 		t.Fatalf("err=%v landed=%d", err, landed.Load())
+	}
+}
+
+func TestNon2xxIsTypedStatusError(t *testing.T) {
+	for _, code := range []int{400, 401, 404, 503} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(code) }))
+		var se *StatusError
+		_, err := (&HTTPUpstream{Base: srv.URL, Secret: secretOf}).Event(context.Background(), Event{Host: "a.example.com"})
+		if !errors.As(err, &se) || se.Code != code {
+			t.Errorf("Event %d: %v", code, err)
+		}
+		_, err = (&HTTPUpstream{Base: srv.URL, Secret: secretOf}).Lease(context.Background(), LeaseReq{Host: "a.example.com"})
+		if !errors.As(err, &se) || se.Code != code {
+			t.Errorf("Lease %d: %v", code, err)
+		}
+		_, err = (&HTTPSender{Secret: "t"}).Send(context.Background(), srv.URL+"/send", Batch{V: 1})
+		if !errors.As(err, &se) || se.Code != code {
+			t.Errorf("Send %d: %v", code, err)
+		}
+		srv.Close()
+	}
+	var se *StatusError
+	if _, err := (&HTTPUpstream{Base: "http://x", Secret: secretOf}).Event(context.Background(), Event{Host: "127.0.0.1"}); errors.As(err, &se) {
+		t.Error("a local validation error must not be a StatusError")
 	}
 }

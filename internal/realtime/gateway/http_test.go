@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -427,7 +428,7 @@ func TestRegressionDrainClosesConnRacingTheSnapshot(t *testing.T) {
 	close(release)
 	c := <-dialed
 	if c == nil {
-		return
+		t.Fatal("the in-flight connect should still upgrade, then be drained")
 	}
 	c.readUntilClose()
 	eventually(t, "late conn drained", func() bool { return disconnects(e.up, "drain") == 1 })
@@ -579,5 +580,16 @@ func TestRunLeasesTicks(t *testing.T) {
 	case <-done:
 	case <-time.After(3 * time.Second):
 		t.Fatal("RunLeases ignored cancel")
+	}
+}
+
+func TestSendRejectedLogsHost(t *testing.T) {
+	e := newEnv(t)
+	var buf bytes.Buffer
+	e.hub.log = slog.New(slog.NewTextHandler(&buf, nil))
+	api := e.api(testMaster, "")
+	doReq(t, "POST", api.URL+"/send", "wrong", realtime.Batch{V: 1, Host: "a.example.com"})
+	if !strings.Contains(buf.String(), "send rejected") || !strings.Contains(buf.String(), "host=a.example.com") {
+		t.Errorf("log: %s", buf.String())
 	}
 }

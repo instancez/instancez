@@ -51,6 +51,7 @@ type Hub struct {
 	epoch   time.Time
 
 	draining atomic.Bool
+	inflight atomic.Int64 // conns from start until their disconnect forward ends
 
 	mu    sync.RWMutex
 	total int
@@ -265,6 +266,7 @@ func (h *Hub) connect(ctx context.Context, c *Conn) (realtime.Result, error) {
 }
 
 func (h *Hub) start(c *Conn, ws *websocket.Conn) {
+	h.inflight.Add(1)
 	now := h.cfg.Now()
 	c.ws = ws
 	c.ctx, c.cancel = context.WithCancel(context.Background())
@@ -294,6 +296,7 @@ func (h *Hub) start(c *Conn, ws *websocket.Conn) {
 }
 
 func (h *Hub) teardown(c *Conn) {
+	defer h.inflight.Add(-1)
 	reason := c.finalReason()
 	c.cancel()
 	_ = c.ws.CloseNow()
@@ -312,7 +315,11 @@ func (h *Hub) teardown(c *Conn) {
 
 	ev := c.event("disconnect")
 	ev.Reason = reason
-	ctx, cancel := context.WithTimeout(context.Background(), h.cfg.ForwardTimeout)
+	timeout := h.cfg.ForwardTimeout
+	if h.draining.Load() {
+		timeout = min(timeout, drainGrace)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	if _, err := h.cfg.Upstream.Event(ctx, ev); err != nil {
 		c.log.Warn("disconnect forward failed", "reason", "upstream_error")

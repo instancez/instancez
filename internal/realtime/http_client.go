@@ -24,6 +24,11 @@ const (
 	maxResponseBytes      = 32 << 20
 )
 
+// StatusError is a non-2xx answer from the peer.
+type StatusError struct{ Code int }
+
+func (e *StatusError) Error() string { return fmt.Sprintf("upstream status %d", e.Code) }
+
 var errNoSecret = errors.New("no secret for host")
 
 // HTTPUpstream forwards gateway events to serve over HTTP.
@@ -120,7 +125,7 @@ func postJSON(ctx context.Context, c *http.Client, url, hostHeader, secret strin
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("upstream status %d", resp.StatusCode)
+		return &StatusError{Code: resp.StatusCode}
 	}
 	return json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(out)
 }
