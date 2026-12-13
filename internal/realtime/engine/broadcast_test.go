@@ -574,3 +574,60 @@ func TestBroadcastRejectsInvalidJSON(t *testing.T) {
 		t.Fatal("invalid payload reached the database")
 	}
 }
+
+func TestBroadcastManyOneRecipientsQueryAndVerbatim(t *testing.T) {
+	f := newBcFix(t, true)
+	ok := &Sub{CanWrite: true, CanPersist: true, Self: true, Private: true}
+	denied := &Sub{CanWrite: false}
+	sends := []Send{
+		{From: ok, Topic: "room", Private: true, Event: "a", Data: json.RawMessage(`{ "x" : 1 }`)},
+		{From: ok, Topic: "room", Private: true, Event: "b", Bin: []byte{1, 2}},
+		{From: denied, Topic: "room", Private: true, Event: "c", Data: json.RawMessage(`{}`)},
+		{From: ok, Topic: "room", Private: true, Event: "", Data: json.RawMessage(`{}`)},
+		{From: ok, Topic: "room", Private: true, Event: "p", Data: json.RawMessage(`{}`), TTL: 60},
+	}
+	res, err := f.e.BroadcastMany(context.Background(), sends)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"", "", "unauthorized", "invalid_event", ""}
+	for i, w := range want {
+		if res[i].AckErr != w {
+			t.Errorf("result %d ackErr = %q, want %q", i, res[i].AckErr, w)
+		}
+	}
+	if res[4].ID != f.insertID || res[0].ID != "" {
+		t.Errorf("ids = %q / %q", res[4].ID, res[0].ID)
+	}
+	if len(f.recipArg) != 1 || !f.recipArg[0][2].(bool) {
+		t.Fatalf("recipient queries = %v, want 1 with self=true", f.recipArg)
+	}
+	got := f.remote("http://gw2")
+	var datas []string
+	for _, b := range got {
+		datas = append(datas, string(b.Data))
+	}
+	if len(datas) != 3 || !strings.Contains(datas[0], `{ "x" : 1 }`) {
+		t.Fatalf("delivered = %v", datas)
+	}
+}
+
+func TestBroadcastManyAllRejectedSkipsRecipients(t *testing.T) {
+	f := newBcFix(t, true)
+	res, err := f.e.BroadcastMany(context.Background(), []Send{{From: &Sub{}, Topic: "room", Event: "a", Data: json.RawMessage(`{}`)}})
+	if err != nil || res[0].AckErr != "unauthorized" || len(f.recipArg) != 0 {
+		t.Fatalf("res %v err %v recip %d", res, err, len(f.recipArg))
+	}
+	if res, err := f.e.BroadcastMany(context.Background(), nil); err != nil || len(res) != 0 {
+		t.Fatalf("empty: %v %v", res, err)
+	}
+}
+
+func TestBroadcastManyRecipientsErrorSurfaces(t *testing.T) {
+	f := newBcFix(t, false)
+	f.recipErr = errors.New("db down")
+	_, err := f.e.BroadcastMany(context.Background(), []Send{{From: &Sub{CanWrite: true}, Topic: "room", Event: "a", Data: json.RawMessage(`{}`)}})
+	if err == nil {
+		t.Fatal("want error")
+	}
+}

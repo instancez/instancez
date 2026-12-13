@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"time"
 	"unicode/utf8"
 
 	"github.com/instancez/instancez/internal/domain"
@@ -169,51 +170,144 @@ func (e *Engine) Broadcast(ctx context.Context, from *Sub, topic string, private
 }
 
 func (e *Engine) broadcast(ctx context.Context, callerGW string, from *Sub, topic string, private bool, event string, data json.RawMessage, bin []byte, persistTTL int) (id, ackErr string, mine []realtime.Outbound, err error) {
+	msg, ackErr, ok := e.prepare(ctx, from, topic, private, event, data, bin, persistTTL)
+	if !ok {
+		return "", ackErr, nil, nil
+	}
+	mine, err = e.fanOut(ctx, callerGW, []message{msg}, from.Self, from.Conn)
+	if err != nil {
+		return "", "", nil, err
+	}
+	return msg.id, ackErr, mine, nil
+}
+
+// prepare validates and persists one message; ok is false when it must not be delivered.
+func (e *Engine) prepare(ctx context.Context, from *Sub, topic string, private bool, event string, data json.RawMessage, bin []byte, persistTTL int) (msg message, ackErr string, ok bool) {
 	switch {
 	case from == nil || !from.CanWrite || (from.TokenExp != nil && !from.TokenExp.After(e.d.Now())):
-		return "", "unauthorized", nil, nil
+		return msg, "unauthorized", false
 	case !validEvent(event):
-		return "", "invalid_event", nil, nil
+		return msg, "invalid_event", false
 	}
 	if bin == nil {
 		if len(data) == 0 {
 			data = json.RawMessage("null")
 		}
 		if !json.Valid(data) {
-			return "", "invalid_payload", nil, nil
+			return msg, "invalid_payload", false
 		}
 	}
-	msg := message{topic: topic, private: private, event: event, data: data, bin: bin}
+	msg = message{topic: topic, private: private, event: event, data: data, bin: bin}
 	if limit := e.limits().MaxPayload; limit > 0 && msg.size() > limit {
 		e.d.Metrics.Inc("instancez_realtime_rate_limited_total", "payload")
-		return "", "payload_size_exceeded", nil, nil
+		return msg, "payload_size_exceeded", false
 	}
 	if persistTTL > 0 {
 		switch {
 		case !private || !from.CanPersist:
 			ackErr = "persistence_unauthorized"
 		default:
+			var err error
 			if msg.id, err = e.persist(ctx, msg, persistTTL); err != nil {
 				e.d.Logger.Warn("realtime persist failed", "host", hostOf(ctx), "topic", topic, "err", err)
 				msg.id, ackErr = "", "persistence_failed"
 			}
 		}
 	}
-	targets, err := e.recipients(ctx, []TopicKey{{topicPrefix + topic, private}}, from.Self, from.Conn)
-	if err != nil {
-		return "", "", nil, err
+	return msg, ackErr, true
+}
+
+// fanOut fans msgs out with one recipients query for all their topics.
+func (e *Engine) fanOut(ctx context.Context, callerGW string, msgs []message, self bool, conn string) ([]realtime.Outbound, error) {
+	keys := make([]TopicKey, 0, len(msgs))
+	for _, m := range msgs {
+		if k := (TopicKey{topicPrefix + m.topic, m.private}); !slices.Contains(keys, k) {
+			keys = append(keys, k)
+		}
 	}
-	if to := targets[TopicKey{topicPrefix + topic, private}]; len(to) > 0 {
-		if mine, err = e.Route(ctx, callerGW, []RoutedMsg{msg.routed(to)}); err != nil {
-			return "", "", nil, err
+	targets, err := e.recipients(ctx, keys, self, conn)
+	if err != nil {
+		return nil, err
+	}
+	var routed []RoutedMsg
+	for _, m := range msgs {
+		if to := targets[TopicKey{topicPrefix + m.topic, m.private}]; len(to) > 0 {
+			routed = append(routed, m.routed(to))
+		}
+	}
+	var mine []realtime.Outbound
+	if len(routed) > 0 {
+		if mine, err = e.Route(ctx, callerGW, routed); err != nil {
+			return nil, err
 		}
 	}
 	path := "serve"
 	if callerGW == "" {
 		path = "rest"
 	}
-	e.d.Metrics.Inc("instancez_realtime_broadcasts_total", path)
-	return msg.id, ackErr, mine, nil
+	e.d.Metrics.Add("instancez_realtime_broadcasts_total", int64(len(msgs)), path)
+	return mine, nil
+}
+
+// Send is one REST message with its already-resolved sender.
+type Send struct {
+	From    *Sub
+	Topic   string
+	Private bool
+	Event   string
+	Data    json.RawMessage
+	Bin     []byte
+	TTL     int
+}
+
+// SendResult is the per-message outcome of BroadcastMany.
+type SendResult struct{ ID, AckErr string }
+
+// BroadcastMany sends REST messages with one recipients query and one fan-out for the whole batch.
+func (e *Engine) BroadcastMany(ctx context.Context, sends []Send) ([]SendResult, error) {
+	res := make([]SendResult, len(sends))
+	var msgs []message
+	for i, s := range sends {
+		msg, ackErr, ok := e.prepare(ctx, s.From, s.Topic, s.Private, s.Event, s.Data, s.Bin, s.TTL)
+		res[i] = SendResult{ID: msg.id, AckErr: ackErr}
+		if ok {
+			msgs = append(msgs, msg)
+		}
+	}
+	if len(msgs) == 0 {
+		return res, nil
+	}
+	if _, err := e.fanOut(ctx, "", msgs, true, ""); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+// Limits returns the effective realtime limits.
+func (e *Engine) Limits() realtime.Limits { return e.limits() }
+
+// PublicChannelsEnabled reports whether public channels are allowed.
+func (e *Engine) PublicChannelsEnabled() bool { return e.realtimeConfig().PublicChannelsEnabled() }
+
+// ErrUnauthorized is a missing, invalid or expired REST credential.
+var ErrUnauthorized = errors.New("unauthorized")
+
+// AuthenticateREST resolves an apikey and optional bearer; a bearer overrides the apikey and never falls back to anon.
+func (e *Engine) AuthenticateREST(ctx context.Context, apikey, bearer string) (domain.Session, *time.Time, error) {
+	id, err := e.identify(ctx, apikey, bearer)
+	var af *authFailure
+	if errors.As(err, &af) {
+		return domain.Session{}, nil, ErrUnauthorized
+	}
+	if err != nil {
+		return domain.Session{}, nil, err
+	}
+	var exp *time.Time
+	if id.exp > 0 {
+		t := time.Unix(id.exp, 0)
+		exp = &t
+	}
+	return id.session, exp, nil
 }
 
 func (e *Engine) persist(ctx context.Context, m message, ttl int) (string, error) {

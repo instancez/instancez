@@ -38,6 +38,7 @@ type RealtimeDeps struct {
 	Enabled        bool
 	Dispatcher     domain.Dispatcher
 	sweeper        func(context.Context)
+	restRate       restLimiter
 }
 
 func (r *RealtimeDeps) maybeSweep(ctx context.Context) {
@@ -173,6 +174,7 @@ func (r *RealtimeDeps) mount(root *gin.RouterGroup, logger *slog.Logger) {
 	if r.Hub != nil {
 		g.GET("/websocket", gin.WrapF(r.Hub.ServeWS))
 	}
+	r.mountBroadcast(g, logger)
 	if r.Secret == "" {
 		return
 	}
