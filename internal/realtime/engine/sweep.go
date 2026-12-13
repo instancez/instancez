@@ -12,6 +12,8 @@ const (
 	sweepEvery    = 30 * time.Second
 	sweepBudget   = 2 * time.Second
 	maintainEvery = time.Hour
+	// reapMaxTopics bounds advisory locks held by one reap transaction.
+	reapMaxTopics = 500
 )
 
 // reapQuery selects candidate rows; $1 and $2 are reserved for the (conn, topic) re-check filter.
@@ -129,6 +131,10 @@ func (e *Engine) reapBatch(ctx context.Context, callerGW string, q reapQuery, ca
 		conns[i], topics[i] = str(r["conn_id"]), str(r["topic"])
 		k := TopicKey{Topic: topics[i], Private: boolean(r["private"])}
 		if !seen[k] {
+			if len(keys) == reapMaxTopics {
+				conns, topics = conns[:i], topics[:i]
+				break
+			}
 			seen[k] = true
 			keys = append(keys, k)
 		}

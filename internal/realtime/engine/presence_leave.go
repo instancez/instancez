@@ -1,8 +1,10 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 
@@ -13,7 +15,6 @@ import (
 const sqlDeleteConnPresence = `DELETE FROM realtime.presence WHERE conn_id = $1 AND topic = $2
 RETURNING conn_id, topic, key, phx_ref, meta::text AS meta`
 
-// groupLeaves builds one presence_diff with every leave per topic.
 func groupLeaves(deleted []DeletedSub) map[TopicKey]json.RawMessage {
 	leaves := map[TopicKey]map[string][]Meta{}
 	for _, d := range deleted {
@@ -33,31 +34,29 @@ func groupLeaves(deleted []DeletedSub) map[TopicKey]json.RawMessage {
 	return out
 }
 
+// sortedKeys orders topics so outbound order is deterministic.
+func sortedKeys(m map[TopicKey]json.RawMessage) []TopicKey {
+	return slices.SortedFunc(maps.Keys(m), func(a, b TopicKey) int {
+		return cmp.Or(strings.Compare(a.Topic, b.Topic), cmp.Compare(btoi(a.Private), btoi(b.Private)))
+	})
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
 // leavePresence sends one presence_diff per topic with every leave in it.
 func (e *Engine) leavePresence(ctx context.Context, tx domain.Tx, deleted []DeletedSub) []realtime.Outbound {
 	diffs := groupLeaves(deleted)
 	if len(diffs) == 0 {
 		return nil
 	}
-	keys := make([]TopicKey, 0, len(diffs))
-	for k := range diffs {
-		keys = append(keys, k)
-	}
-	slices.SortFunc(keys, func(a, b TopicKey) int {
-		if c := strings.Compare(a.Topic, b.Topic); c != 0 {
-			return c
-		}
-		if a.Private == b.Private {
-			return 0
-		}
-		if !a.Private {
-			return -1
-		}
-		return 1
-	})
-	topics, priv := make([]string, len(keys)), make([]bool, len(keys))
-	for i, k := range keys {
-		topics[i], priv[i] = k.Topic, k.Private
+	topics, priv := make([]string, 0, len(diffs)), make([]bool, 0, len(diffs))
+	for _, k := range sortedKeys(diffs) {
+		topics, priv = append(topics, k.Topic), append(priv, k.Private)
 	}
 	rows, err := tx.Query(ctx, sqlPresenceLeaveRecipients, topics, priv)
 	if err != nil {
@@ -70,7 +69,7 @@ func (e *Engine) leavePresence(ctx context.Context, tx domain.Tx, deleted []Dele
 		to[k] = append(to[k], realtime.Recipient{Conn: str(r["conn_id"]), Topic: k.Topic, JoinRef: str(r["join_ref"])})
 	}
 	var out []realtime.Outbound
-	for _, k := range keys {
+	for _, k := range sortedKeys(diffs) {
 		if len(to[k]) > 0 {
 			out = append(out, realtime.Outbound{Event: "presence_diff", Data: diffs[k], To: to[k]})
 		}

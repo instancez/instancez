@@ -315,3 +315,32 @@ SELECT 'd' || g, $1, false, 'k' || g, 'r' || g, '{}' FROM generate_series(1, 500
 		eng.sweep(context.Background(), "")
 	}
 }
+
+func TestRegressionSweepCapsTopicLocksPerBatch(t *testing.T) {
+	env := itSetup(t)
+	eng := env.engine("gw1", nil)
+	var perBatch []int
+	eng.OnLeave(func(_ context.Context, _ domain.Tx, d []DeletedSub) []realtime.Outbound {
+		topics := map[string]bool{}
+		for _, s := range d {
+			topics[s.Topic] = true
+		}
+		perBatch = append(perBatch, len(topics))
+		return nil
+	})
+	const n = 3000
+	env.exec(`INSERT INTO realtime.subscriptions (conn_id, topic, private, join_ref, gateway_id, boot, vsn, role)
+SELECT 'd' || g, 'realtime:t' || g, false, '1', 'dead', 'b1', '2.0.0', 'anon' FROM generate_series(1, $1::int) g`, n)
+	total := 0
+	for i := 0; i < 20 && env.count(`SELECT count(*) AS n FROM realtime.subscriptions`) > 0; i++ {
+		total += eng.sweep(context.Background(), "")
+	}
+	if total != n || len(perBatch) < n/reapMaxTopics {
+		t.Fatalf("reaped %d in %d batches", total, len(perBatch))
+	}
+	for _, c := range perBatch {
+		if c > reapMaxTopics {
+			t.Fatalf("batch locked %d topics, cap %d", c, reapMaxTopics)
+		}
+	}
+}
