@@ -114,32 +114,102 @@ func TestRealtimeCommitNilDeps(t *testing.T) {
 }
 
 func TestCaptureMaxChanges(t *testing.T) {
-	on := true
-	_ = on
-	tbl := map[string]domain.Table{"t": {Realtime: &domain.TableRealtime{}}}
-	plain := map[string]domain.Table{"t": {}}
 	n := 7
+	cfg := &domain.Config{}
+	custom := &domain.Config{Realtime: &domain.Realtime{Limits: domain.RealtimeLimits{MaxChangesPerTx: &n}}}
 	cases := []struct {
 		name   string
 		rd     *RealtimeDeps
 		cfg    *domain.Config
+		needed bool
 		method string
-		rpc    bool
 		want   int
 	}{
-		{"nil deps", nil, &domain.Config{Tables: tbl}, "POST", false, 0},
-		{"disabled", &RealtimeDeps{}, &domain.Config{Tables: tbl}, "POST", false, 0},
-		{"no realtime tables, crud", &RealtimeDeps{Enabled: true}, &domain.Config{Tables: plain}, "POST", false, 0},
-		{"no realtime tables, rpc", &RealtimeDeps{Enabled: true}, &domain.Config{Tables: plain}, "POST", true, 1000},
-		{"realtime table write", &RealtimeDeps{Enabled: true}, &domain.Config{Tables: tbl}, "PATCH", false, 1000},
-		{"read skipped", &RealtimeDeps{Enabled: true}, &domain.Config{Tables: tbl}, "GET", false, 0},
-		{"custom cap", &RealtimeDeps{Enabled: true}, &domain.Config{Tables: tbl, Realtime: &domain.Realtime{Limits: domain.RealtimeLimits{MaxChangesPerTx: &n}}}, "DELETE", false, 7},
+		{"nil deps", nil, cfg, true, "POST", 0},
+		{"disabled", &RealtimeDeps{}, cfg, true, "POST", 0},
+		{"not needed", &RealtimeDeps{Enabled: true}, cfg, false, "POST", 0},
+		{"needed write", &RealtimeDeps{Enabled: true}, cfg, true, "PATCH", 1000},
+		{"get skipped", &RealtimeDeps{Enabled: true}, cfg, true, "GET", 0},
+		{"head skipped", &RealtimeDeps{Enabled: true}, cfg, true, "HEAD", 0},
+		{"custom cap", &RealtimeDeps{Enabled: true}, custom, true, "DELETE", 7},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := captureMaxChanges(tc.rd, tc.cfg, tc.method, tc.rpc); got != tc.want {
+			if got := captureMaxChanges(tc.rd, tc.cfg, tc.needed, tc.method); got != tc.want {
 				t.Fatalf("got %d want %d", got, tc.want)
 			}
 		})
 	}
+}
+
+func TestNewCaptureNeeds(t *testing.T) {
+	rt := domain.Table{Realtime: &domain.TableRealtime{}}
+	rpcWith := func(body string) map[string]domain.Function { return map[string]domain.Function{"f": {Body: body}} }
+	cases := []struct {
+		name      string
+		cfg       *domain.Config
+		crud, rpc bool
+	}{
+		{"empty config", &domain.Config{}, false, false},
+		{"plain tables and rpc", &domain.Config{Tables: map[string]domain.Table{"a": {}}, RPC: rpcWith("SELECT 1")}, false, false},
+		{"realtime table", &domain.Config{Tables: map[string]domain.Table{"a": rt}}, true, true},
+		{"rpc calls realtime.send", &domain.Config{RPC: rpcWith("PERFORM realtime.send(x)")}, false, true},
+		{"rpc mentions realtime without dot", &domain.Config{RPC: rpcWith("SELECT 'realtime'")}, false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := newCaptureNeeds(tc.cfg)
+			if got.crud != tc.crud || got.rpc != tc.rpc {
+				t.Fatalf("crud=%v rpc=%v, want %v %v", got.crud, got.rpc, tc.crud, tc.rpc)
+			}
+		})
+	}
+}
+
+func TestAfterCommitOrderAndSweepWithoutRows(t *testing.T) {
+	cases := []struct {
+		name string
+		rows []domain.Captured
+		want []string
+	}{
+		{"rows dispatch then sweep", []domain.Captured{{Seq: 1}}, []string{"drain", "commit", "dispatch", "sweep"}},
+		{"no rows still sweeps", nil, []string{"drain", "commit", "sweep"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var log []string
+			gin.SetMode(gin.TestMode)
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+			rd := &RealtimeDeps{Enabled: true, sweeper: func(context.Context) { log = append(log, "sweep") }}
+			rd.Dispatcher = &writtenCheckDispatcher{log: &log, c: c, t: t}
+			c.Set(realtimeDepsKey, rd)
+			ctx := domain.WithRealtimeCapture(context.Background(), 10)
+			if !realtimeCommit(c, ctx, &fakeTx{log: &log, rows: tc.rows}, "") {
+				t.Fatal("commit failed")
+			}
+			if len(log) != len(tc.want) {
+				t.Fatalf("log %v, want %v", log, tc.want)
+			}
+			for i := range log {
+				if log[i] != tc.want[i] {
+					t.Fatalf("log %v, want %v", log, tc.want)
+				}
+			}
+		})
+	}
+}
+
+type writtenCheckDispatcher struct {
+	log *[]string
+	c   *gin.Context
+	t   *testing.T
+}
+
+func (d *writtenCheckDispatcher) Dispatch(context.Context, []domain.Captured, []domain.Gen) {
+	if d.c.Writer.Written() {
+		d.t.Error("response already written before dispatch finished")
+	}
+	*d.log = append(*d.log, "dispatch")
 }

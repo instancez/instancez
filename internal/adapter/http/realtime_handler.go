@@ -37,6 +37,16 @@ type RealtimeDeps struct {
 	PreviousSecret string
 	Enabled        bool
 	Dispatcher     domain.Dispatcher // nil until the engine implements it
+	sweeper        func(context.Context)
+}
+
+func (r *RealtimeDeps) maybeSweep(ctx context.Context) {
+	switch {
+	case r.sweeper != nil:
+		r.sweeper(ctx)
+	case r.Engine != nil:
+		r.Engine.MaybeSweep(ctx)
+	}
 }
 
 // NewRealtimeFromEnv reads the INSTANCEZ_REALTIME_* env and builds the engine and, when no remote gateway is declared, the in-process hub.

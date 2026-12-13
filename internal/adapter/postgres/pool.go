@@ -585,12 +585,6 @@ type drainedRow struct {
 	TS     time.Time       `json:"ts"`
 }
 
-type drainedGen struct {
-	Schema string `json:"schema_name"`
-	Table  string `json:"table_name"`
-	Gen    int64  `json:"gen"`
-}
-
 // DrainCapture settles deferred constraints and drains the change buffer in one simple-protocol round trip.
 func (t *Tx) DrainCapture(ctx context.Context) ([]domain.Captured, []domain.Gen, error) {
 	results, err := t.tx.Conn().PgConn().Exec(ctx, drainCaptureSQL).ReadAll()
@@ -601,7 +595,7 @@ func (t *Tx) DrainCapture(ctx context.Context) ([]domain.Captured, []domain.Gen,
 		return nil, nil, &domain.DatabaseError{Op: "drain_capture", Err: fmt.Errorf("unexpected drain result shape")}
 	}
 	var rows []drainedRow
-	var gens []drainedGen
+	var gens []domain.Gen
 	if err := json.Unmarshal(results[1].Rows[0][0], &rows); err != nil {
 		return nil, nil, &domain.DatabaseError{Op: "drain_capture", Err: err}
 	}
@@ -616,11 +610,7 @@ func (t *Tx) DrainCapture(ctx context.Context) ([]domain.Captured, []domain.Gen,
 		}
 		out = append(out, domain.Captured{Seq: r.Seq, Kind: kind, Schema: r.Schema, Table: r.Table, New: nullToNil(r.New), Old: nullToNil(r.Old), Total: r.Total, TS: r.TS})
 	}
-	outGens := make([]domain.Gen, 0, len(gens))
-	for _, g := range gens {
-		outGens = append(outGens, domain.Gen{Schema: g.Schema, Table: g.Table, Gen: g.Gen})
-	}
-	return out, outGens, nil
+	return out, gens, nil
 }
 
 func nullToNil(b json.RawMessage) json.RawMessage {

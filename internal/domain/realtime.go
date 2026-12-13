@@ -193,9 +193,9 @@ type Captured struct {
 
 // Gen is a binding generation touched by a transaction's changes.
 type Gen struct {
-	Schema string
-	Table  string
-	Gen    int64
+	Schema string `json:"schema_name"`
+	Table  string `json:"table_name"`
+	Gen    int64  `json:"gen"`
 }
 
 // Dispatcher fans committed changes out to subscribers.

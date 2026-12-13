@@ -17,10 +17,10 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/instancez/instancez/internal/adapter/http/postgrest"
 	"github.com/instancez/instancez/internal/app"
 	"github.com/instancez/instancez/internal/domain"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // CRUDHandler serves PostgREST-compatible table endpoints.
@@ -31,6 +31,7 @@ type CRUDHandler struct {
 	logger   *slog.Logger
 	jwtKeys  *app.JWTKeyManager
 	realtime *RealtimeDeps
+	captures atomic.Pointer[captureNeeds]
 	built    atomic.Pointer[crudSet]
 }
 

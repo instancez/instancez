@@ -5,10 +5,12 @@ package http_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -51,7 +53,7 @@ func (r *recDispatcher) reset() {
 	r.mu.Unlock()
 }
 
-func fn(name, lang, sec, body string, args ...domain.FuncArg) domain.Function {
+func fn(lang, sec, body string, args ...domain.FuncArg) domain.Function {
 	return domain.Function{Language: lang, Volatility: "volatile", Security: sec, Args: args, Body: body,
 		Returns: domain.FuncReturn{Type: "void"}, ReturnCategory: "void"}
 }
@@ -77,10 +79,10 @@ func newCapEnv(t *testing.T, enabled bool) *capEnv {
 			"items": {Realtime: rt, Fields: []domain.Field{{Name: "id", Type: "bigserial", PrimaryKey: true}, {Name: "body", Type: "text"}}},
 		},
 		RPC: map[string]domain.Function{
-			"add_item":     fn("add_item", "sql", "invoker", "INSERT INTO items(body) VALUES (txt)", domain.FuncArg{Name: "txt", Type: "text", Required: true}),
-			"add_definer":  fn("add_definer", "sql", "definer", "INSERT INTO items(body) VALUES (txt)", domain.FuncArg{Name: "txt", Type: "text", Required: true}),
-			"boom":         fn("boom", "plpgsql", "invoker", "BEGIN INSERT INTO items(body) VALUES ('boom'); RAISE EXCEPTION 'x'; END;"),
-			"savepointing": fn("savepointing", "plpgsql", "invoker", "BEGIN INSERT INTO items(body) VALUES ('keep'); BEGIN INSERT INTO items(body) VALUES ('drop'); RAISE EXCEPTION 'x'; EXCEPTION WHEN OTHERS THEN NULL; END; END;"),
+			"add_item":     fn("sql", "invoker", "INSERT INTO items(body) VALUES (txt)", domain.FuncArg{Name: "txt", Type: "text", Required: true}),
+			"add_definer":  fn("sql", "definer", "INSERT INTO items(body) VALUES (txt)", domain.FuncArg{Name: "txt", Type: "text", Required: true}),
+			"boom":         fn("plpgsql", "invoker", "BEGIN INSERT INTO items(body) VALUES ('boom'); RAISE EXCEPTION 'x'; END;"),
+			"savepointing": fn("plpgsql", "invoker", "BEGIN INSERT INTO items(body) VALUES ('keep'); BEGIN INSERT INTO items(body) VALUES ('drop'); RAISE EXCEPTION 'x'; EXCEPTION WHEN OTHERS THEN NULL; END; END;"),
 		},
 	}
 	require.NoError(t, app.NewMigrator(owner).Apply(ctx, cfg))
@@ -94,7 +96,7 @@ func newCapEnv(t *testing.T, enabled bool) *capEnv {
 	keys := app.NewJWTKeyManager(owner)
 	_, err = keys.Active(ctx)
 	require.NoError(t, err)
-	key := "cap" + map[bool]string{true: "on", false: "off"}[enabled]
+	key := fmt.Sprintf("cap%t", enabled)
 	t.Setenv("INSTANCEZ_PUBLISHABLE_KEY", "inz_publishable_"+key)
 	t.Setenv("INSTANCEZ_SECRET_KEY", "inz_secret_"+key)
 	disp := &recDispatcher{}
@@ -241,4 +243,75 @@ func mustField(t *testing.T, raw json.RawMessage, key string) json.RawMessage {
 	var m map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(raw, &m))
 	return m[key]
+}
+
+type countingDB struct {
+	domain.Database
+	drains atomic.Int64
+	begins atomic.Int64
+}
+
+func (d *countingDB) Begin(ctx context.Context) (domain.Tx, error) {
+	tx, err := d.Database.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	d.begins.Add(1)
+	return &countingTx{Tx: tx, db: d}, nil
+}
+
+type countingTx struct {
+	domain.Tx
+	db *countingDB
+}
+
+func (t *countingTx) DrainCapture(ctx context.Context) ([]domain.Captured, []domain.Gen, error) {
+	t.db.drains.Add(1)
+	return t.Tx.(domain.CaptureDrainer).DrainCapture(ctx)
+}
+
+func rpcCountServer(t *testing.T, cfg *domain.Config) (*httptest.Server, *countingDB) {
+	t.Helper()
+	owner, req := dbboot.StartContainer(t)
+	require.NoError(t, app.NewMigrator(owner).Apply(context.Background(), cfg))
+	keys := app.NewJWTKeyManager(owner)
+	_, err := keys.Active(context.Background())
+	require.NoError(t, err)
+	t.Setenv("INSTANCEZ_PUBLISHABLE_KEY", "inz_publishable_cnt")
+	t.Setenv("INSTANCEZ_SECRET_KEY", "inz_secret_cnt")
+	db := &countingDB{Database: req.Database}
+	srv := instancezhttp.NewServer(instancezhttp.ServerDeps{
+		Config: cfg, DB: domain.RequestDB{Database: db}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), DevMode: true, JWTKeys: keys,
+		Realtime: &instancezhttp.RealtimeDeps{Enabled: true, Dispatcher: &recDispatcher{}},
+	})
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	return ts, db
+}
+
+func TestRPCCaptureOnlyWhenConfigNeedsIt(t *testing.T) {
+	plain := map[string]domain.Table{"items": {Fields: []domain.Field{{Name: "id", Type: "bigserial", PrimaryKey: true}, {Name: "body", Type: "text"}}}}
+	realtimeTbl := map[string]domain.Table{"items": {Realtime: &domain.TableRealtime{}, Fields: plain["items"].Fields}}
+	noop := fn("plpgsql", "invoker", "BEGIN PERFORM 1; END;")
+	sender := fn("plpgsql", "invoker", "BEGIN PERFORM 1; /* realtime.send */ END;")
+	cases := []struct {
+		name       string
+		tables     map[string]domain.Table
+		rpc        domain.Function
+		wantDrains int64
+	}{
+		{"no realtime table, no realtime.* body: zero extra queries", plain, noop, 0},
+		{"realtime table captures", realtimeTbl, noop, 1},
+		{"rpc body calling realtime.send captures", plain, sender, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &domain.Config{Version: 1, Realtime: &domain.Realtime{}, Tables: tc.tables, RPC: map[string]domain.Function{"f": tc.rpc}}
+			ts, db := rpcCountServer(t, cfg)
+			code, _, raw := doJSON(t, "POST", ts.URL+"/rest/v1/rpc/f", `{}`, map[string]string{"apikey": "inz_secret_cnt"})
+			require.Less(t, code, 300, raw)
+			assert.Equal(t, int64(1), db.begins.Load())
+			assert.Equal(t, tc.wantDrains, db.drains.Load())
+		})
+	}
 }
