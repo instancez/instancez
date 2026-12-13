@@ -509,7 +509,7 @@ func TestJoinSetsPresenceKeyOnRow(t *testing.T) {
 	env := itSetup(t)
 	eng := env.engine("gw1", nil)
 	for conn, key := range map[string]any{"s": "ada", "n": 42, "g": nil, "e": ""} {
-		mustEvent(t, eng, "gw1", conn, "phx_join", roomTopic, "1", map[string]any{"config": map[string]any{"presence": map[string]any{"key": key}}}, testPK)
+		mustEvent(t, eng, "gw1", conn, "phx_join", roomTopic, "1", map[string]any{"config": map[string]any{"presence": map[string]any{"enabled": true, "key": key}}}, testPK)
 		presFrame(t, eng, "gw1", conn, roomTopic, "track", map[string]any{})
 	}
 	want := map[string]string{"s": "ada", "n": "42"}
@@ -534,7 +534,7 @@ func TestInvalidPresenceKeyLeavesNoRow(t *testing.T) {
 	env := itSetup(t)
 	eng := env.engine("gw1", nil)
 	for _, key := range []any{map[string]any{"a": 1}, []any{1}, strings.Repeat("k", 1025)} {
-		res := mustEvent(t, eng, "gw1", "c1", "phx_join", roomTopic, "1", map[string]any{"config": map[string]any{"presence": map[string]any{"key": key}}}, testPK)
+		res := mustEvent(t, eng, "gw1", "c1", "phx_join", roomTopic, "1", map[string]any{"config": map[string]any{"presence": map[string]any{"enabled": true, "key": key}}}, testPK)
 		status, resp := replyOf(t, res)
 		got := events(res)
 		reason, _ := resp["reason"].(string)
@@ -552,7 +552,7 @@ func TestInvalidKeyRejoinKeepsPriorStateAtomic(t *testing.T) {
 	eng := env.engine("gw1", nil)
 	joinPresent(t, eng, "gw1", "c1", roomTopic, "ada")
 	presFrame(t, eng, "gw1", "c1", roomTopic, "track", map[string]any{})
-	mustEvent(t, eng, "gw1", "c1", "phx_join", roomTopic, "2", map[string]any{"config": map[string]any{"presence": map[string]any{"key": []any{}}}}, testPK)
+	mustEvent(t, eng, "gw1", "c1", "phx_join", roomTopic, "2", map[string]any{"config": map[string]any{"presence": map[string]any{"enabled": true, "key": []any{}}}}, testPK)
 	if env.count(`SELECT count(*) AS n FROM realtime.presence WHERE key = 'ada'`) != 1 {
 		t.Fatal("a failed rejoin must not erase the live entry")
 	}

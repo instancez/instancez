@@ -167,6 +167,9 @@ func (e *Engine) frame(ctx context.Context, ev realtime.Event) (realtime.Result,
 	case "heartbeat":
 		return realtime.Result{Messages: []realtime.Outbound{reply(chanOf(ev), "ok", map[string]any{})}}, nil
 	}
+	if f.Event == "presence" {
+		return e.presence(ctx, ev)
+	}
 	sub, err := e.loadSub(ctx, ev.Conn, f.Topic)
 	if err != nil {
 		return realtime.Result{}, err

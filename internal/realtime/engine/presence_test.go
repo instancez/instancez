@@ -44,8 +44,7 @@ func TestPresenceKeyResolution(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			got, err := PresenceKey(json.RawMessage(c.raw))
 			if c.wantErr != "" {
-				var ke *PresenceKeyError
-				if !errors.As(err, &ke) || ke.Reason != c.wantErr {
+				if err == nil || err.Error() != c.wantErr {
 					t.Fatalf("err = %v, want %q", err, c.wantErr)
 				}
 				return
@@ -453,7 +452,7 @@ func TestJoinInvalidPresenceKeyFailsPermanently(t *testing.T) {
 	} {
 		f := newFix(t)
 		var cfg map[string]any
-		_ = json.Unmarshal([]byte(`{"config":{"presence":{"key":`+raw+`}}}`), &cfg)
+		_ = json.Unmarshal([]byte(`{"config":{"presence":{"enabled":true,"key":`+raw+`}}}`), &cfg)
 		res := f.event(joinEv(testPK, "realtime:r", cfg))
 		status, resp := replyOf(t, res)
 		got := events(res)
@@ -516,5 +515,31 @@ func BenchmarkPresenceDiffFanout(b *testing.B) {
 		f.sender.mu.Lock()
 		f.sender.batches = nil
 		f.sender.mu.Unlock()
+	}
+}
+
+func TestJoinBadPresenceKeyIgnoredWhenPresenceDisabled(t *testing.T) {
+	f := newFix(t)
+	var cfg map[string]any
+	_ = json.Unmarshal([]byte(`{"config":{"presence":{"key":{"a":1}}}}`), &cfg)
+	if status, _ := replyOf(t, f.event(joinEv(testPK, "realtime:r", cfg))); status != "ok" || f.db.ran(sqlInsertSub) != 1 {
+		t.Fatalf("join must succeed, status=%s", status)
+	}
+}
+
+func TestPresenceLoadsSubInsideLockedTx(t *testing.T) {
+	f := presenceFix(t, nil, map[string]any{"conn_id": "c1", "join_ref": "1", "gateway_id": "gw1", "url": "http://gw1"})
+	f.event(trackEv(map[string]any{}))
+	if f.db.begins != 1 || f.db.ran(sqlGetSub) != 1 {
+		t.Fatalf("begins=%d getSub=%d, want one tx", f.db.begins, f.db.ran(sqlGetSub))
+	}
+}
+
+func TestTrackWithStaleJoinRefIsUnmatched(t *testing.T) {
+	f := presenceFix(t, nil)
+	f.sub = subRowFor("realtime:r", "OTHER", "anon", "", false, nil)
+	status, resp := replyOf(t, f.event(trackEv(map[string]any{})))
+	if status != "error" || resp["reason"] != "unmatched topic" || f.db.ran(sqlTrack) != 0 {
+		t.Fatalf("%s %v", status, resp)
 	}
 }

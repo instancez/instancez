@@ -124,11 +124,18 @@ func (e *Engine) loadSub(ctx context.Context, conn, topic string) (*subRow, erro
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
-	r := rows[0]
+	r, err := parseSubRow(rows[0])
+	if err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+func parseSubRow(r map[string]any) (subRow, error) {
 	var claims map[string]any
 	if c := str(r["claims"]); c != "" {
 		if err := json.Unmarshal([]byte(c), &claims); err != nil {
-			return nil, fmt.Errorf("subscription claims: %w", err)
+			return subRow{}, fmt.Errorf("subscription claims: %w", err)
 		}
 	}
 	s := subRow{
@@ -145,7 +152,7 @@ func (e *Engine) loadSub(ctx context.Context, conn, topic string) (*subRow, erro
 		t := time.Unix(exp, 0)
 		s.TokenExp = &t
 	}
-	return &s, nil
+	return s, nil
 }
 
 func (e *Engine) SubFor(ctx context.Context, conn, topic string) (*Sub, error) {
