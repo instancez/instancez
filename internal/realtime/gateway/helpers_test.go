@@ -122,6 +122,8 @@ func (u *fakeUp) kind(kind string) []realtime.Event {
 	return out
 }
 
+func (u *fakeUp) kinds(kind string) int { return len(u.kind(kind)) }
+
 func (u *fakeUp) count() int {
 	u.mu.Lock()
 	defer u.mu.Unlock()

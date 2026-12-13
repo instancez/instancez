@@ -376,7 +376,18 @@ func (c *Conn) process(m phx.Msg) {
 			return
 		}
 		if d := c.bucket.take(c.hub.cfg.Now()); d > 0 {
+			c.hub.metrics.Inc("instancez_realtime_rate_limited_total", "messages")
 			if c.hub.sleep(c.ctx, d) != nil {
+				return
+			}
+		}
+		if c.hub.filter.Load() != nil {
+			fm, handled := c.fastPrepare(m)
+			if handled {
+				return
+			}
+			if fm != nil {
+				c.hub.fastSend(c, fm)
 				return
 			}
 		}
