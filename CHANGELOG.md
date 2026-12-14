@@ -18,7 +18,7 @@ All notable changes to instancez are recorded here. The format follows [Keep a C
 
 ### Changed
 
-- The `realtime` schema is now reserved and managed by the migrator, like `auth` and `storage`. Breaking, rename any table that declares `schema: realtime`.
+- Breaking, rename any table that declares `schema: realtime`. The `realtime` schema is now reserved and managed by the migrator, like `auth` and `storage`.
 - Size values such as storage `max_size` now accept a `B` suffix. `max_size: "10B"` means 10 bytes.
 - `inz serve` no longer logs the single-replica warning. Several replicas work; with in-process gateways set the same `INSTANCEZ_REALTIME_GATEWAY_SECRET` on each.
 
