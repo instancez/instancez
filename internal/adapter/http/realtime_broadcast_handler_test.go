@@ -251,6 +251,15 @@ func TestRESTStatusCodes(t *testing.T) {
 			t.Fatalf("got %d", code)
 		}
 	})
+	t.Run("401 padded bearer is not trimmed", func(t *testing.T) {
+		e := newBcEnv(t, bcOpts{})
+		tok := userTok(e, time.Now().Add(time.Hour))
+		for _, v := range []string{"Bearer  " + tok, "Bearer " + tok + " ", "Bearer  " + bcPK, "Bearer \t" + tok} {
+			if code, _ := e.do(t, bcAPI, "application/json", good, map[string]string{"apikey": bcPK, "Authorization": v}); code != 401 {
+				t.Errorf("%q: got %d", v, code)
+			}
+		}
+	})
 	t.Run("401 expired bearer", func(t *testing.T) {
 		e := newBcEnv(t, bcOpts{})
 		tok := userTok(e, time.Now().Add(-time.Hour))
@@ -476,5 +485,24 @@ func TestRESTDisabledIs404(t *testing.T) {
 	e := newRTEnv(t, map[string]string{"INSTANCEZ_REALTIME_ENABLED": "false"})
 	if code, _ := e.post(t, bcAPI, "app.test", "", batchOf(1, "r", false)); code != 404 {
 		t.Fatalf("got %d, want 404", code)
+	}
+}
+
+func TestBatchBodyCapIsPerMessageWithBoundedTotal(t *testing.T) {
+	e := newBcEnv(t, bcOpts{maxBytes: "64KB"})
+	msg := func(n int) string {
+		return `{"topic":"r","event":"e","payload":{"k":"` + strings.Repeat("x", n) + `"}}`
+	}
+	five := `{"messages":[` + strings.Join([]string{msg(50 << 10), msg(50 << 10), msg(50 << 10), msg(50 << 10), msg(50 << 10)}, ",") + `]}`
+	if code, body := e.do(t, bcAPI, "application/json", five, pkHdr()); code != 202 {
+		t.Fatalf("five messages under the per-message cap must pass: %d %.100s", code, body)
+	}
+	if code, _ := e.do(t, bcAPI, "application/json", `{"messages":[`+msg(70<<10)+`]}`, pkHdr()); code != 422 {
+		t.Fatalf("one message over the cap: %d", code)
+	}
+	small := msg(1 << 10)
+	over := `{"messages":[` + strings.TrimSuffix(strings.Repeat(small+",", 6400), ",") + `]}`
+	if code, _ := e.do(t, bcAPI, "application/json", over, pkHdr()); code != 422 {
+		t.Fatalf("a body past 100 x max_payload must be refused: %d", code)
 	}
 }

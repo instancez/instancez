@@ -25,6 +25,7 @@ import (
 const (
 	restBodySlack = 64 << 10
 	restMaxName   = 255
+	restMaxBatch  = 100
 
 	msgUnauthorized = "Unauthorized"
 	msgOversize     = "Payload size exceeds tenant limit"
@@ -105,7 +106,7 @@ func (h *restBroadcast) begin(c *gin.Context) (context.Context, domain.Session, 
 	}
 	bearer := ""
 	if v, ok := strings.CutPrefix(c.GetHeader("Authorization"), "Bearer "); ok {
-		bearer = strings.TrimSpace(v)
+		bearer = v
 	}
 	sess, exp, err := h.rd.Engine.AuthenticateREST(ctx, c.GetHeader("apikey"), bearer)
 	switch {
@@ -120,11 +121,12 @@ func (h *restBroadcast) begin(c *gin.Context) (context.Context, domain.Session, 
 	return ctx, sess, exp, true
 }
 
-// readBody reads at most max_payload + 64 KiB; oversize answers 422 and reports false.
-func (h *restBroadcast) readBody(c *gin.Context, field string) ([]byte, bool) {
+// readBody reads at most max_payload + 64 KiB, or batchMessages times that for a batch, capped at 16 MiB.
+// Oversize answers 422 and reports false.
+func (h *restBroadcast) readBody(c *gin.Context, field string, messages int) ([]byte, bool) {
 	limit := int64(maxRealtimeBody)
 	if mp := h.rd.Engine.Limits().MaxPayload; mp > 0 {
-		limit = int64(mp) + restBodySlack
+		limit = min(int64(mp)*int64(messages)+restBodySlack, maxRealtimeBody)
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, limit))
 	if err != nil {
@@ -194,7 +196,7 @@ func (h *restBroadcast) batch(c *gin.Context) {
 	if !ok {
 		return
 	}
-	body, ok := h.readBody(c, "messages")
+	body, ok := h.readBody(c, "messages", restMaxBatch)
 	if !ok {
 		return
 	}
@@ -320,7 +322,7 @@ func (h *restBroadcast) single(c *gin.Context) {
 		message(c, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	body, ok := h.readBody(c, "payload")
+	body, ok := h.readBody(c, "payload", 1)
 	if !ok {
 		return
 	}
