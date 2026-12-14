@@ -60,7 +60,7 @@ export function Toggle({ checked, onChange, label, disabled, hideState, "aria-la
   }
   return (
     <HStack gap="3" fontSize="sm" color="fg" cursor={disabled ? "not-allowed" : "pointer"}>
-      <SwitchWidget checked={checked} onChange={onChange} disabled={disabled} ariaLabel={ariaLabel ?? (typeof label === "string" ? label : undefined)} />
+      <SwitchWidget checked={checked} onChange={onChange} disabled={disabled} ariaLabel={ariaLabel} />
       <Text onClick={() => !disabled && onChange(!checked)}>{label}</Text>
     </HStack>
   );

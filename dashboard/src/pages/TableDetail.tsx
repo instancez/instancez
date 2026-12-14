@@ -171,6 +171,7 @@ export function TableDetail() {
             <Box pb="4">
               <Toggle
                   label="Realtime"
+                  aria-label="Realtime"
                   disabled={!canWriteConfig}
                   checked={!!table.realtime}
                   onChange={(on) =>
