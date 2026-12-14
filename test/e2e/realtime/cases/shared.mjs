@@ -379,7 +379,7 @@ export const cases = [
       const seenBefore = b.frames.length
       const r = await send(`${gwUrl(stack)}/send`, derivedSecret(HOST), msg(HOST))
       assertEq(r.status, 200)
-      assertEq(JSON.stringify((await r.json()).unknown), JSON.stringify([row.conn_id]), 'foreign conn reported unknown')
+      assertEq(JSON.stringify((await r.json()).unknown ?? []), '[]', 'a conn of another host is ignored, not reported unknown')
       await sleep(1500)
       assertEq(b.frames.length, seenBefore, 'nothing reached host B')
       assert(metric(await stack.metrics('gw0'), 'instancez_realtime_messages_dropped_total', 'reason="foreign_conn"') >= 1, 'foreign_conn counted')
