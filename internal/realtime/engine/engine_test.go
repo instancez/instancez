@@ -233,7 +233,7 @@ func (f *fix) handle(sql string, args []any) ([]map[string]any, error) {
 		return []map[string]any{f.sub}, nil
 	case sqlDeleteSubs:
 		return f.deleted, nil
-	case sqlConnTopics:
+	case sqlConnTopics, sqlConnsTopics:
 		return f.connTopics, nil
 	}
 	return nil, nil
@@ -1200,21 +1200,20 @@ func TestRouteBoundsConcurrency(t *testing.T) {
 	}
 }
 
-func TestRouteUnknownConnIsDropped(t *testing.T) {
+func TestRouteUnknownConnIsDroppedBeforeRouteReturns(t *testing.T) {
 	f := newFix(t)
-	f.sender.unknown = []string{"ghost"}
-	f.connTopics = []map[string]any{{"topic": "realtime:r", "private": false}}
-	f.deleted = []map[string]any{{"topic": "realtime:r", "private": false, "join_ref": "1"}}
-	msgs := []RoutedMsg{{Event: "x", To: []Target{{Recipient: realtime.Recipient{Conn: "ghost"}, GatewayID: "gw2", URL: "http://gw2"}}}}
+	f.sender.unknown = []string{"ghost1", "ghost2", "ghost3"}
+	f.connTopics = []map[string]any{{"conn_id": "ghost1", "topic": "realtime:r", "private": false}, {"conn_id": "ghost2", "topic": "realtime:r", "private": false}}
+	f.deleted = []map[string]any{{"conn_id": "ghost1", "topic": "realtime:r", "private": false, "join_ref": "1"}}
+	msgs := []RoutedMsg{{Event: "x", To: []Target{{Recipient: realtime.Recipient{Conn: "ghost1"}, GatewayID: "gw2", URL: "http://gw2"}}}}
 	if _, err := f.e.Route(WithHost(context.Background(), "h"), "gw1", msgs); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	for f.db.ran(sqlDeleteSubs) == 0 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
 	if f.db.ran(sqlDeleteSubs) != 1 {
-		t.Fatal("rows of an unknown conn must be deleted")
+		t.Fatalf("rows of unknown conns must be deleted before Route returns: %d", f.db.ran(sqlDeleteSubs))
+	}
+	if f.db.ran(sqlLockTopics) != 1 || f.db.ran(sqlConnsTopics) != 1 {
+		t.Fatalf("all unknown conns must share one lock tx and one lookup: lock=%d lookup=%d", f.db.ran(sqlLockTopics), f.db.ran(sqlConnsTopics))
 	}
 }
 

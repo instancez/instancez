@@ -181,15 +181,29 @@ func sessionFor(role, userID, email string, claims map[string]any) domain.Sessio
 
 // deletePairs removes the (conns[i], topics[i]) rows, with their bindings and presence.
 func (e *Engine) deletePairs(ctx context.Context, tx domain.Tx, conns, topics []string) ([]DeletedSub, error) {
-	if len(conns) == 0 {
-		return nil, nil
+	out, schemas, tables, err := e.deletePairsDeferGens(ctx, tx, conns, topics)
+	if err != nil || len(schemas) == 0 {
+		return out, err
 	}
-	if _, err := tx.Exec(ctx, sqlBumpBindingGen, conns, topics); err != nil {
-		return nil, err
+	_, err = tx.Exec(ctx, sqlBumpGens, schemas, tables)
+	return out, err
+}
+
+// deletePairsDeferGens is deletePairs that returns the dropped bindings' tables instead of bumping their gens.
+func (e *Engine) deletePairsDeferGens(ctx context.Context, tx domain.Tx, conns, topics []string) (deleted []DeletedSub, schemas, tables []string, err error) {
+	if len(conns) == 0 {
+		return nil, nil, nil, nil
+	}
+	bound, err := tx.Query(ctx, sqlDeleteBindings, conns, topics)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	for _, b := range bound {
+		schemas, tables = append(schemas, str(b["schema_name"])), append(tables, str(b["table_name"]))
 	}
 	pres, err := tx.Query(ctx, sqlDeletePresence, conns, topics)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	byPair := map[[2]string]*PresenceRow{}
 	for _, p := range pres {
@@ -197,14 +211,14 @@ func (e *Engine) deletePairs(ctx context.Context, tx domain.Tx, conns, topics []
 	}
 	subs, err := tx.Query(ctx, sqlDeleteSubs, conns, topics)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	out := make([]DeletedSub, 0, len(subs))
 	for _, s := range subs {
 		c, t := str(s["conn_id"]), str(s["topic"])
 		out = append(out, DeletedSub{Topic: t, Private: boolean(s["private"]), Conn: c, JoinRef: str(s["join_ref"]), Presence: byPair[[2]string{c, t}]})
 	}
-	return out, nil
+	return out, schemas, tables, nil
 }
 
 func (e *Engine) runLeaveHooks(ctx context.Context, tx domain.Tx, deleted []DeletedSub) []realtime.Outbound {

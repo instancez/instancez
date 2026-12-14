@@ -58,6 +58,11 @@ func (e *Engine) accessToken(ctx context.Context, ev realtime.Event, sub *subRow
 			return err
 		}
 		updated = n > 0
+		if updated {
+			if _, err := tx.Exec(ctx, sqlBumpChannelGens, sub.Conn, sub.Topic); err != nil {
+				return err
+			}
+		}
 		if updated && !caps.PresenceWrite {
 			if leaves, err = e.dropPresenceTx(ctx, tx, sub.Sub); err != nil {
 				return err

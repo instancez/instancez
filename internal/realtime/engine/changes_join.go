@@ -23,7 +23,7 @@ const sqlInsertBindings = `WITH ins AS (
   FROM jsonb_array_elements($3::jsonb) b
   RETURNING schema_name, table_name)
 INSERT INTO realtime.binding_gen (schema_name, table_name)
-SELECT DISTINCT schema_name, table_name FROM ins ORDER BY schema_name, table_name
+SELECT s, t FROM (SELECT schema_name AS s, table_name AS t FROM ins UNION SELECT * FROM unnest($4::text[], $5::text[])) u ORDER BY s, t
 ON CONFLICT (schema_name, table_name) DO UPDATE SET gen = realtime.binding_gen.gen + 1`
 
 // RegisterChanges installs the postgres_changes join hook.
@@ -95,9 +95,10 @@ func (e *Engine) joinChanges(ctx context.Context, tx domain.Tx, j *Join) error {
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, sqlInsertBindings, j.Sub.Conn, j.Sub.Topic, string(body)); err != nil {
+	if _, err := tx.Exec(ctx, sqlInsertBindings, j.Sub.Conn, j.Sub.Topic, string(body), j.staleSchemas, j.staleTables); err != nil {
 		return err
 	}
+	j.staleSchemas, j.staleTables = nil, nil
 	j.Reply["postgres_changes"] = echo
 	j.After = append(j.After, postgresSystem(j.Sub, "ok", "Subscribed to PostgreSQL"))
 	return nil

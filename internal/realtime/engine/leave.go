@@ -42,11 +42,16 @@ func (e *Engine) dropSub(ctx context.Context, ev realtime.Event, sub Sub) (realt
 
 // dropTx deletes a conn's rows for keys inside a topic-locked tx and reports fanout flips.
 func (e *Engine) dropTx(ctx context.Context, tx domain.Tx, conn string, keys []TopicKey) ([]realtime.Outbound, []fanoutChange, error) {
+	return e.dropPairsTx(ctx, tx, repeat(conn, len(keys)), topicsOf(keys), keys)
+}
+
+// dropPairsTx deletes the (conns[i], topics[i]) rows; keys are the distinct topics among them.
+func (e *Engine) dropPairsTx(ctx context.Context, tx domain.Tx, conns, topics []string, keys []TopicKey) ([]realtime.Outbound, []fanoutChange, error) {
 	prev, err := liveGateways(ctx, tx, keys)
 	if err != nil {
 		return nil, nil, err
 	}
-	deleted, err := e.deletePairs(ctx, tx, repeat(conn, len(keys)), topicsOf(keys))
+	deleted, err := e.deletePairs(ctx, tx, conns, topics)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -84,4 +89,41 @@ func (e *Engine) dropConn(ctx context.Context, callerGW, conn, host, reason stri
 	outs = e.deliverFrom(ctx, callerGW, outs)
 	e.d.Logger.Info("disconnect", "host", host, "conn_id", conn, "reason", reason, "channels", len(keys))
 	return realtime.Result{Messages: outs, Channels: callerFanoutOps(callerGW, changes)}, nil
+}
+
+// dropConns deletes every row of the given conns in one topic-locked tx and tells their peers.
+func (e *Engine) dropConns(ctx context.Context, conns []string) error {
+	if len(conns) == 0 {
+		return nil
+	}
+	rows, err := e.query(ctx, sqlConnsTopics, conns)
+	if err != nil || len(rows) == 0 {
+		return err
+	}
+	pc, pt := make([]string, len(rows)), make([]string, len(rows))
+	seen := map[TopicKey]bool{}
+	var keys []TopicKey
+	for i, r := range rows {
+		pc[i], pt[i] = str(r["conn_id"]), str(r["topic"])
+		if k := (TopicKey{Topic: pt[i], Private: boolean(r["private"])}); !seen[k] {
+			seen[k] = true
+			keys = append(keys, k)
+		}
+	}
+	var (
+		outs    []realtime.Outbound
+		changes []fanoutChange
+	)
+	err = e.WithTopicLock(ctx, keys, func(tx domain.Tx) error {
+		var err error
+		outs, changes, err = e.dropPairsTx(ctx, tx, pc, pt, keys)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	e.sendFanout(ctx, "", changes)
+	e.deliver(ctx, outs)
+	e.d.Logger.Info("disconnect", "host", hostOf(ctx), "reason", "unknown_conn", "conns", len(conns), "channels", len(pc))
+	return nil
 }

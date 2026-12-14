@@ -18,7 +18,7 @@ import (
 
 const (
 	maxConcurrentSends = 16
-	dropTimeout        = 10 * time.Second
+	dropBudget         = 2 * time.Second
 )
 
 type Target struct {
@@ -125,7 +125,7 @@ func (e *Engine) sendOne(ctx context.Context, j sendJob) {
 	}
 	if len(resp.Unknown) > 0 {
 		e.d.Metrics.Add("instancez_realtime_send_errors_total", int64(len(resp.Unknown)), "unknown_conn")
-		go e.dropUnknown(ctx, j.gw.ID, j.batch.Host, resp.Unknown)
+		e.dropUnknown(ctx, j.batch.Host, resp.Unknown)
 	}
 }
 
@@ -145,15 +145,13 @@ func recipients(b realtime.Batch) int {
 	return n
 }
 
-// dropUnknown deletes the rows of conns a gateway no longer holds, one goroutine per gateway.
+// dropUnknown deletes the rows of conns a gateway no longer holds, in one tx, within dropBudget.
 // No caller gateway is passed so its peers on that gateway get the leave over /send.
-func (e *Engine) dropUnknown(ctx context.Context, gwID, host string, conns []string) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(WithHost(ctx, host)), dropTimeout)
+func (e *Engine) dropUnknown(ctx context.Context, host string, conns []string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(WithHost(ctx, host)), dropBudget)
 	defer cancel()
-	for _, conn := range conns {
-		if _, err := e.dropConn(ctx, "", conn, host, "unknown_conn"); err != nil {
-			e.d.Logger.Warn("drop unknown conn failed", "host", host, "conn_id", conn, "err", err)
-		}
+	if err := e.dropConns(ctx, conns); err != nil {
+		e.d.Logger.Warn("drop unknown conns failed", "host", host, "conns", len(conns), "err", err)
 	}
 }
 

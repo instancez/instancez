@@ -4,6 +4,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -103,5 +104,61 @@ func TestMultiHostPresenceDiffReachesOtherHost(t *testing.T) {
 	}
 	if rowCount(d, "cb") != 1 {
 		t.Fatal("cb lost its row")
+	}
+}
+
+func TestTokenRefreshAppliesNewIdentityImmediately(t *testing.T) {
+	d := dSetup(t, dConfig(0))
+	eng := d.eng("gw1", d.req)
+	d.join(eng, "c1", d.tokenFor(userA), testPK, tbl("msgs", nil))
+	d.dispatch(eng, ins1("msgs", 1, userA))
+	if d.conns() != "c1" {
+		t.Fatalf("user A must see own row: %q", d.conns())
+	}
+	mustEvent(t, eng, "gw1", "c1", "access_token", "realtime:c1", "1", map[string]any{"access_token": d.tokenFor(userB)}, testPK)
+	d.reset()
+	d.dispatch(eng, ins1("msgs", 2, userA), ins1("msgs", 3, userB))
+	events := d.events()
+	if len(events) != 1 || events[0].data["record"] == nil {
+		t.Fatalf("after refresh to B only B's row may arrive: %+v", events)
+	}
+	if rec, _ := events[0].data["record"].(map[string]any); rec["id"] != float64(3) {
+		t.Fatalf("got %v", rec)
+	}
+}
+
+func TestConcurrentRejoinsDoNotDeadlockOnBindingGen(t *testing.T) {
+	d := dSetup(t, dConfig(0))
+	eng := d.eng("gw1", d.req)
+	join := func(conn string, table string, ref int) error {
+		payload := map[string]any{"config": map[string]any{"postgres_changes": []bnd{tbl(table, nil)}}}
+		ev := frameEv("frame", testPK, "phx_join", "realtime:"+conn, fmt.Sprint(ref), "r", payload)
+		ev.Conn = conn
+		res, err := eng.Event(context.Background(), ev)
+		if err != nil {
+			return err
+		}
+		if status, resp := replyOf(t, res); status != "ok" {
+			return fmt.Errorf("join %s: %s %v", conn, status, resp)
+		}
+		return nil
+	}
+	tables := [2][2]string{{"plain", "parents"}, {"parents", "plain"}}
+	errs := make(chan error, 2)
+	for i, conn := range []string{"ca", "cb"} {
+		go func() {
+			for n := 0; n < 40; n++ {
+				if err := join(conn, tables[i][n%2], n+1); err != nil {
+					errs <- err
+					return
+				}
+			}
+			errs <- nil
+		}()
+	}
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
 	}
 }

@@ -51,6 +51,8 @@ type Join struct {
 	Fail  *JoinFail
 
 	PresenceRead bool
+
+	staleSchemas, staleTables []string // bindings the rejoin replaced; their gens bump with the new ones
 }
 
 type JoinFail struct {
@@ -246,7 +248,7 @@ func (e *Engine) joinTx(ctx context.Context, tx domain.Tx, ev realtime.Event, su
 	if err != nil {
 		return out, err
 	}
-	deleted, err := e.deletePairs(ctx, tx, []string{sub.Conn}, []string{sub.Topic})
+	deleted, staleSchemas, staleTables, err := e.deletePairsDeferGens(ctx, tx, []string{sub.Conn}, []string{sub.Topic})
 	if err != nil {
 		return out, err
 	}
@@ -279,6 +281,7 @@ func (e *Engine) joinTx(ctx context.Context, tx domain.Tx, ev realtime.Event, su
 			Fanout: fanoutMode(len(cur[key])), Limits: lim,
 		},
 	}
+	j.staleSchemas, j.staleTables = staleSchemas, staleTables
 	for _, h := range e.joinHooks {
 		if err := h(ctx, tx, j); err != nil {
 			return out, err
@@ -291,6 +294,11 @@ func (e *Engine) joinTx(ctx context.Context, tx domain.Tx, ev realtime.Event, su
 		j.After = append(j.After, systemMsg(c, "ok", "Replication connection established"))
 	}
 	sort.SliceStable(j.After, func(a, b int) bool { return afterRank(j.After[a]) < afterRank(j.After[b]) })
+	if len(j.staleSchemas) > 0 {
+		if _, err := tx.Exec(ctx, sqlBumpGens, j.staleSchemas, j.staleTables); err != nil {
+			return out, err
+		}
+	}
 	out.join = j
 	return out, nil
 }

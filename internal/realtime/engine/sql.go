@@ -7,6 +7,8 @@ const (
 
 	sqlConnTopics = `SELECT topic, private FROM realtime.subscriptions WHERE conn_id = $1`
 
+	sqlConnsTopics = `SELECT conn_id, topic, private FROM realtime.subscriptions WHERE conn_id = ANY($1::text[])`
+
 	sqlGetSub = `SELECT conn_id, topic, private, join_ref, gateway_id, boot, host, vsn, role,
   COALESCE(user_id::text, '') AS user_id, COALESCE(email, '') AS email, claims::text AS claims,
   extract(epoch FROM token_exp)::bigint AS token_exp, self, ack, presence_enabled, can_write, can_persist
@@ -54,9 +56,16 @@ WHERE s.conn_id IS NULL`
 
 	sqlGatewayTopics = `SELECT DISTINCT topic, private FROM realtime.subscriptions WHERE gateway_id = $1 AND boot = $2 AND host = $3`
 
-	sqlBumpBindingGen = `WITH d AS (DELETE FROM realtime.bindings WHERE (conn_id, topic) IN (SELECT * FROM unnest($1::text[], $2::text[])) RETURNING schema_name, table_name)
-INSERT INTO realtime.binding_gen (schema_name, table_name)
-SELECT DISTINCT schema_name, table_name FROM d
+	sqlDeleteBindings = `DELETE FROM realtime.bindings WHERE (conn_id, topic) IN (SELECT * FROM unnest($1::text[], $2::text[]))
+RETURNING schema_name, table_name`
+
+	// $1,$2: (schema, table) pairs; one ordered upsert so concurrent txs lock gen rows in the same order.
+	sqlBumpGens = `INSERT INTO realtime.binding_gen (schema_name, table_name)
+SELECT s, t FROM (SELECT DISTINCT * FROM unnest($1::text[], $2::text[]) u(s, t)) d ORDER BY s, t
+ON CONFLICT (schema_name, table_name) DO UPDATE SET gen = realtime.binding_gen.gen + 1`
+
+	sqlBumpChannelGens = `INSERT INTO realtime.binding_gen (schema_name, table_name)
+SELECT DISTINCT schema_name, table_name FROM realtime.bindings WHERE conn_id = $1 AND topic = $2 ORDER BY schema_name, table_name
 ON CONFLICT (schema_name, table_name) DO UPDATE SET gen = realtime.binding_gen.gen + 1`
 
 	sqlDeletePresence = `DELETE FROM realtime.presence WHERE (conn_id, topic) IN (SELECT * FROM unnest($1::text[], $2::text[]))

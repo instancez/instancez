@@ -95,12 +95,12 @@ func TestBindingGenBumpedOnJoinLeaveSweep(t *testing.T) {
 		t.Fatalf("after leave gen=%d", g)
 	}
 	join("c2")
-	if g, n := env.gen("public", "todos"), env.count(`SELECT count(*) AS n FROM realtime.bindings WHERE conn_id = 'c2'`); g != 5 || n != 2 {
+	if g, n := env.gen("public", "todos"), env.count(`SELECT count(*) AS n FROM realtime.bindings WHERE conn_id = 'c2'`); g != 4 || n != 2 {
 		t.Fatalf("rejoin must replace bindings: gen=%d rows=%d", g, n)
 	}
 	env.exec(`UPDATE realtime.gateways SET lease_expires = now() - interval '1 minute'`)
 	eng.sweep(context.Background(), "")
-	if g, n := env.gen("public", "todos"), env.count(`SELECT count(*) AS n FROM realtime.bindings`); g != 6 || n != 0 {
+	if g, n := env.gen("public", "todos"), env.count(`SELECT count(*) AS n FROM realtime.bindings`); g != 5 || n != 0 {
 		t.Fatalf("after sweep gen=%d rows=%d", g, n)
 	}
 }
