@@ -96,6 +96,7 @@ Found by driving the real engine; each cost a template a bug.
 - **A function that returns 3xx** is followed by the runtime, not passed through: return a 200 meta-refresh or JSON instead.
 - **`storage.objects.uploaded_by`** blocks deleting an auth user who has uploaded a file; note it in `setup` when a bucket is user-writable.
 - **Storage policies** key on `name` (path); require `name LIKE auth.uid() || '/%'` for per-user folders.
+- **Realtime.** Set `realtime: true` per table and add top-level `realtime.policies` for private channels (`realtime-chat` shows postgres_changes, broadcast and presence). A table with no policy for a topic denies it, so ship an explicit `select`/`insert` policy per channel prefix.
 - **Trusting the caller:** never accept IP, base URL or role from the request body or Host headers. Rate limits live in rpcs, keyed by data the caller cannot choose.
 
 ## Compatibility going forward

@@ -16,7 +16,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const minTemplates = 27
+const minTemplates = 28
 const pkgJSON = `{"type":"module","dependencies":{"@supabase/supabase-js":"^2.107.0"}}`
 
 func clearSecretEnv(t *testing.T) {

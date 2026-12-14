@@ -12,6 +12,7 @@ import (
 	pgadapter "github.com/instancez/instancez/internal/adapter/postgres"
 	"github.com/instancez/instancez/internal/app"
 	"github.com/instancez/instancez/internal/config"
+	"github.com/instancez/instancez/internal/domain"
 	"github.com/instancez/instancez/internal/testutil/dbboot"
 )
 
@@ -96,4 +97,43 @@ func TestExampleConfigMigrations(t *testing.T) {
 				len(cfg.Tables), len(cfg.RPC), len(cfg.Storage))
 		})
 	}
+}
+
+func TestRealtimeChatTemplateAnnounceAnonDenied(t *testing.T) {
+	cfg, err := config.Load(filepath.Join("..", "..", "pkg", "templates", "catalog", "realtime-chat", "instancez.yaml"))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	owner, req := rtSetup(t, cfg)
+	room := "00000000-0000-0000-0000-0000000000aa"
+	call := func(t *testing.T, s domain.Session) {
+		tx := rtBegin(t, req, s)
+		sendMust(t, tx, `SELECT public.announce($1::uuid, 'hi')`, room)
+		if err := tx.Commit(context.Background()); err != nil {
+			t.Fatalf("commit: %v", err)
+		}
+	}
+	topic := `topic = 'room:` + room + `'`
+	t.Run("anon call succeeds but stores nothing", func(t *testing.T) {
+		call(t, rtAnon)
+		if n := messageCount(t, owner, topic); n != 0 {
+			t.Errorf("anon rows = %d", n)
+		}
+	})
+	t.Run("authenticated call stores one private row", func(t *testing.T) {
+		call(t, rtAuthed)
+		if n := messageCount(t, owner, topic+` AND private`); n != 1 {
+			t.Errorf("authed rows = %d", n)
+		}
+	})
+	t.Run("authenticated outside room prefix is denied", func(t *testing.T) {
+		tx := rtBegin(t, req, rtAuthed)
+		sendMust(t, tx, `SELECT realtime.send('{}'::jsonb, 'e', 'other:1', true)`)
+		if err := tx.Commit(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if n := messageCount(t, owner, `topic = 'other:1'`); n != 0 {
+			t.Errorf("rows = %d", n)
+		}
+	})
 }

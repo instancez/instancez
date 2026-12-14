@@ -1,0 +1,55 @@
+version: 1
+project:
+  name: Realtime Chat
+  description: Rooms with live messages, typing indicators and who's online
+auth:
+  jwt_expiry: 1h
+  refresh_tokens: true
+  refresh_token_expiry: 7d
+tables:
+  rooms:
+    rls_enabled: true
+    fields:
+      - { name: id, type: uuid, primary_key: true, default: uuid_v7() }
+      - { name: name, type: text, required: true, check: "char_length(btrim(name)) BETWEEN 1 AND 80" }
+      - { name: created_by, type: uuid, required: true, default: auth.uid(), foreign_key: { references: auth.users.id, on_delete: cascade } }
+    rls:
+      - operations: [select]
+        using: "auth.is_authenticated()"
+      - operations: [insert]
+        with_check: "created_by = auth.uid()"
+  messages:
+    rls_enabled: true
+    realtime: true
+    fields:
+      - { name: id, type: bigserial, primary_key: true }
+      - { name: room_id, type: uuid, required: true, foreign_key: { references: rooms.id, on_delete: cascade } }
+      - { name: author_id, type: uuid, required: true, default: auth.uid(), foreign_key: { references: auth.users.id, on_delete: cascade } }
+      - { name: body, type: text, required: true, check: "char_length(body) BETWEEN 1 AND 4000" }
+      - { name: created_at, type: timestamptz, required: true, default: now() }
+    indexes:
+      - columns: [room_id, created_at]
+    rls:
+      - operations: [select]
+        using: "auth.is_authenticated()"
+      - operations: [insert]
+        with_check: "author_id = auth.uid()"
+      - operations: [delete]
+        using: "author_id = auth.uid()"
+rpc:
+  announce:
+    auth_required: true
+    language: sql
+    args:
+      - { name: p_room, type: uuid, required: true }
+      - { name: p_text, type: text, required: true }
+    returns: { type: void }
+    body: "SELECT realtime.send(jsonb_build_object('text', p_text), 'announcement', 'room:' || p_room::text, true)"
+realtime:
+  policies:
+    - operations: [select]
+      extensions: [broadcast, presence]
+      using: "realtime.topic() like 'room:%' and auth.is_authenticated()"
+    - operations: [insert]
+      extensions: [broadcast, presence]
+      with_check: "realtime.topic() like 'room:%' and auth.is_authenticated()"
