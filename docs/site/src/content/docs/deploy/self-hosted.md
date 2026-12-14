@@ -55,7 +55,7 @@ On startup, `inz serve` logs a JSON stream to stdout. The server is ready when y
 
 ## Realtime
 
-`inz serve` serves WebSockets at `/realtime/v1/websocket` with no setup. Proxy that path with WebSocket upgrade enabled. Behind several `inz serve` replicas, set the same `INSTANCEZ_REALTIME_GATEWAY_SECRET` on each, and `INSTANCEZ_REALTIME_ADVERTISE_URL` if they cannot reach each other on the detected address. For a separate gateway, see [Realtime](/build/realtime/#deploying-with-a-gateway).
+`inz serve` serves WebSockets at `/realtime/v1/websocket` with no setup, so proxy that path with WebSocket upgrade enabled. For several replicas or a separate gateway, see [Realtime](/build/realtime/#deploying-with-a-gateway).
 
 ## Health checks
 

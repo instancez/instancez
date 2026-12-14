@@ -40,14 +40,14 @@ The harness runs supabase-js 2.120.0 against `inz serve` and `inz gateway`. See 
 Differences from Supabase Realtime:
 
 - Permanent join denials send `phx_close` after the error, so the client does not retry. Retryable errors, such as an expired token at join, do not.
-- A publishable key passed as `access_token` downgrades the connection to `anon`. Supabase ignores it.
+- A publishable key passed as `access_token` downgrades the connection to `anon`.
 - `messages_per_second` is applied to REST broadcast. WebSocket sends use a fixed per-socket limit of 100 per second with a burst of 1000, and the excess waits.
 - Events from separate transactions are not guaranteed to arrive in commit order.
 - Filters use Go RE2 for `match` and `imatch`, and compare text bytewise (C collation).
-- DELETE events on RLS tables carry only the primary key in `old`, and DELETE filters only see primary key columns. This holds with `old: full`. Supabase does not hide those columns from filters.
+- DELETE events on RLS tables carry only the primary key in `old`, and DELETE filters only see primary key columns. This holds with `old: full`.
 - Without `old: full`, a DELETE filter on a non-key column never matches.
-- `realtime.send` swallows only policy denials. Supabase swallows every error. It also rejects an empty topic or an event outside 1 to 255 bytes.
-- Binary sends from SQL use `realtime.send_binary(...)`, as in current Supabase.
+- `realtime.send` swallows only policy denials. Other errors fail the call. It also rejects an empty topic or an event outside 1 to 255 bytes.
+- Binary sends from SQL use `realtime.send_binary(...)`, not an overload of `realtime.send`.
 - Gateway queue overflow closes the whole socket with code 1008, not just the channel. The client reconnects and rejoins.
 - A table with `realtime: true` costs about 10 to 12 percent on very large bulk UPDATEs, from the row-level trigger that gives exact old and new rows.
 

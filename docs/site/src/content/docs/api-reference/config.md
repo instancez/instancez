@@ -247,7 +247,7 @@ Useful SQL helpers available in RLS expressions:
 
 ## realtime
 
-Settings for [Realtime](/build/realtime/). Every key is optional. With no block, public broadcast and presence work, no table emits changes, and private channels are denied.
+Settings for [Realtime](/build/realtime/). Policy examples are in [Private channels](/build/realtime/#public-and-private-channels). Every key is optional. With no block, public broadcast and presence work, no table emits changes, and private channels are denied.
 
 ```yaml
 realtime:
@@ -258,13 +258,7 @@ realtime:
     channels_per_connection: 100
     max_connections: 200
     max_changes_per_tx: 1000
-  policies:
-    - operations: [select]
-      extensions: [broadcast, presence]
-      using: "realtime.topic() like 'room:%' and auth.is_authenticated()"
-    - operations: [insert]
-      extensions: [broadcast, presence]
-      with_check: "realtime.topic() like 'room:%' and auth.is_authenticated()"
+  policies: []   # see the Realtime guide for examples
 ```
 
 | Key | Type | Default | Description |

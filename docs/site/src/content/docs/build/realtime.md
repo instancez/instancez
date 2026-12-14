@@ -155,7 +155,7 @@ A client that passes the publishable key as its `access_token` is treated as `an
 
 ### Storing and replaying messages
 
-Stored messages live in `realtime.messages` for 72 hours, in daily partitions that are dropped whole. A private channel can replay them on join:
+Stored messages live in `realtime.messages` in daily partitions. A message sent with `persist` expires after its ttl (72 hours at most) and is never replayed after that. A partition is dropped once it is entirely older than 72 hours, so rows can stay up to about a day longer. Messages from `realtime.send` have no ttl and replay until their partition is dropped. A private channel can replay them on join:
 
 ```js
 supabase.channel('room:1', {
@@ -195,7 +195,7 @@ SELECT realtime.send(jsonb_build_object('text', 'hi'), 'note', 'room:1', true);
 SELECT realtime.send_binary('\xdeadbeef'::bytea, 'blob', 'room:1', true);
 ```
 
-`realtime.broadcast_changes(topic, event, operation, table, schema, new, old)` is available for row triggers that publish changes as broadcast messages.
+`realtime.broadcast_changes(topic_name, event_name, operation, table_name, table_schema, new, old, level default 'ROW')` is available for row triggers that publish changes as broadcast messages.
 
 `realtime.send` stores the message and delivers it when the surrounding transaction commits. A policy denial is swallowed with a warning, so the call never fails because of it. Every other error, including an empty topic or an event outside 1 to 255 bytes, fails the call. A message sent from a transaction that rolls back is never stored or delivered. Outside `inz serve`, the message is stored but not pushed live.
 
@@ -225,23 +225,13 @@ Presence entries are removed:
 |-------|---------------|
 | Client closes cleanly | Immediately |
 | Client vanishes (network loss) | Within 60 seconds, the heartbeat timeout |
-| Gateway crashes | Within about 80 seconds, when its lease expires |
+| Gateway crashes | Within about 60 to 80 seconds, when its lease expires |
 | Gateway drains on SIGTERM | Immediately |
 | Token expires | Immediately, the channel is closed |
 
 ## Limits and caps
 
-Set limits under `realtime.limits`. All keys are optional.
-
-```yaml
-realtime:
-  limits:
-    messages_per_second: 100
-    max_payload: 3000KB
-    channels_per_connection: 100
-    max_connections: 200
-    max_changes_per_tx: 1000
-```
+Set limits under `realtime.limits`, all optional (see [config](/api-reference/config/#realtime)).
 
 | Limit | Default | When exceeded |
 |-------|---------|---------------|
@@ -255,7 +245,6 @@ Fixed limits:
 
 - Each socket may send 100 broadcasts per second, with a burst of 1000. Extra frames wait their turn. With more than 2000 frames queued, the socket is closed.
 - Replay returns at most 100 messages.
-- Stored messages are kept for 72 hours.
 
 Operators can lower these for the whole deployment with `INSTANCEZ_REALTIME_CAP_MAX_CONNECTIONS`, `..._MESSAGES_PER_SECOND`, `..._MAX_PAYLOAD` and `..._CHANNELS_PER_CONNECTION`. The effective limit is the smaller of the YAML value and the cap. See [Environment variables](/deploy/env-vars/#realtime-serve).
 
@@ -274,20 +263,10 @@ Serve state lives in Postgres, so any number of serve replicas works.
 For a separate gateway:
 
 ```sh
-# Print the secret serve needs for your host
 INSTANCEZ_GATEWAY_MASTER_SECRET=<master> inz gateway secret --host api.example.com
-
-# Gateway
-INSTANCEZ_GATEWAY_UPSTREAM=http://serve:8080 \
-INSTANCEZ_GATEWAY_MASTER_SECRET=<master> \
-INSTANCEZ_GATEWAY_SINGLE_HOST=api.example.com \
-inz gateway
-
-# Serve
-INSTANCEZ_REALTIME_GATEWAY_URL=https://api.example.com \
-INSTANCEZ_REALTIME_GATEWAY_SECRET=<printed secret> \
-inz serve
 ```
+
+Set that output as `INSTANCEZ_REALTIME_GATEWAY_SECRET` on serve. Variables for both sides are in [Environment variables](/deploy/env-vars/#realtime-gateway).
 
 Route `/realtime/v1/websocket` on your public host to the gateway and everything else to serve. The gateway answers `/live` and `/ready`, and `/metrics` with the master secret as a bearer token. On SIGTERM it returns 503 on `/ready` and closes sockets gradually over `INSTANCEZ_GATEWAY_DRAIN_SECONDS`. Give pods a termination grace period longer than that.
 
@@ -295,9 +274,7 @@ Fast-path broadcasts stay inside the gateway. Joins, presence and stored message
 
 ## Non-goals
 
-- Writes that bypass `inz serve` do not emit events.
 - No CRDT presence across regions and no presence history.
-- No custom SDK or transport. Clients use supabase-js and WebSocket.
 - API Gateway WebSockets cannot host the gateway, because they cannot echo Phoenix heartbeats.
 
 See [Supabase SDK compatibility](/supabase-compatibility/#realtime) for where behavior differs from Supabase Realtime.

@@ -97,8 +97,6 @@ docker run -d \
 
 On the `instancez` service set `INSTANCEZ_REALTIME_GATEWAY_URL: http://gateway:4001` and `INSTANCEZ_REALTIME_GATEWAY_SECRET` to the output of `inz gateway secret --host localhost`. Send `/realtime/v1/websocket` to the gateway and the rest to serve. See [Realtime](/build/realtime/#deploying-with-a-gateway).
 
-Several `instancez` replicas with in-process gateways need the same `INSTANCEZ_REALTIME_GATEWAY_SECRET` on each.
-
 ## Image tags
 
 | Tag | Description |
