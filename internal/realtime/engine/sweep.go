@@ -201,14 +201,14 @@ func (e *Engine) deliverFrom(ctx context.Context, callerGW string, outs []realti
 	}
 	where := make(map[[2]string]gateway, len(rows))
 	for _, r := range rows {
-		where[[2]string{str(r["conn_id"]), str(r["topic"])}] = gateway{ID: str(r["gateway_id"]), URL: str(r["url"])}
+		where[[2]string{str(r["conn_id"]), str(r["topic"])}] = gateway{ID: str(r["gateway_id"]), URL: str(r["url"]), Hosts: []string{str(r["host"])}}
 	}
 	msgs := make([]RoutedMsg, 0, len(outs))
 	for _, o := range outs {
 		m := RoutedMsg{Event: o.Event, Data: o.Data, BinaryB64: o.BinaryB64, Meta: o.Meta}
 		for _, r := range o.To {
 			if g, ok := where[[2]string{r.Conn, r.Topic}]; ok {
-				m.To = append(m.To, Target{Recipient: r, GatewayID: g.ID, URL: g.URL})
+				m.To = append(m.To, Target{Recipient: r, GatewayID: g.ID, URL: g.URL, Host: g.Hosts[0]})
 			}
 		}
 		if len(m.To) > 0 {

@@ -29,8 +29,8 @@ func (e *itEnv) conns() []string {
 }
 
 func (e *itEnv) insertRows(n int, gw, boot string) {
-	e.exec(`INSERT INTO realtime.subscriptions (conn_id, topic, private, join_ref, gateway_id, boot, vsn, role, joined_at)
-SELECT $1 || g, 'realtime:t' || (g % 50), false, '1', $1, $2, '2.0.0', 'anon', now() - interval '1 hour'
+	e.exec(`INSERT INTO realtime.subscriptions (conn_id, topic, private, join_ref, gateway_id, boot, vsn, role, joined_at, host)
+SELECT $1 || g, 'realtime:t' || (g % 50), false, '1', $1, $2, '2.0.0', 'anon', now() - interval '1 hour', 'h.example.com'
 FROM generate_series(1, $3::int) g`, gw, boot, n)
 }
 
@@ -38,7 +38,7 @@ func leaseReq(gw, boot string, chans ...[3]string) realtime.LeaseReq {
 	if chans == nil {
 		chans = [][3]string{}
 	}
-	return realtime.LeaseReq{V: 1, Gateway: realtime.GatewayRef{ID: gw, Boot: boot, URL: "http://" + gw}, Host: "h", Channels: chans}
+	return realtime.LeaseReq{V: 1, Gateway: realtime.GatewayRef{ID: gw, Boot: boot, URL: "http://" + gw}, Host: "h.example.com", Channels: chans}
 }
 
 func leftConns(dst *[]string) LeaveHook {
@@ -311,7 +311,7 @@ VALUES ('dead1', 'realtime:r', false, '1', 'dead', 'b1', '2.0.0', 'anon')`)
 	var msgs []realtime.Outbound
 	var ops []realtime.ChannelOp
 	for _, b := range batchesOf(env, "http://gw2") {
-		if b.Host != "h" {
+		if b.Host != "h.example.com" {
 			t.Fatalf("host %q", b.Host)
 		}
 		msgs, ops = append(msgs, b.Messages...), append(ops, b.Channels...)
@@ -359,5 +359,18 @@ func TestDeliverWithNoRecipientsSendsNothing(t *testing.T) {
 	eng.deliver(context.Background(), []realtime.Outbound{{Event: "x"}})
 	if len(env.sender.batches) != 0 {
 		t.Fatal("unexpected send")
+	}
+}
+
+func TestLeaseDoesNotReapOtherHostsRows(t *testing.T) {
+	env := itSetup(t)
+	eng := env.engine("gw1", nil)
+	env.insertRows(2, "gw1", "b1")
+	env.exec(`UPDATE realtime.subscriptions SET host = 'other.example.com'`)
+	if _, err := eng.Lease(context.Background(), leaseReq("gw1", "b1")); err != nil {
+		t.Fatal(err)
+	}
+	if n := env.count(`SELECT count(*) AS n FROM realtime.subscriptions`); n != 2 {
+		t.Fatalf("a lease for one host reaped another host's rows: %d left", n)
 	}
 }

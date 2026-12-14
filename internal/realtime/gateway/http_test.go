@@ -192,8 +192,8 @@ func TestRegressionSendCrossHostRejected(t *testing.T) {
 	code, body := doReq(t, "POST", api.URL+"/send", tokB, realtime.Batch{V: 1, Host: "b.example.com",
 		Messages: []realtime.Outbound{sysMsg(conn.ID(), "realtime:room", "1")},
 		Channels: []realtime.ChannelOp{{Op: "del", Conn: conn.ID(), Topic: "realtime:room"}}})
-	if code != 200 || !strings.Contains(body, conn.ID()) {
-		t.Fatalf("foreign conn must be reported unknown: %d %s", code, body)
+	if code != 200 || strings.Contains(body, conn.ID()) {
+		t.Fatalf("foreign conn must be dropped, not reported unknown: %d %s", code, body)
 	}
 	if _, ok := conn.Grant("realtime:room"); !ok {
 		t.Error("foreign host deleted the grant")

@@ -276,7 +276,7 @@ func runGateway(ctx context.Context, cfg gatewayConfig, ln net.Listener, sigs <-
 			Base: cfg.upstream, ForwardHost: cfg.forwardHost, Timeout: cfg.forwardTimeout,
 			Secret: func(host string) string { s, _ := realtime.DeriveHostSecret(cfg.master, host); return s },
 		},
-		Hosts: cfg.hosts, MaxConns: cfg.maxConns, MaxConnsPerHost: cfg.maxConnsPerHost,
+		Hosts: cfg.hosts, SingleProject: !cfg.forwardHost && !strings.Contains(cfg.upstream, "{host}"), MaxConns: cfg.maxConns, MaxConnsPerHost: cfg.maxConnsPerHost,
 		ForwardTimeout: cfg.forwardTimeout, Logger: logger,
 	})
 	srv := &http.Server{Handler: hub.Handler(cfg.master, cfg.previous), ReadHeaderTimeout: 10 * time.Second}

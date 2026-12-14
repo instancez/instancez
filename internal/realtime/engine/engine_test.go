@@ -1025,7 +1025,7 @@ func TestDiffFanout(t *testing.T) {
 	}
 }
 
-func TestWithTopicLockDedupesAndScopesHost(t *testing.T) {
+func TestWithTopicLockDedupesAndIgnoresHost(t *testing.T) {
 	f := newFix(t)
 	var keys []string
 	f.db.handler = func(sql string, args []any) ([]map[string]any, error) {
@@ -1036,7 +1036,7 @@ func TestWithTopicLockDedupesAndScopesHost(t *testing.T) {
 	}
 	ctx := WithHost(context.Background(), "a.example.com")
 	err := f.e.WithTopicLock(ctx, []TopicKey{{"t2", true}, {"t1", false}, {"t2", true}}, func(domain.Tx) error { return nil })
-	if err != nil || len(keys) != 2 || !strings.HasPrefix(keys[0], "a.example.com|") || keys[0] > keys[1] {
+	if err != nil || len(keys) != 2 || !strings.HasPrefix(keys[0], "false:") || keys[0] > keys[1] {
 		t.Fatalf("keys %q err %v", keys, err)
 	}
 	f.db.handler = nil
@@ -1261,5 +1261,56 @@ func TestJoinAuthorizesBeforeTakingTopicLock(t *testing.T) {
 	f.event(joinEv(testPK, "realtime:r", map[string]any{"config": map[string]any{"private": true}}))
 	if fmt.Sprint(order) != "[authorize lock]" {
 		t.Fatalf("authorize must run before the lock tx opens: %v", order)
+	}
+}
+
+func TestRouteGroupsByTargetHost(t *testing.T) {
+	f := newFix(t)
+	to := func(conn, gw, host string) Target {
+		return Target{Recipient: realtime.Recipient{Conn: conn, Topic: "realtime:r", JoinRef: "1"}, GatewayID: gw, URL: "http://" + gw, Host: host}
+	}
+	msgs := []RoutedMsg{{Event: "x", To: []Target{
+		to("own", "gw1", "w.example.com"), to("sib", "gw1", "a.example.com"),
+		to("p", "gw2", "a.example.com"), to("q", "gw2", "b.example.com"), to("legacy", "gw2", ""),
+	}}}
+	mine, err := f.e.Route(WithHost(context.Background(), "w.example.com"), "gw1", msgs)
+	if err != nil || len(mine) != 1 || len(mine[0].To) != 1 || mine[0].To[0].Conn != "own" {
+		t.Fatalf("caller share must hold only its own host: %+v %v", mine, err)
+	}
+	hosts := map[string][]string{}
+	for url, bs := range f.sender.batches {
+		for _, b := range bs {
+			for _, m := range b.Messages {
+				for _, r := range m.To {
+					hosts[r.Conn] = append(hosts[r.Conn], url+"@"+b.Host)
+				}
+			}
+		}
+	}
+	want := map[string]string{"sib": "http://gw1@a.example.com", "p": "http://gw2@a.example.com", "q": "http://gw2@b.example.com", "legacy": "http://gw2@w.example.com"}
+	for c, w := range want {
+		if len(hosts[c]) != 1 || hosts[c][0] != w {
+			t.Errorf("%s: got %v want %s", c, hosts[c], w)
+		}
+	}
+}
+
+func TestSendFanoutReachesEveryHostOfAGateway(t *testing.T) {
+	f := newFix(t)
+	ch := fanoutChange{key: TopicKey{"realtime:r", false}, mode: "serve", gws: []gateway{
+		{ID: "gw1", URL: "http://gw1", Hosts: []string{"a.example.com", "b.example.com"}},
+		{ID: "gw2", URL: "http://gw2", Hosts: []string{"a.example.com", "b.example.com"}},
+	}}
+	f.e.sendFanout(WithHost(context.Background(), "a.example.com"), "gw1", []fanoutChange{ch})
+	var got []string
+	for url, bs := range f.sender.batches {
+		for _, b := range bs {
+			got = append(got, url+"@"+b.Host)
+		}
+	}
+	slices.Sort(got)
+	want := []string{"http://gw1@b.example.com", "http://gw2@a.example.com", "http://gw2@b.example.com"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %v want %v", got, want)
 	}
 }

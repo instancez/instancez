@@ -505,8 +505,8 @@ func TestSendCrossHostUnknown(t *testing.T) {
 	resp, err := e.hub.Send(context.Background(), "", realtime.Batch{V: 1, Host: "a.example.com",
 		Messages: []realtime.Outbound{{Event: "system", Data: json.RawMessage(`{}`), To: []realtime.Recipient{{Conn: id, Topic: "t", JoinRef: "1"}}}},
 		Channels: []realtime.ChannelOp{{Op: "set", Conn: id, Topic: "t", JoinRef: "1", Grant: &realtime.Grant{}}, {Op: "fanout", Topic: "t", Fanout: "serve"}}})
-	if err != nil || len(resp.Unknown) != 1 || resp.Unknown[0] != id {
-		t.Fatalf("%v %v", resp, err)
+	if err != nil || len(resp.Unknown) != 0 {
+		t.Fatalf("a foreign conn is not missing: %v %v", resp, err)
 	}
 	b.heartbeat("1")
 	if len(e.hub.HostChannels("b.example.com")) != 0 {

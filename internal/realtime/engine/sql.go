@@ -7,16 +7,16 @@ const (
 
 	sqlConnTopics = `SELECT topic, private FROM realtime.subscriptions WHERE conn_id = $1`
 
-	sqlGetSub = `SELECT conn_id, topic, private, join_ref, gateway_id, boot, vsn, role,
+	sqlGetSub = `SELECT conn_id, topic, private, join_ref, gateway_id, boot, host, vsn, role,
   COALESCE(user_id::text, '') AS user_id, COALESCE(email, '') AS email, claims::text AS claims,
   extract(epoch FROM token_exp)::bigint AS token_exp, self, ack, presence_enabled, can_write, can_persist
 FROM realtime.subscriptions WHERE conn_id = $1 AND topic = $2`
 
 	sqlInsertSub = `INSERT INTO realtime.subscriptions
   (conn_id, topic, private, join_ref, gateway_id, boot, vsn, role, user_id, email, claims, token_exp,
-   self, ack, presence_enabled, presence_key, can_read, can_write, can_persist, can_presence_read, can_presence_write)
+   self, ack, presence_enabled, presence_key, can_read, can_write, can_persist, can_presence_read, can_presence_write, host)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, '')::uuid, NULLIF($10, ''), $11::jsonb, to_timestamp(NULLIF($12::bigint, 0)),
-   $13, $14, $15, NULLIF($16, ''), $17, $18, $19, $20, $21)`
+   $13, $14, $15, NULLIF($16, ''), $17, $18, $19, $20, $21, $22)`
 
 	sqlUpdateIdentity = `UPDATE realtime.subscriptions SET role = $3, user_id = NULLIF($4, '')::uuid, email = NULLIF($5, ''),
   claims = $6::jsonb, token_exp = to_timestamp(NULLIF($7::bigint, 0)),
@@ -41,9 +41,9 @@ WHERE g.id IS NULL AND ($3 = '' OR s.gateway_id = $3)
   AND (cardinality($1::text[]) = 0 OR (s.conn_id, s.topic) IN (SELECT * FROM unnest($1::text[], $2::text[])))
 ORDER BY s.topic, s.conn_id LIMIT 5000`
 
-	// $3,$4: gateway id and boot; $5,$6: the (conn, topic) pairs the gateway reports.
+	// $3,$4: gateway id and boot; $5,$6: the (conn, topic) pairs the gateway reports for host $7.
 	sqlUnreportedRows = `SELECT s.conn_id, s.topic, s.private FROM realtime.subscriptions s
-WHERE s.gateway_id = $3 AND s.boot = $4 AND s.joined_at < now() - interval '35 seconds'
+WHERE s.gateway_id = $3 AND s.boot = $4 AND s.host = $7 AND s.joined_at < now() - interval '35 seconds'
   AND NOT EXISTS (SELECT 1 FROM unnest($5::text[], $6::text[]) r(c, t) WHERE r.c = s.conn_id AND r.t = s.topic)
   AND (cardinality($1::text[]) = 0 OR (s.conn_id, s.topic) IN (SELECT * FROM unnest($1::text[], $2::text[])))
 ORDER BY s.topic, s.conn_id LIMIT 5000`
@@ -52,7 +52,7 @@ ORDER BY s.topic, s.conn_id LIMIT 5000`
 LEFT JOIN realtime.subscriptions s ON s.conn_id = r.c AND s.topic = r.t AND s.gateway_id = $1 AND s.boot = $2
 WHERE s.conn_id IS NULL`
 
-	sqlGatewayTopics = `SELECT DISTINCT topic, private FROM realtime.subscriptions WHERE gateway_id = $1 AND boot = $2`
+	sqlGatewayTopics = `SELECT DISTINCT topic, private FROM realtime.subscriptions WHERE gateway_id = $1 AND boot = $2 AND host = $3`
 
 	sqlBumpBindingGen = `WITH d AS (DELETE FROM realtime.bindings WHERE (conn_id, topic) IN (SELECT * FROM unnest($1::text[], $2::text[])) RETURNING schema_name, table_name)
 INSERT INTO realtime.binding_gen (schema_name, table_name)
@@ -65,11 +65,11 @@ RETURNING conn_id, topic, key, phx_ref, meta::text AS meta`
 	sqlDeleteSubs = `DELETE FROM realtime.subscriptions WHERE (conn_id, topic) IN (SELECT * FROM unnest($1::text[], $2::text[]))
 RETURNING conn_id, topic, private, join_ref`
 
-	sqlRecipientGateways = `SELECT s.conn_id, s.topic, s.gateway_id, g.url FROM realtime.subscriptions s
+	sqlRecipientGateways = `SELECT s.conn_id, s.topic, s.gateway_id, s.host, g.url FROM realtime.subscriptions s
 JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
 WHERE (s.conn_id, s.topic) IN (SELECT * FROM unnest($1::text[], $2::text[]))`
 
-	sqlLiveGateways = `SELECT DISTINCT s.topic, s.private, s.gateway_id, g.url
+	sqlLiveGateways = `SELECT DISTINCT s.topic, s.private, s.gateway_id, s.host, g.url
 FROM realtime.subscriptions s
 JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
 WHERE (s.topic, s.private) IN (SELECT * FROM unnest($1::text[], $2::boolean[]))`

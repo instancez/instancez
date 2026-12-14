@@ -38,9 +38,9 @@ WHERE (s.topic, s.private) IN (SELECT * FROM unnest($1::text[], $2::boolean[])) 
 
 	presenceRecipients = `SELECT (SELECT presence_calls FROM rl) AS calls, (SELECT key FROM %[1]s) AS key,
   (SELECT phx_ref FROM %[2]s) AS old_ref, (SELECT meta::text FROM %[2]s) AS old_meta,
-  (SELECT presence_enabled FROM cur) AS was_enabled, r.conn_id, r.join_ref, r.gateway_id, r.url
+  (SELECT presence_enabled FROM cur) AS was_enabled, r.conn_id, r.join_ref, r.gateway_id, r.host, r.url
 FROM (SELECT 1) one LEFT JOIN (
-  SELECT s.conn_id, s.join_ref, s.gateway_id, g.url
+  SELECT s.conn_id, s.join_ref, s.gateway_id, s.host, g.url
   FROM realtime.subscriptions s JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
   WHERE s.topic = $2 AND s.private = (SELECT private FROM rl) AND s.can_presence_read
     AND (s.token_exp IS NULL OR s.token_exp > now()) AND (s.presence_enabled OR s.conn_id = $1)) r ON true`
@@ -274,7 +274,7 @@ func parsePresenceOutcome(rows []map[string]any, conn, topic string) presenceOut
 		o.trackerInTargets = o.trackerInTargets || c == conn
 		o.to = append(o.to, Target{
 			Recipient: realtime.Recipient{Conn: c, Topic: topic, JoinRef: str(r["join_ref"])},
-			GatewayID: str(r["gateway_id"]), URL: str(r["url"]),
+			GatewayID: str(r["gateway_id"]), URL: str(r["url"]), Host: str(r["host"]),
 		})
 	}
 	return o

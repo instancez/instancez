@@ -37,7 +37,7 @@ func (e *Engine) lease(ctx context.Context, r realtime.LeaseReq) (int, realtime.
 	for i, c := range r.Channels {
 		conns[i], topics[i] = c[0], c[1]
 	}
-	unreported := reapQuery{sql: sqlUnreportedRows, rest: []any{gw.ID, gw.Boot, conns, topics}}
+	unreported := reapQuery{sql: sqlUnreportedRows, rest: []any{gw.ID, gw.Boot, conns, topics, r.Host}}
 	var err error
 	swept, err = e.reap(ctx, gw.ID, unreported)
 	if err != nil {
@@ -51,7 +51,7 @@ func (e *Engine) lease(ctx context.Context, r realtime.LeaseReq) (int, realtime.
 	for _, m := range missing {
 		resp.Missing = append(resp.Missing, [2]string{str(m["conn_id"]), str(m["topic"])})
 	}
-	if resp.Channels, err = e.fanoutOps(ctx, gw); err != nil {
+	if resp.Channels, err = e.fanoutOps(ctx, gw, r.Host); err != nil {
 		return swept, realtime.LeaseResp{}, err
 	}
 	e.markSwept()
@@ -67,8 +67,8 @@ func (e *Engine) markSwept() {
 }
 
 // fanoutOps states the fanout mode of every topic the gateway holds, healing missed switches.
-func (e *Engine) fanoutOps(ctx context.Context, gw realtime.GatewayRef) ([]realtime.ChannelOp, error) {
-	rows, err := e.query(ctx, sqlGatewayTopics, gw.ID, gw.Boot)
+func (e *Engine) fanoutOps(ctx context.Context, gw realtime.GatewayRef, host string) ([]realtime.ChannelOp, error) {
+	rows, err := e.query(ctx, sqlGatewayTopics, gw.ID, gw.Boot, host)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}

@@ -102,7 +102,7 @@ func NewRealtimeFromEnv(_ context.Context, getenv func(string) string, db domain
 	ref := realtime.GatewayRef{ID: "gw-" + realtime.NewConnID(), Boot: realtime.NewBoot(), URL: advertise + "/realtime/v1/_send"}
 	up := &localUpstream{}
 	rd.Hub = gateway.NewHub(gateway.Config{
-		Ref: ref, Upstream: up, Hosts: realtime.HostPolicy{Open: true, Loose: true}, Logger: logger, Metrics: realtime.Default,
+		Ref: ref, Upstream: up, Hosts: realtime.HostPolicy{Open: true, Loose: true}, SingleProject: true, Logger: logger, Metrics: realtime.Default,
 	})
 	deps.Local, deps.LocalSender = ref, rd.Hub
 	rd.Engine = engine.New(deps)

@@ -29,7 +29,7 @@ const (
 VALUES ($1, 'broadcast', $2::jsonb, $3, $4, $5, true, timezone('utc', clock_timestamp()) + $6::int * interval '1 second')
 RETURNING id::text AS id`
 
-	sqlRecipients = `SELECT s.topic, s.private, s.conn_id, s.join_ref, s.gateway_id, g.url
+	sqlRecipients = `SELECT s.topic, s.private, s.conn_id, s.join_ref, s.gateway_id, s.host, g.url
 FROM realtime.subscriptions s
 JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
 WHERE (s.topic, s.private) IN (SELECT * FROM unnest($1::text[], $2::boolean[])) AND s.can_read
@@ -351,7 +351,7 @@ func (e *Engine) recipients(ctx context.Context, keys []TopicKey, self bool, con
 		k := TopicKey{Topic: str(r["topic"]), Private: boolean(r["private"])}
 		out[k] = append(out[k], Target{
 			Recipient: realtime.Recipient{Conn: str(r["conn_id"]), Topic: k.Topic, JoinRef: str(r["join_ref"])},
-			GatewayID: str(r["gateway_id"]), URL: str(r["url"]),
+			GatewayID: str(r["gateway_id"]), URL: str(r["url"]), Host: str(r["host"]),
 		})
 	}
 	return out, nil

@@ -25,7 +25,8 @@ type Config struct {
 	Ref                       realtime.GatewayRef
 	Upstream                  realtime.Upstream
 	Hosts                     realtime.HostPolicy
-	MaxConns, MaxConnsPerHost int // 0 = unlimited
+	SingleProject             bool // every host is the same project, so hosts may share fast-path broadcasts
+	MaxConns, MaxConnsPerHost int  // 0 = unlimited
 	HeartbeatTimeout          time.Duration
 	IdleTimeout               time.Duration
 	ForwardTimeout            time.Duration
@@ -382,6 +383,7 @@ func (h *Hub) apply(host string, msgs []realtime.Outbound, ops []realtime.Channe
 		}
 		if foreign {
 			h.metrics.Inc("instancez_realtime_messages_dropped_total", "foreign_conn")
+			return nil
 		}
 		if !seen[id] {
 			seen[id] = true

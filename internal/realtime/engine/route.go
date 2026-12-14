@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,7 @@ const (
 type Target struct {
 	realtime.Recipient
 	GatewayID, URL string
+	Host           string // the subscriber's host; empty means the request host
 }
 
 type RoutedMsg struct {
@@ -39,28 +41,31 @@ type sendJob struct {
 	batch realtime.Batch
 }
 
+type jobKey struct{ gw, host string }
+
 // Route returns the caller gateway's share and sends every other gateway's share.
 func (e *Engine) Route(ctx context.Context, caller string, msgs []RoutedMsg) ([]realtime.Outbound, error) {
 	var mine []realtime.Outbound
-	jobs := map[string]*sendJob{}
-	host := hostOf(ctx)
+	jobs := map[jobKey]*sendJob{}
+	reqHost := hostOf(ctx)
 	for _, m := range msgs {
-		perGW := map[string][]realtime.Recipient{}
+		perDest := map[jobKey][]realtime.Recipient{}
 		urls := map[string]string{}
 		for _, t := range m.To {
-			perGW[t.GatewayID] = append(perGW[t.GatewayID], t.Recipient)
+			k := jobKey{t.GatewayID, cmp.Or(t.Host, reqHost)}
+			perDest[k] = append(perDest[k], t.Recipient)
 			urls[t.GatewayID] = t.URL
 		}
-		for gwID, to := range perGW {
+		for k, to := range perDest {
 			out := realtime.Outbound{Event: m.Event, Data: m.Data, BinaryB64: m.BinaryB64, Binary: m.Binary, Meta: m.Meta, To: to}
-			if gwID == caller {
+			if k.gw == caller && k.host == reqHost {
 				mine = append(mine, out)
 				continue
 			}
-			j := jobs[gwID]
+			j := jobs[k]
 			if j == nil {
-				j = &sendJob{gw: gateway{ID: gwID, URL: urls[gwID]}, batch: realtime.Batch{V: realtime.ContractVersion, Host: host}}
-				jobs[gwID] = j
+				j = &sendJob{gw: gateway{ID: k.gw, URL: urls[k.gw]}, batch: realtime.Batch{V: realtime.ContractVersion, Host: k.host}}
+				jobs[k] = j
 			}
 			j.batch.Messages = append(j.batch.Messages, out)
 		}
@@ -77,7 +82,7 @@ func (e *Engine) senderFor(gwID string) realtime.Sender {
 }
 
 // dispatch sends batches concurrently, bounded; failures are counted and logged, never returned.
-func (e *Engine) dispatch(ctx context.Context, jobs map[string]*sendJob) {
+func (e *Engine) dispatch(ctx context.Context, jobs map[jobKey]*sendJob) {
 	if len(jobs) == 0 {
 		return
 	}
@@ -154,19 +159,23 @@ func (e *Engine) dropUnknown(ctx context.Context, gwID, host string, conns []str
 
 // sendFanout tells every gateway but the caller to switch a topic's fanout mode.
 func (e *Engine) sendFanout(ctx context.Context, callerGW string, changes []fanoutChange) {
-	jobs := map[string]*sendJob{}
+	jobs := map[jobKey]*sendJob{}
+	reqHost := hostOf(ctx)
 	for _, ch := range changes {
 		op := realtime.ChannelOp{Op: "fanout", Topic: ch.key.Topic, Private: ch.key.Private, Fanout: ch.mode}
 		for _, g := range ch.gws {
-			if g.ID == callerGW {
-				continue
+			for _, host := range cmpHosts(g.Hosts, reqHost) {
+				if g.ID == callerGW && host == reqHost {
+					continue
+				}
+				k := jobKey{g.ID, host}
+				j := jobs[k]
+				if j == nil {
+					j = &sendJob{gw: g, batch: realtime.Batch{V: realtime.ContractVersion, Host: host}}
+					jobs[k] = j
+				}
+				j.batch.Channels = append(j.batch.Channels, op)
 			}
-			j := jobs[g.ID]
-			if j == nil {
-				j = &sendJob{gw: g, batch: realtime.Batch{V: realtime.ContractVersion, Host: hostOf(ctx)}}
-				jobs[g.ID] = j
-			}
-			j.batch.Channels = append(j.batch.Channels, op)
 		}
 	}
 	e.dispatch(ctx, jobs)
@@ -181,4 +190,13 @@ func callerFanoutOps(callerGW string, changes []fanoutChange) []realtime.Channel
 		}
 	}
 	return ops
+}
+
+// cmpHosts lists the gateway's hosts, or the request host when none are recorded.
+func cmpHosts(hosts []string, reqHost string) []string {
+	out := make([]string, 0, len(hosts))
+	for _, h := range hosts {
+		out = append(out, cmp.Or(h, reqHost))
+	}
+	return slices.Compact(out)
 }

@@ -26,7 +26,7 @@ const (
 
 const sqlDispatchBindings = `SELECT s.conn_id, s.topic, s.join_ref, s.role, COALESCE(s.user_id::text, '') AS user_id,
   COALESCE(s.email, '') AS email, s.claims::text AS claims, COALESCE(extract(epoch FROM s.token_exp)::bigint, 0) AS token_exp,
-  g.id AS gw, g.url, b.ord, b.id, b.event, b.schema_name, b.table_name, COALESCE(b.filter, '') AS filter, b.columns
+  g.id AS gw, s.host, g.url, b.ord, b.id, b.event, b.schema_name, b.table_name, COALESCE(b.filter, '') AS filter, b.columns
 FROM realtime.bindings b
 JOIN realtime.subscriptions s ON s.conn_id = b.conn_id AND s.topic = b.topic
 JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
@@ -36,15 +36,15 @@ ORDER BY s.conn_id, s.topic, b.ord`
 
 // boundSub is one binding on one channel, ready to match.
 type boundSub struct {
-	conn, topic, joinRef, gwID, gwURL string
-	sess                              domain.Session
-	ident                             string
-	exp                               time.Time
-	id                                int
-	event                             string
-	sel                               []string
-	selKey                            string
-	filter                            Filter
+	conn, topic, joinRef, gwID, gwURL, host string
+	sess                                    domain.Session
+	ident                                   string
+	exp                                     time.Time
+	id                                      int
+	event                                   string
+	sel                                     []string
+	selKey                                  string
+	filter                                  Filter
 }
 
 func (s *boundSub) channel() string { return s.conn + "\x00" + s.topic }
@@ -245,7 +245,7 @@ func (e *Engine) sendTooMany(ctx context.Context, tables []tableKey, subs map[ta
 }
 
 func (s *boundSub) target(ids []int) Target {
-	return Target{Recipient: realtime.Recipient{Conn: s.conn, Topic: s.topic, JoinRef: s.joinRef, IDs: ids}, GatewayID: s.gwID, URL: s.gwURL}
+	return Target{Recipient: realtime.Recipient{Conn: s.conn, Topic: s.topic, JoinRef: s.joinRef, IDs: ids}, GatewayID: s.gwID, URL: s.gwURL, Host: s.host}
 }
 
 func (e *Engine) routeLogged(ctx context.Context, msgs []RoutedMsg) {
@@ -487,7 +487,7 @@ func subFromRow(r map[string]any) *boundSub {
 	role, user, email := str(r["role"]), str(r["user_id"]), str(r["email"])
 	sum := sha256.Sum256([]byte(str(r["claims"])))
 	s := &boundSub{
-		conn: str(r["conn_id"]), topic: str(r["topic"]), joinRef: str(r["join_ref"]), gwID: str(r["gw"]), gwURL: str(r["url"]),
+		conn: str(r["conn_id"]), topic: str(r["topic"]), joinRef: str(r["join_ref"]), gwID: str(r["gw"]), gwURL: str(r["url"]), host: str(r["host"]),
 		sess:  sessionFor(role, user, email, claims),
 		ident: role + "|" + user + "|" + email + "|" + hex.EncodeToString(sum[:8]),
 		event: str(r["event"]),

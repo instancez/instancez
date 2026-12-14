@@ -34,12 +34,12 @@ type JoinConfig struct {
 }
 
 type Sub struct {
-	Conn, Topic, SubTopic, JoinRef, Vsn, GatewayID, Boot string
-	Private                                              bool
-	Self, Ack, CanWrite, CanPersist                      bool
-	Session                                              domain.Session
-	Claims                                               map[string]any
-	TokenExp                                             *time.Time
+	Conn, Topic, SubTopic, JoinRef, Vsn, GatewayID, Boot, Host string
+	Private                                                    bool
+	Self, Ack, CanWrite, CanPersist                            bool
+	Session                                                    domain.Session
+	Claims                                                     map[string]any
+	TokenExp                                                   *time.Time
 }
 
 type Join struct {
@@ -158,7 +158,7 @@ func (e *Engine) doJoin(ctx context.Context, ev realtime.Event, c chanID) (realt
 	}
 	sub := Sub{
 		Conn: ev.Conn, Topic: f.Topic, SubTopic: subTopic(f.Topic), JoinRef: c.joinRef, Vsn: ev.Vsn,
-		GatewayID: ev.Gateway.ID, Boot: ev.Gateway.Boot, Private: p.Config.Private,
+		GatewayID: ev.Gateway.ID, Boot: ev.Gateway.Boot, Host: ev.Host, Private: p.Config.Private,
 		Session: id.session, Claims: id.claims,
 	}
 	if id.exp > 0 {
@@ -259,7 +259,7 @@ func (e *Engine) joinTx(ctx context.Context, tx domain.Tx, ev realtime.Event, su
 		sub.Conn, sub.Topic, sub.Private, sub.JoinRef, sub.GatewayID, sub.Boot, ev.Vsn, sub.Session.Role,
 		sub.Session.UserID, sub.Session.Email, claimsJSON(sub.Claims), id.exp,
 		p.Config.Broadcast.Self, p.Config.Broadcast.Ack, p.Config.Presence.Enabled, presenceKey(p.Config.Presence.Key),
-		caps.Read, caps.Write, caps.Persist, caps.PresenceRead, caps.PresenceWrite); err != nil {
+		caps.Read, caps.Write, caps.Persist, caps.PresenceRead, caps.PresenceWrite, sub.Host); err != nil {
 		return out, err
 	}
 	if _, err := tx.Exec(ctx, sqlUpsertGateway, ev.Gateway.ID, ev.Gateway.Boot, ev.Gateway.URL); err != nil {

@@ -126,7 +126,7 @@ func (h *Hub) fastSend(c *Conn, fm *fastMsg) {
 		a.bc = &broadcastParts{event: fm.event, bin: fm.payload, isBin: true}
 	}
 	now := h.cfg.Now().Unix()
-	for _, rc := range h.hostConns(c.host) {
+	for _, rc := range h.fastPeers(c.host) {
 		g, joinRef, ok := rc.grantRef(fm.topic)
 		if !ok || !g.Read || g.Private != fm.grant.Private || (g.Exp > 0 && g.Exp <= now) {
 			continue
@@ -140,6 +140,20 @@ func (h *Hub) fastSend(c *Conn, fm *fastMsg) {
 	if fm.grant.Ack && fm.msg.Ref != nil {
 		c.push("phx_reply", okAck, fm.topic, deref(fm.msg.JoinRef), *fm.msg.Ref)
 	}
+}
+
+// fastPeers are the conns a fast-path broadcast from host may reach.
+func (h *Hub) fastPeers(host string) []*Conn {
+	if !h.cfg.SingleProject {
+		return h.hostConns(host)
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	out := make([]*Conn, 0, len(h.conns))
+	for _, c := range h.conns {
+		out = append(out, c)
+	}
+	return out
 }
 
 func (c *Conn) grantRef(topic string) (realtime.Grant, string, bool) {

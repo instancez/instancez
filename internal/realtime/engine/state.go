@@ -45,16 +45,15 @@ func (e *Engine) query(ctx context.Context, sql string, args ...any) ([]map[stri
 	return rows, err
 }
 
-func lockKey(host string, k TopicKey) string {
-	return host + "|" + strconv.FormatBool(k.Private) + ":" + k.Topic
+func lockKey(k TopicKey) string {
+	return strconv.FormatBool(k.Private) + ":" + k.Topic
 }
 
 // WithTopicLock runs fn in one service tx holding every topic lock, taken in hash order.
 func (e *Engine) WithTopicLock(ctx context.Context, topics []TopicKey, fn func(tx domain.Tx) error) error {
-	host := hostOf(ctx)
 	keys := make([]string, 0, len(topics))
 	for _, k := range topics {
-		keys = append(keys, lockKey(host, k))
+		keys = append(keys, lockKey(k))
 	}
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
@@ -68,7 +67,10 @@ func (e *Engine) WithTopicLock(ctx context.Context, topics []TopicKey, fn func(t
 	})
 }
 
-type gateway struct{ ID, URL string }
+type gateway struct {
+	ID, URL string
+	Hosts   []string
+}
 
 func liveGateways(ctx context.Context, tx domain.Tx, keys []TopicKey) (map[TopicKey][]gateway, error) {
 	topics := make([]string, len(keys))
@@ -83,7 +85,12 @@ func liveGateways(ctx context.Context, tx domain.Tx, keys []TopicKey) (map[Topic
 	out := make(map[TopicKey][]gateway, len(keys))
 	for _, r := range rows {
 		k := TopicKey{Topic: str(r["topic"]), Private: boolean(r["private"])}
-		out[k] = append(out[k], gateway{ID: str(r["gateway_id"]), URL: str(r["url"])})
+		id, host := str(r["gateway_id"]), str(r["host"])
+		if i := slices.IndexFunc(out[k], func(g gateway) bool { return g.ID == id }); i >= 0 {
+			out[k][i].Hosts = append(out[k][i].Hosts, host)
+			continue
+		}
+		out[k] = append(out[k], gateway{ID: id, URL: str(r["url"]), Hosts: []string{host}})
 	}
 	return out, nil
 }
@@ -141,7 +148,7 @@ func parseSubRow(r map[string]any) (subRow, error) {
 	s := subRow{
 		Sub: Sub{
 			Conn: str(r["conn_id"]), Topic: str(r["topic"]), SubTopic: subTopic(str(r["topic"])),
-			JoinRef: str(r["join_ref"]), Vsn: str(r["vsn"]), GatewayID: str(r["gateway_id"]), Boot: str(r["boot"]),
+			JoinRef: str(r["join_ref"]), Vsn: str(r["vsn"]), GatewayID: str(r["gateway_id"]), Boot: str(r["boot"]), Host: str(r["host"]),
 			Private: boolean(r["private"]), Claims: claims,
 		},
 		PresenceEnabled: boolean(r["presence_enabled"]),

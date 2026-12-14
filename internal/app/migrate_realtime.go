@@ -49,8 +49,14 @@ func generateRealtimeSchema(roles domain.Roles) []string {
   presence_calls int NOT NULL DEFAULT 0,
   presence_window timestamptz,
   joined_at timestamptz NOT NULL DEFAULT now(),
+  host text NOT NULL DEFAULT '',
   PRIMARY KEY (conn_id, topic)
 );`,
+		`DO $$ BEGIN
+IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'realtime.subscriptions'::regclass AND attname = 'host' AND NOT attisdropped) THEN
+  ALTER TABLE realtime.subscriptions ADD COLUMN host text NOT NULL DEFAULT '';
+END IF;
+END $$;`,
 		`CREATE INDEX IF NOT EXISTS subscriptions_topic_idx ON realtime.subscriptions (topic, private);`,
 		`CREATE INDEX IF NOT EXISTS subscriptions_gateway_idx ON realtime.subscriptions (gateway_id);`,
 		`CREATE TABLE IF NOT EXISTS realtime.bindings (

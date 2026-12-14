@@ -770,3 +770,14 @@ func newEnvB(b *testing.B) *env {
 	h := NewHub(Config{Hosts: policy, Metrics: m, Upstream: &fakeUp{}})
 	return &env{hub: h, metrics: m}
 }
+
+func TestFastPathSingleProjectCrossesHosts(t *testing.T) {
+	r := newRig(t)
+	r.h.cfg.SingleProject = true
+	s := r.conn("a.example.com", "s", phx.V2, fastGrant)
+	other := r.conn("b.example.com", "other", phx.V2, readGrant())
+	r.send(s, jsonBC(room, "1", "e", "{}"))
+	if len(other.frames()) != 1 {
+		t.Error("same-project conn on another hostname must receive the fast broadcast")
+	}
+}
