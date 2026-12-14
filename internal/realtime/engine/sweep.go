@@ -205,7 +205,7 @@ func (e *Engine) deliverFrom(ctx context.Context, callerGW string, outs []realti
 	}
 	msgs := make([]RoutedMsg, 0, len(outs))
 	for _, o := range outs {
-		m := RoutedMsg{Event: o.Event, Data: o.Data, BinaryB64: o.BinaryB64, Meta: o.Meta}
+		m := RoutedMsg{Event: o.Event, Data: o.Data, BinaryB64: o.BinaryB64, Binary: o.Binary, Meta: o.Meta}
 		for _, r := range o.To {
 			if g, ok := where[[2]string{r.Conn, r.Topic}]; ok {
 				m.To = append(m.To, Target{Recipient: r, GatewayID: g.ID, URL: g.URL, Host: g.Hosts[0]})

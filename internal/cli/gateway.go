@@ -295,7 +295,7 @@ func runGateway(ctx context.Context, cfg gatewayConfig, ln net.Listener, sigs <-
 	case <-sigs:
 	}
 	logger.Info("gateway draining", "seconds", cfg.drain.Seconds())
-	drainCtx, cancel := context.WithTimeout(ctx, cfg.drain)
+	drainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.drain)
 	defer cancel()
 	go func() {
 		select {

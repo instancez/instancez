@@ -196,6 +196,7 @@ func (e *Engine) runDispatch(ctx context.Context, rows []domain.Captured, gens [
 		return err
 	}
 	if over {
+		lt.reset()
 		e.sendTooMany(ctx, tables, subs, limit, metas, overTotal)
 		return nil
 	}
@@ -209,6 +210,7 @@ func (e *Engine) runDispatch(ctx context.Context, rows []domain.Captured, gens [
 			})
 		}
 	}
+	lt.reset()
 	return e.send(ctx, matches)
 }
 

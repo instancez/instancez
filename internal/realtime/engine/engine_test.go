@@ -142,6 +142,7 @@ type fakeSender struct {
 	active  int
 	maxSeen int
 	hold    time.Duration
+	onSend  func()
 }
 
 func (s *fakeSender) Send(_ context.Context, url string, b realtime.Batch) (realtime.SendResp, error) {
@@ -150,6 +151,9 @@ func (s *fakeSender) Send(_ context.Context, url string, b realtime.Batch) (real
 	s.maxSeen = max(s.maxSeen, s.active)
 	s.mu.Unlock()
 	time.Sleep(s.hold)
+	if s.onSend != nil {
+		s.onSend()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.active--
@@ -1311,5 +1315,23 @@ func TestSendFanoutReachesEveryHostOfAGateway(t *testing.T) {
 	want := []string{"http://gw1@b.example.com", "http://gw2@a.example.com", "http://gw2@b.example.com"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %v want %v", got, want)
+	}
+}
+
+func TestDeliverFromKeepsBinaryFlag(t *testing.T) {
+	f := newFix(t)
+	prev := f.db.handler
+	f.db.handler = func(sql string, args []any) ([]map[string]any, error) {
+		if sql == sqlRecipientGateways {
+			return []map[string]any{{"conn_id": "c2", "topic": "realtime:r", "gateway_id": "gw2", "url": "http://gw2", "host": "h.example.com"}}, nil
+		}
+		return prev(sql, args)
+	}
+	out := realtime.Outbound{Event: "broadcast", Data: json.RawMessage(`{}`), BinaryB64: "AQI=", Binary: true,
+		To: []realtime.Recipient{{Conn: "c2", Topic: "realtime:r", JoinRef: "1"}}}
+	f.e.deliverFrom(WithHost(context.Background(), "h.example.com"), "gw1", []realtime.Outbound{out})
+	b := f.sender.batches["http://gw2"]
+	if len(b) != 1 || len(b[0].Messages) != 1 || !b[0].Messages[0].Binary || b[0].Messages[0].BinaryB64 != "AQI=" {
+		t.Fatalf("binary flag lost: %+v", b)
 	}
 }

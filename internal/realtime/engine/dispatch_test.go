@@ -687,3 +687,20 @@ func TestDispatchUnsafePKTypeDeniedAndLoggedOnce(t *testing.T) {
 		t.Fatalf("want one warning naming the table, got %d: %s", n, logs.String())
 	}
 }
+
+func TestDispatchHoldsNoTxWhileSending(t *testing.T) {
+	f := newDfix(t, bnd2{conn: "c1", topic: "realtime:a", user: testUA, id: 1})
+	open := -1
+	f.sender.onSend = func() {
+		f.db.mu.Lock()
+		open = f.db.begins - f.db.commits - f.db.rollbacks
+		f.db.mu.Unlock()
+	}
+	f.run(cap2(1, 'I', "messages", msgRow(1), ""))
+	if f.db.batches != 1 {
+		t.Fatal("setup: the rls batch must have opened a tx")
+	}
+	if open != 0 {
+		t.Fatalf("%d tx still open during the HTTP fan-out", open)
+	}
+}

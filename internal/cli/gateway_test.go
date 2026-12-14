@@ -358,6 +358,12 @@ func TestGatewayIDFallsBackWhenHostnameUnavailable(t *testing.T) {
 // startDrainGateway connects one socket, signals twice, and returns how long runGateway took to exit and the disconnects seen by then.
 func startDrainGateway(t *testing.T, spy *upstreamSpy) (time.Duration, []string) {
 	t.Helper()
+	return startDrainGatewayVia(t, spy, false)
+}
+
+// startDrainGatewayVia stops the gateway with a canceled parent context instead of signals when viaCtx is set.
+func startDrainGatewayVia(t *testing.T, spy *upstreamSpy, viaCtx bool) (time.Duration, []string) {
+	t.Helper()
 	up := httptest.NewServer(http.HandlerFunc(spy.handler))
 	defer up.Close()
 	env := baseGatewayEnv()
@@ -369,8 +375,10 @@ func startDrainGateway(t *testing.T, spy *upstreamSpy) (time.Duration, []string)
 	require.NoError(t, err)
 	sigs := make(chan os.Signal, 2)
 	done := make(chan error, 1)
+	parent, stop := context.WithCancel(context.Background())
+	defer stop()
 	go func() {
-		done <- runGateway(context.Background(), cfg, ln, sigs, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		done <- runGateway(parent, cfg, ln, sigs, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	}()
 	hc := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, n, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, n, ln.Addr().String())
@@ -385,8 +393,12 @@ func startDrainGateway(t *testing.T, spy *upstreamSpy) (time.Duration, []string)
 	defer func() { _ = ws.CloseNow() }()
 	go func() { _, _, _ = ws.Read(ctx) }()
 	start := time.Now()
-	sigs <- syscall.SIGTERM
-	sigs <- syscall.SIGTERM
+	if viaCtx {
+		stop()
+	} else {
+		sigs <- syscall.SIGTERM
+		sigs <- syscall.SIGTERM
+	}
 	select {
 	case err := <-done:
 		require.NoError(t, err)
@@ -400,6 +412,12 @@ func TestRegressionDrainWaitsForDisconnectForwards(t *testing.T) {
 	spy := &upstreamSpy{disconnectDelay: 200 * time.Millisecond}
 	_, seen := startDrainGateway(t, spy)
 	assert.Equal(t, []string{"drain"}, seen, "disconnect must be delivered before exit")
+}
+
+func TestRegressionDrainSurvivesParentContextCancel(t *testing.T) {
+	spy := &upstreamSpy{disconnectDelay: 200 * time.Millisecond}
+	_, seen := startDrainGatewayVia(t, spy, true)
+	assert.Equal(t, []string{"drain"}, seen, "a canceled parent context must not cut the drain short")
 }
 
 func TestDrainBoundedWhenUpstreamHangs(t *testing.T) {
