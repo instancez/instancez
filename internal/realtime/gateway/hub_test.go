@@ -1019,3 +1019,35 @@ func TestRegressionDisconnectResultDeliveredToPeers(t *testing.T) {
 		t.Errorf("foreign_conn not counted:\n%s", e.prom())
 	}
 }
+
+func TestQueuedBytesCapClosesSocket(t *testing.T) {
+	e := newEnv(t)
+	g := newGate()
+	e.up.setHandler(g.handler)
+	c := e.dial("p1.example.com")
+	c.send(frameN(0))
+	<-g.started
+	big := strings.Repeat("x", 1<<20)
+	for i := 1; i <= 24; i++ {
+		c.send(fmt.Sprintf(`["1","%d","realtime:room","access_token",{"access_token":"%s"}]`, i, big))
+	}
+	c.expectClose(websocket.StatusPolicyViolation, "Too many broadcasts queued")
+	if !strings.Contains(e.prom(), `instancez_realtime_messages_dropped_total{reason="queue_full"}`) {
+		t.Error("queue_full not counted")
+	}
+}
+
+func TestOversizedBroadcastIsRejectedBeforeQueueing(t *testing.T) {
+	e := newEnv(t)
+	e.up.setHandler(joinHandler(realtime.Grant{Read: true, Write: true, Ack: true, Fanout: "serve", Limits: realtime.Limits{MaxPayload: 1024}}))
+	c := e.dial("p1.example.com")
+	c.join("realtime:room", "1")
+	before := e.up.kinds("frame")
+	c.send(`["1","9","realtime:room","broadcast",{"type":"broadcast","event":"e","payload":{"d":"` + strings.Repeat("y", 4096) + `"}}]`)
+	if got := c.recv(); !strings.Contains(got, "payload_size_exceeded") {
+		t.Fatalf("got %s", got)
+	}
+	if n := e.up.kinds("frame"); n != before {
+		t.Errorf("oversized frame was forwarded: %d -> %d", before, n)
+	}
+}

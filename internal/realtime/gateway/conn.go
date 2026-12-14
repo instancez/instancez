@@ -19,6 +19,7 @@ import (
 
 const (
 	queueCap       = 2000
+	maxQueueBytes  = 16 << 20
 	outCap         = 1024
 	bucketRate     = 100.0
 	bucketBurst    = 1000.0
@@ -60,6 +61,7 @@ type Conn struct {
 
 	qmu      sync.Mutex
 	queue    []phx.Msg
+	queued   int // bytes held in queue
 	draining bool
 	bucket   bucket
 
@@ -196,6 +198,9 @@ func (c *Conn) handle(typ websocket.MessageType, data []byte) {
 		if f := c.hub.filter.Load(); f != nil && (*f)(c, m) {
 			return
 		}
+		if c.rejectOversized(m) {
+			return
+		}
 	}
 	c.enqueue(m)
 }
@@ -323,13 +328,31 @@ func (c *Conn) deliver(a *assembled, r realtime.Recipient) {
 	}
 }
 
+// rejectOversized answers a broadcast over its channel's payload limit without queueing it.
+func (c *Conn) rejectOversized(m phx.Msg) bool {
+	g, ok := c.Grant(m.Topic)
+	if !ok {
+		return false
+	}
+	if limit := c.payloadLimit(g); limit > 0 && payloadSize(m) > limit {
+		c.hub.metrics.Inc("instancez_realtime_rate_limited_total", "payload")
+		if g.Ack {
+			c.replyError(m, `{"error":"payload_size_exceeded"}`)
+		}
+		return true
+	}
+	return false
+}
+
+func msgBytes(m phx.Msg) int { return payloadSize(m) + len(m.Topic) + len(m.Event) }
+
 func (c *Conn) enqueue(m phx.Msg) {
 	if c.closing.Load() {
 		return
 	}
 	c.qmu.Lock()
-	if len(c.queue) >= queueCap {
-		c.queue = nil
+	if len(c.queue) >= queueCap || c.queued+msgBytes(m) > maxQueueBytes {
+		c.queue, c.queued = nil, 0
 		c.qmu.Unlock()
 		c.hub.metrics.Inc("instancez_realtime_messages_dropped_total", "queue_full")
 		c.hub.metrics.Inc("instancez_realtime_rate_limited_total", "queue")
@@ -341,6 +364,7 @@ func (c *Conn) enqueue(m phx.Msg) {
 		return
 	}
 	c.queue = append(c.queue, m)
+	c.queued += msgBytes(m)
 	start := !c.draining
 	c.draining = true
 	c.qmu.Unlock()
@@ -353,13 +377,14 @@ func (c *Conn) drain() {
 	for {
 		c.qmu.Lock()
 		if len(c.queue) == 0 || c.ctx.Err() != nil || c.closing.Load() {
-			c.queue, c.draining = nil, false
+			c.queue, c.queued, c.draining = nil, 0, false
 			c.qmu.Unlock()
 			return
 		}
 		m := c.queue[0]
 		c.queue[0] = phx.Msg{}
 		c.queue = c.queue[1:]
+		c.queued -= msgBytes(m)
 		c.qmu.Unlock()
 		c.process(m)
 	}
