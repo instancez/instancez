@@ -11,6 +11,7 @@ All notable changes to instancez are recorded here. The format follows [Keep a C
 - Helm chart: `realtime.enabled` and an optional gateway Deployment (`realtime.gateway.*`).
 - Realtime metrics on `/metrics` and realtime spans in OTel traces.
 - `realtime-chat` template.
+- Dashboard: a Realtime switch on each table turns postgres_changes on or off (writes realtime: true).
 
 ### Changed
 

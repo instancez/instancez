@@ -167,6 +167,30 @@ export function TableDetail() {
 
           {/* Fields Tab */}
           <Tabs.Content value="fields">
+            <Box pb="4">
+              <HStack gap="3">
+                <Toggle
+                  aria-label="Realtime"
+                  hideState
+                  disabled={!canWriteConfig}
+                  checked={!!table.realtime}
+                  onChange={(on) =>
+                    updateTable((t) => {
+                      const { realtime: _drop, ...rest } = t;
+                      if (!on) return rest;
+                      return { ...rest, realtime: t.realtime || true };
+                    })
+                  }
+                />
+                <Text fontSize="sm" fontWeight="medium">Realtime</Text>
+              </HStack>
+              <Text fontSize="xs" color="fg.muted" mt="1">
+                Send inserts, updates and deletes to subscribed clients. RLS still applies.
+              </Text>
+              {!!table.realtime && !table.rls_enabled && (
+                <Text fontSize="xs" color="fg.muted">RLS is off, so every client receives every row.</Text>
+              )}
+            </Box>
             <Box overflowX="auto">
               <Box as="table" w="full" fontSize="sm">
                 <Box as="thead">

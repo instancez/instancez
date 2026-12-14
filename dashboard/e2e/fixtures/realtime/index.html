@@ -63,7 +63,6 @@
         })
         .on('presence', { event: 'sync' }, refreshPresence)
         .on('presence', { event: 'leave' }, ({ key }) => events.push({ type: 'leave', key, at: Date.now() }))
-        .on('presence', { event: 'join' }, ({ key }) => events.push({ type: 'join', key, at: Date.now() }))
         .subscribe((status) => {
           s.status = status
           events.push({ type: 'status', status })

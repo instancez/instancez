@@ -1,6 +1,10 @@
 package domain
 
-import "testing"
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
 
 func ptr[T any](v T) *T { return &v }
 
@@ -52,5 +56,47 @@ func TestPublicChannelsEnabled(t *testing.T) {
 func TestRealtimeEnabled(t *testing.T) {
 	if (Table{}).RealtimeEnabled() || !(Table{Realtime: &TableRealtime{}}).RealtimeEnabled() {
 		t.Fatal("RealtimeEnabled wrong")
+	}
+}
+
+func TestTableRealtimeDashboardJSONRoundTrip(t *testing.T) {
+	tests := []struct {
+		name    string
+		in      string
+		enabled bool
+		old     string
+		out     string
+	}{
+		{"on", `{"fields":[],"realtime":true}`, true, "", `"realtime":true`},
+		{"old full", `{"fields":[],"realtime":{"old":"full"}}`, true, "full", `"realtime":{"old":"full"}`},
+		{"absent", `{"fields":[]}`, false, "", ""},
+		{"false", `{"fields":[],"realtime":false}`, false, "", `"realtime":false`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var tbl Table
+			if err := json.Unmarshal([]byte(tc.in), &tbl); err != nil {
+				t.Fatal(err)
+			}
+			if tbl.RealtimeEnabled() != tc.enabled {
+				t.Fatalf("enabled = %v, want %v", tbl.RealtimeEnabled(), tc.enabled)
+			}
+			if tc.enabled && tbl.Realtime.Old != tc.old {
+				t.Fatalf("old = %q, want %q", tbl.Realtime.Old, tc.old)
+			}
+			b, err := json.Marshal(tbl)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.out == "" {
+				if strings.Contains(string(b), "realtime") {
+					t.Fatalf("absent key re-emitted: %s", b)
+				}
+				return
+			}
+			if !strings.Contains(string(b), tc.out) {
+				t.Fatalf("%s missing %s", b, tc.out)
+			}
+		})
 	}
 }

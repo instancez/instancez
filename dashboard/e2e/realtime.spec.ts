@@ -1,3 +1,4 @@
+// Needs `npm ci` in test/e2e/realtime first.
 import { test, expect, type Browser, type Page } from "@playwright/test";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
