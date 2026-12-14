@@ -215,9 +215,10 @@ func TestPlanRealtimeToggleOnOff(t *testing.T) {
 	roles := domain.DefaultRoles()
 
 	enabled := strings.Join(planUpdateStatements(off, on, roles), "\n")
-	if n := strings.Count(enabled, "CREATE OR REPLACE TRIGGER inz_rt_"); n != 5 {
-		t.Errorf("toggle on: want 4 table triggers plus inz_rt_msg, got %d", n)
+	if n := strings.Count(enabled, "CREATE OR REPLACE TRIGGER inz_rt_"); n != 4 {
+		t.Errorf("toggle on: want 4 table triggers, got %d", n)
 	}
+	mustContain(t, enabled, "tgname = 'inz_rt_msg'")
 	mustNotContain(t, enabled, "DROP TRIGGER IF EXISTS inz_rt_")
 
 	disabled := planUpdateStatements(on, off, roles)

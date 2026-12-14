@@ -57,8 +57,8 @@ IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'realtime.subscriptio
   ALTER TABLE realtime.subscriptions ADD COLUMN host text NOT NULL DEFAULT '';
 END IF;
 END $$;`,
-		`CREATE INDEX IF NOT EXISTS subscriptions_topic_idx ON realtime.subscriptions (topic, private);`,
-		`CREATE INDEX IF NOT EXISTS subscriptions_gateway_idx ON realtime.subscriptions (gateway_id);`,
+		createIndexOnce("subscriptions_topic_idx", `CREATE INDEX subscriptions_topic_idx ON realtime.subscriptions (topic, private);`),
+		createIndexOnce("subscriptions_gateway_idx", `CREATE INDEX subscriptions_gateway_idx ON realtime.subscriptions (gateway_id);`),
 		`CREATE TABLE IF NOT EXISTS realtime.bindings (
   conn_id text NOT NULL,
   topic text NOT NULL,
@@ -72,7 +72,7 @@ END $$;`,
   PRIMARY KEY (conn_id, topic, ord),
   FOREIGN KEY (conn_id, topic) REFERENCES realtime.subscriptions ON DELETE CASCADE
 );`,
-		`CREATE INDEX IF NOT EXISTS bindings_table_idx ON realtime.bindings (schema_name, table_name);`,
+		createIndexOnce("bindings_table_idx", `CREATE INDEX bindings_table_idx ON realtime.bindings (schema_name, table_name);`),
 		`CREATE TABLE IF NOT EXISTS realtime.binding_gen (
   schema_name text NOT NULL,
   table_name text NOT NULL,
@@ -89,7 +89,7 @@ END $$;`,
   updated_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (conn_id, topic)
 );`,
-		`CREATE INDEX IF NOT EXISTS presence_topic_idx ON realtime.presence (topic, private);`,
+		createIndexOnce("presence_topic_idx", `CREATE INDEX presence_topic_idx ON realtime.presence (topic, private);`),
 		`CREATE TABLE IF NOT EXISTS realtime.messages (
   topic text NOT NULL,
   extension text NOT NULL,
@@ -105,15 +105,27 @@ END $$;`,
   PRIMARY KEY (id, inserted_at),
   CONSTRAINT messages_payload_xor CHECK (payload IS NULL OR binary_payload IS NULL)
 ) PARTITION BY RANGE (inserted_at);`,
-		`CREATE INDEX IF NOT EXISTS messages_replay_index ON realtime.messages
+		realtimeMessagesLayoutCheck,
+		createIndexOnce("messages_replay_index", `CREATE INDEX messages_replay_index ON realtime.messages
   (topic, inserted_at DESC, (COALESCE(expires_at, 'infinity'::timestamp)))
-  WHERE extension = 'broadcast' AND private = true;`,
+  WHERE extension = 'broadcast' AND private = true;`),
 		fmt.Sprintf(`GRANT USAGE ON SCHEMA realtime TO %s;`, apiRoles),
 		fmt.Sprintf(`REVOKE ALL ON %s FROM %s;`, all, users),
 		fmt.Sprintf(`GRANT ALL ON %s TO %s;`, all, roles.Service),
 		fmt.Sprintf(`GRANT SELECT, INSERT (id, topic, extension, payload, event, private, binary_payload) ON realtime.messages TO %s;`, users),
 	}
 }
+
+// createIndexOnce skips CREATE INDEX when the index exists, since even IF NOT EXISTS takes a table lock.
+func createIndexOnce(name, ddl string) string {
+	return fmt.Sprintf("DO $$ BEGIN\nIF to_regclass('realtime.%s') IS NULL THEN\n  %s\nEND IF;\nEND $$;", name, ddl)
+}
+
+const realtimeMessagesLayoutCheck = `DO $$ BEGIN
+IF (SELECT count(*) FROM pg_attribute WHERE attrelid = 'realtime.messages'::regclass AND attname IN ('skip_broadcast', 'binary_payload', 'expires_at') AND NOT attisdropped) < 3 THEN
+  RAISE EXCEPTION 'realtime.messages has a foreign layout (missing skip_broadcast, binary_payload or expires_at), probably from a Supabase restore: run DROP SCHEMA realtime CASCADE (or rename the schema) and restart' USING ERRCODE = '55000';
+END IF;
+END $$;`
 
 // generateRealtimeFunctions emits the realtime SQL functions; grants come from generateRealtimeFunctionGrants.
 func generateRealtimeFunctions() []string {
@@ -483,10 +495,14 @@ BEGIN
   RETURN NULL;
 END $$;`,
 
-		fmt.Sprintf(`CREATE OR REPLACE TRIGGER inz_rt_msg AFTER INSERT ON realtime.messages
-  REFERENCING NEW TABLE AS inz_new FOR EACH STATEMENT
-  WHEN (%s)
-  EXECUTE FUNCTION realtime.capture_messages();`, realtimeCaptureOn),
+		fmt.Sprintf(`DO $$ BEGIN
+IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'realtime.messages'::regclass AND tgname = 'inz_rt_msg') THEN
+  CREATE TRIGGER inz_rt_msg AFTER INSERT ON realtime.messages
+    REFERENCING NEW TABLE AS inz_new FOR EACH STATEMENT
+    WHEN (%s)
+    EXECUTE FUNCTION realtime.capture_messages();
+END IF;
+END $$;`, realtimeCaptureOn),
 
 		`CREATE OR REPLACE FUNCTION realtime.drain()
 RETURNS TABLE (seq bigint, kind "char", schema_name text, table_name text, new jsonb, old jsonb, total int, ts timestamptz)
