@@ -559,3 +559,15 @@ func TestRealtimeSendProvisioningIdempotent(t *testing.T) {
 	}
 }
 
+
+func TestBroadcastChangesNullOperationRaises(t *testing.T) {
+	_, req := sendSetup(t)
+	for _, op := range []string{"NULL", "''", "'insert'"} {
+		tx := rtBegin(t, req, rtService)
+		err := sendErr(tx, `SELECT realtime.broadcast_changes('t', 'e', `+op+`, 'tbl', 'public', NULL::record, NULL::record)`)
+		_ = tx.Rollback(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "Unexpected operation type") {
+			t.Errorf("operation %s: err = %v", op, err)
+		}
+	}
+}

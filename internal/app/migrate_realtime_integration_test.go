@@ -353,7 +353,7 @@ func TestRealtimeProbeRowsNeverReplayable(t *testing.T) {
 	owner, req := rtSetup(t, rtConfig(domain.RealtimePolicy{Operations: []string{"select", "insert"}, Using: "true", WithCheck: "true"}))
 	ctx := context.Background()
 	for name, q := range map[string]string{
-		"read probe":  `SELECT set_config('realtime.probe_ts', timezone('utc', clock_timestamp())::text, true), realtime._probe('room:1', '{broadcast}')`,
+		"read probe":  `SELECT realtime.authorize('room:1', '{broadcast}', '{}')`,
 		"write probe": `SELECT realtime.authorize('room:1', '{}', '{broadcast,presence}')`,
 	} {
 		tx := rtBegin(t, req, rtAuthed)
@@ -385,5 +385,33 @@ func TestRealtimeClientSendNotSealed(t *testing.T) {
 	row, err := owner.QueryRow(ctx, `SELECT skip_broadcast, expires_at IS NULL AS open FROM realtime.messages`)
 	if err != nil || row["skip_broadcast"] != false || row["open"] != true {
 		t.Errorf("normal sends must stay live, got %v %v", row, err)
+	}
+}
+
+func TestProbeAndEnsurePartitionRejectDirectAPICalls(t *testing.T) {
+	_, req := rtSetup(t, rtConfig(rtAllowInsert))
+	ctx := context.Background()
+	for _, s := range []domain.Session{rtAnon, rtAuthed} {
+		for name, q := range map[string]string{
+			"_probe":            `SELECT realtime._probe('room:1', '{broadcast}')`,
+			"_ensure_partition": `SELECT realtime._ensure_partition()`,
+		} {
+			tx := rtBegin(t, req, s)
+			_, err := tx.Exec(ctx, q)
+			_ = tx.Rollback(ctx)
+			if err == nil || !strings.Contains(err.Error(), "permission denied") {
+				t.Errorf("%s as %s: want permission denied, got %v", name, s.Role, err)
+			}
+		}
+	}
+	tx := rtBegin(t, req, rtAuthed)
+	defer func() { _ = tx.Rollback(ctx) }()
+	for name, q := range map[string]string{
+		"authorize": `SELECT realtime.authorize('room:1', '{broadcast}', '{broadcast}')`,
+		"send":      `SELECT realtime.send('{}'::jsonb, 'e', 'room:1')`,
+	} {
+		if _, err := tx.Exec(ctx, q); err != nil {
+			t.Errorf("%s must keep working through its definer helpers: %v", name, err)
+		}
 	}
 }

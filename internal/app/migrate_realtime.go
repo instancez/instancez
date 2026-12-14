@@ -138,7 +138,12 @@ RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $
 DECLARE
   d date := ts::date;
   part text := 'messages_' || to_char(ts, 'YYYY_MM_DD');
+  ctx text;
 BEGIN
+  GET DIAGNOSTICS ctx = PG_CONTEXT;
+  IF session_user <> current_user AND ctx !~ 'PL/pgSQL function realtime\.(_send|authorize|maintain)\(' THEN
+    RAISE EXCEPTION 'permission denied for function _ensure_partition' USING ERRCODE = '42501';
+  END IF;
   IF ts IS NULL OR ts < timezone('utc', now()) - interval '30 days' OR ts > timezone('utc', now()) + interval '30 days' THEN
     RAISE EXCEPTION 'realtime partition out of range: %', ts USING ERRCODE = '22008';
   END IF;
@@ -208,7 +213,7 @@ BEGIN
   IF level = 'STATEMENT' THEN
     RAISE EXCEPTION 'function can only be triggered for each row, not for each statement';
   END IF;
-  IF operation NOT IN ('INSERT', 'UPDATE', 'DELETE') THEN
+  IF operation IS NULL OR operation NOT IN ('INSERT', 'UPDATE', 'DELETE') THEN
     RAISE EXCEPTION 'Unexpected operation type: %', operation;
   END IF;
   PERFORM realtime.send(
@@ -217,13 +222,23 @@ BEGIN
 END $$;`,
 
 		`CREATE OR REPLACE FUNCTION realtime._probe(p_topic text, p_ext text[]) RETURNS uuid[]
-LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE
+  ctx text;
+  ids uuid[];
+BEGIN
+  GET DIAGNOSTICS ctx = PG_CONTEXT;
+  IF session_user <> current_user AND ctx !~ 'PL/pgSQL function realtime\.authorize\(' THEN
+    RAISE EXCEPTION 'permission denied for function _probe' USING ERRCODE = '42501';
+  END IF;
   WITH ins AS (
     INSERT INTO realtime.messages (topic, extension, private, skip_broadcast, inserted_at, expires_at)
     SELECT p_topic, e, true, true, current_setting('realtime.probe_ts')::timestamp, '-infinity'::timestamp
     FROM unnest(p_ext) e
     RETURNING id)
-  SELECT array_agg(id) FROM ins $$;`,
+  SELECT array_agg(id) INTO ids FROM ins;
+  RETURN ids;
+END $$;`,
 
 		`CREATE OR REPLACE FUNCTION realtime._seal_probe() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $$
 BEGIN
