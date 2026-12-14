@@ -128,12 +128,12 @@ END IF;
 END $$;`
 
 // generateRealtimeFunctions emits the realtime SQL functions; grants come from generateRealtimeFunctionGrants.
-func generateRealtimeFunctions() []string {
+func generateRealtimeFunctions(roles domain.Roles) []string {
 	return []string{
 		`CREATE OR REPLACE FUNCTION realtime.topic() RETURNS text LANGUAGE sql STABLE AS
 $$ select nullif(current_setting('realtime.topic', true), '')::text $$;`,
 
-		`CREATE OR REPLACE FUNCTION realtime._ensure_partition(ts timestamp DEFAULT timezone('utc', now()))
+		strings.ReplaceAll(`CREATE OR REPLACE FUNCTION realtime._ensure_partition(ts timestamp DEFAULT timezone('utc', now()))
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
 DECLARE
   d date := ts::date;
@@ -141,7 +141,7 @@ DECLARE
   ctx text;
 BEGIN
   GET DIAGNOSTICS ctx = PG_CONTEXT;
-  IF session_user <> current_user AND ctx !~ 'PL/pgSQL function realtime\.(_send|authorize|maintain)\(' THEN
+  IF session_user <> current_user AND current_setting('role') <> '@SERVICE@' AND ctx !~ 'PL/pgSQL function realtime\.(_send|authorize|maintain)\(' THEN
     RAISE EXCEPTION 'permission denied for function _ensure_partition' USING ERRCODE = '42501';
   END IF;
   IF ts IS NULL OR ts < timezone('utc', now()) - interval '30 days' OR ts > timezone('utc', now()) + interval '30 days' THEN
@@ -151,7 +151,7 @@ BEGIN
   PERFORM pg_advisory_xact_lock(hashtext('realtime.partition'));
   EXECUTE format('CREATE TABLE IF NOT EXISTS realtime.%I PARTITION OF realtime.messages FOR VALUES FROM (%L) TO (%L)',
     part, d, d + 1);
-END $$;`,
+END $$;`, "@SERVICE@", strings.ReplaceAll(roles.Service, "'", "''")),
 
 		`CREATE OR REPLACE FUNCTION realtime.maintain() RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
@@ -309,7 +309,7 @@ END $$;`
 
 func realtimeProvisioning(roles domain.Roles) []string {
 	ddl := generateRealtimeSchema(roles)
-	ddl = append(ddl, generateRealtimeFunctions()...)
+	ddl = append(ddl, generateRealtimeFunctions(roles)...)
 	ddl = append(ddl, generateRealtimeCaptureFunctions()...)
 	return append(ddl, generateRealtimeFunctionGrants(roles)...)
 }

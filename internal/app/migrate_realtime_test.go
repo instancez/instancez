@@ -119,7 +119,7 @@ func TestPlanRealtimeIdempotent(t *testing.T) {
 }
 
 func TestRealtimeNoSequences(t *testing.T) {
-	state := append(generateRealtimeSchema(domain.DefaultRoles()), generateRealtimeFunctions()...)
+	state := append(generateRealtimeSchema(domain.DefaultRoles()), generateRealtimeFunctions(domain.DefaultRoles())...)
 	got := strings.ToLower(strings.Join(state, "\n"))
 	for _, bad := range []string{"serial", "identity", "nextval", "create sequence"} {
 		if strings.Contains(got, bad) {
