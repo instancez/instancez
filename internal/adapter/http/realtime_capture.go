@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -88,6 +89,12 @@ func realtimeCommit(c *gin.Context, ctx context.Context, tx domain.Tx, prefer st
 		return finishTx(c, tx, ctx, prefer)
 	}
 	rows, gens, err := drainer.DrainCapture(ctx)
+	var skipped *domain.DrainSkipped
+	if errors.As(err, &skipped) {
+		slog.Warn("realtime drain failed, committing the write without dispatch", "err", skipped.Err)
+		realtime.Default.Inc("instancez_realtime_drain_errors_total")
+		rows, gens, err = nil, nil, nil
+	}
 	if err != nil {
 		problemJSON(c, 500, "internal", "Transaction commit failed")
 		return false

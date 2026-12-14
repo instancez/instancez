@@ -80,6 +80,9 @@ func TestRealtimeCommit(t *testing.T) {
 		{"empty buffer never dispatches", func(l *[]string) domain.Tx { return &fakeTx{log: l} }, true, "", false, true, 200, []string{"drain", "commit"}},
 		{"commit failure emits nothing", func(l *[]string) domain.Tx { return &fakeTx{log: l, rows: row, commitErr: errors.New("x")} }, true, "", false, false, 500, []string{"drain", "commit"}},
 		{"drain failure emits nothing", func(l *[]string) domain.Tx { return &fakeTx{log: l, rows: row, drainErr: errors.New("x")} }, true, "", false, false, 500, []string{"drain"}},
+		{"non-constraint drain failure commits without dispatch", func(l *[]string) domain.Tx {
+			return &fakeTx{log: l, rows: row, drainErr: &domain.DrainSkipped{Err: errors.New("boom")}}
+		}, true, "", false, true, 200, []string{"drain", "commit"}},
 		{"tx=rollback emits nothing", func(l *[]string) domain.Tx { return &fakeTx{log: l, rows: row} }, true, "rollback", false, true, 200, []string{"rollback"}},
 		{"capture off commits plainly", func(l *[]string) domain.Tx { return &fakeTx{log: l, rows: row} }, false, "", false, true, 200, []string{"commit"}},
 		{"tx without drainer commits plainly", func(l *[]string) domain.Tx { return &plainTx{log: l} }, true, "", false, true, 200, []string{"commit"}},

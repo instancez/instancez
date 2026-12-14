@@ -219,3 +219,9 @@ type SessionStmt struct {
 type SessionBatcher interface {
 	QuerySessions(ctx context.Context, stmts []SessionStmt, timeout time.Duration) ([][]map[string]any, error)
 }
+
+// DrainSkipped means the drain failed outside constraint checking and was rolled back to a savepoint, so the tx can still commit.
+type DrainSkipped struct{ Err error }
+
+func (e *DrainSkipped) Error() string { return "realtime drain skipped: " + e.Err.Error() }
+func (e *DrainSkipped) Unwrap() error { return e.Err }

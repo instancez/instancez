@@ -69,6 +69,7 @@ Spans carry the topic as `messaging.destination.name` where one applies. Heartbe
 | `instancez_realtime_rate_limited_total` | counter | `kind` |
 | `instancez_realtime_send_errors_total` | counter | `reason` |
 | `instancez_realtime_gateway_leases_expired_total` | counter | |
+| `instancez_realtime_drain_errors_total` | counter | |
 
 ## SDK environment knobs
 

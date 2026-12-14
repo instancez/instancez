@@ -572,8 +572,12 @@ func (t *Tx) Rollback(ctx context.Context) error {
 }
 
 const drainCaptureSQL = `SET CONSTRAINTS ALL IMMEDIATE;
+SAVEPOINT inz_rt_drain;
 SELECT coalesce(json_agg(d ORDER BY d.seq), '[]') FROM realtime.drain() d;
-SELECT coalesce(json_agg(g), '[]') FROM realtime.drain_gens() g`
+SELECT coalesce(json_agg(g), '[]') FROM realtime.drain_gens() g;
+RELEASE SAVEPOINT inz_rt_drain`
+
+const drainRollbackSQL = `ROLLBACK TO SAVEPOINT inz_rt_drain; RELEASE SAVEPOINT inz_rt_drain`
 
 type drainedRow struct {
 	Seq    int64           `json:"seq"`
@@ -587,20 +591,25 @@ type drainedRow struct {
 }
 
 // DrainCapture settles deferred constraints and drains the change buffer in one simple-protocol round trip.
+// A failure after constraints settle rolls back to a savepoint and returns *domain.DrainSkipped, leaving the tx committable.
 func (t *Tx) DrainCapture(ctx context.Context) ([]domain.Captured, []domain.Gen, error) {
-	results, err := t.tx.Conn().PgConn().Exec(ctx, drainCaptureSQL).ReadAll()
+	conn := t.tx.Conn().PgConn()
+	results, err := conn.Exec(ctx, drainCaptureSQL).ReadAll()
 	if err != nil {
+		if _, rerr := conn.Exec(ctx, drainRollbackSQL).ReadAll(); rerr == nil {
+			return nil, nil, &domain.DrainSkipped{Err: err}
+		}
 		return nil, nil, &domain.DatabaseError{Op: "drain_capture", Err: err}
 	}
-	if len(results) != 3 || len(results[1].Rows) != 1 || len(results[2].Rows) != 1 {
+	if len(results) != 5 || len(results[2].Rows) != 1 || len(results[3].Rows) != 1 {
 		return nil, nil, &domain.DatabaseError{Op: "drain_capture", Err: fmt.Errorf("unexpected drain result shape")}
 	}
 	var rows []drainedRow
 	var gens []domain.Gen
-	if err := json.Unmarshal(results[1].Rows[0][0], &rows); err != nil {
+	if err := json.Unmarshal(results[2].Rows[0][0], &rows); err != nil {
 		return nil, nil, &domain.DatabaseError{Op: "drain_capture", Err: err}
 	}
-	if err := json.Unmarshal(results[2].Rows[0][0], &gens); err != nil {
+	if err := json.Unmarshal(results[3].Rows[0][0], &gens); err != nil {
 		return nil, nil, &domain.DatabaseError{Op: "drain_capture", Err: err}
 	}
 	out := make([]domain.Captured, 0, len(rows))
