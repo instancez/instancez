@@ -14,6 +14,13 @@ for (const f of readdirSync(dir).filter((f) => f.endsWith('.mjs')).sort()) {
   cases.push(...(await import(pathToFileURL(path.join(dir, f)))).cases)
 }
 
+const caseTimeoutMs = Number(process.env.RT_E2E_CASE_TIMEOUT_MS) || 180_000
+const withTimeout = (p, ms, name) => {
+  let t
+  const timer = new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`case "${name}" timed out after ${ms}ms`)), ms) })
+  return Promise.race([p, timer]).finally(() => clearTimeout(t))
+}
+
 await resetDb()
 let failed = 0
 for (const c of cases) {
@@ -22,7 +29,7 @@ for (const c of cases) {
   let stack
   try {
     stack = await startStack(c.stack)
-    await c.run(stack)
+    await withTimeout(c.run(stack), caseTimeoutMs, c.name)
     console.log(`  ok   ${c.name} (${((Date.now() - started) / 1000).toFixed(1)}s)`)
   } catch (err) {
     failed++
