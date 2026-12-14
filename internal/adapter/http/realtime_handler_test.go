@@ -153,6 +153,17 @@ func TestGatewayURLInvalid(t *testing.T) {
 	}
 }
 
+func TestGatewayURLWithoutSecretFailsBoot(t *testing.T) {
+	for _, secret := range []string{"", "   "} {
+		_, err := NewRealtimeFromEnv(context.Background(), func(k string) string {
+			return map[string]string{"INSTANCEZ_REALTIME_GATEWAY_URL": "http://gw.internal:4001", "INSTANCEZ_REALTIME_GATEWAY_SECRET": secret}[k]
+		}, domain.RequestDB{}, nil, func() *domain.Config { return nil }, nil)
+		if err == nil || !strings.Contains(err.Error(), "INSTANCEZ_REALTIME_GATEWAY_SECRET") {
+			t.Fatalf("secret %q: want an error naming the secret, got %v", secret, err)
+		}
+	}
+}
+
 func TestEventsWithoutSecret404(t *testing.T) {
 	e := newRTEnv(t, nil)
 	for _, p := range []string{"_events", "_lease", "_send"} {
@@ -342,7 +353,7 @@ func TestEventsAcceptIPLiteralHosts(t *testing.T) {
 }
 
 func TestNoSecretSenderCountsUnauthorizedOnce(t *testing.T) {
-	e := newRTEnv(t, map[string]string{"INSTANCEZ_REALTIME_GATEWAY_URL": "http://gw.internal:4001"})
+	e := newRTEnv(t, nil)
 	before := sendErrors("unauthorized")
 	_, err := e.rd.Engine.Route(engine.WithHost(context.Background(), "app.test"), "", []engine.RoutedMsg{{
 		Event: "broadcast", Data: []byte(`{}`),

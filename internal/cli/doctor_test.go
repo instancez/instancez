@@ -111,10 +111,7 @@ func TestDoctorChecksUnreachableDBOneFailure(t *testing.T) {
 
 func TestDoctorChecksShowsRemoteGatewayWithoutDSN(t *testing.T) {
 	lookup := func(k string) string {
-		if k == "INSTANCEZ_REALTIME_GATEWAY_URL" {
-			return "https://gw.example.com"
-		}
-		return ""
+		return map[string]string{"INSTANCEZ_REALTIME_GATEWAY_URL": "https://gw.example.com", "INSTANCEZ_REALTIME_GATEWAY_SECRET": "s"}[k]
 	}
 	var found bool
 	for _, r := range preflight.RunAll(doctorChecks("instancez.yaml", lookup)) {

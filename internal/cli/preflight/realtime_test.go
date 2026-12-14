@@ -17,7 +17,9 @@ func TestRealtimeGatewayCheck(t *testing.T) {
 		wantOK bool
 		detail string
 	}{
-		{"remote url shown", map[string]string{"INSTANCEZ_REALTIME_GATEWAY_URL": "https://gw.x"}, count(5, nil), true, "https://gw.x"},
+		{"remote url shown", map[string]string{"INSTANCEZ_REALTIME_GATEWAY_URL": "https://gw.x", "INSTANCEZ_REALTIME_GATEWAY_SECRET": "s"}, count(5, nil), true, "https://gw.x"},
+		{"remote url without secret", map[string]string{"INSTANCEZ_REALTIME_GATEWAY_URL": "https://gw.x"}, count(5, nil), false, "no gateway secret"},
+		{"remote url with blank secret", map[string]string{"INSTANCEZ_REALTIME_GATEWAY_URL": "https://gw.x", "INSTANCEZ_REALTIME_GATEWAY_SECRET": " "}, nil, false, "no gateway secret"},
 		{"single in-process", nil, count(1, nil), true, "1 live"},
 		{"zero gateways", nil, count(0, nil), true, "0 live"},
 		{"many without secret", nil, count(2, nil), false, "2 in-process"},

@@ -74,6 +74,9 @@ func NewRealtimeFromEnv(_ context.Context, getenv func(string) string, db domain
 	}
 	gatewayURL := strings.TrimSpace(getenv("INSTANCEZ_REALTIME_GATEWAY_URL"))
 	if gatewayURL != "" {
+		if strings.TrimSpace(rd.Secret) == "" {
+			return nil, errors.New("INSTANCEZ_REALTIME_GATEWAY_URL needs INSTANCEZ_REALTIME_GATEWAY_SECRET: without it the gateway cannot reach this server")
+		}
 		if u, err := url.Parse(gatewayURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return nil, fmt.Errorf("INSTANCEZ_REALTIME_GATEWAY_URL: want an http(s) URL, got %q", gatewayURL)
 		}

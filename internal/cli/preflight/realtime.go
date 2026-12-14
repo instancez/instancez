@@ -13,6 +13,10 @@ func RealtimeGatewayCheck(lookup func(string) string, liveGateways func() (int, 
 	return func() Result {
 		const name = "realtime gateway"
 		if u := strings.TrimSpace(lookup("INSTANCEZ_REALTIME_GATEWAY_URL")); u != "" {
+			if strings.TrimSpace(lookup("INSTANCEZ_REALTIME_GATEWAY_SECRET")) == "" {
+				return Result{Name: name, OK: false, Detail: "remote gateway " + u + " but no gateway secret is set",
+					FixHint: "set INSTANCEZ_REALTIME_GATEWAY_SECRET to the secret the gateway derives for this host"}
+			}
 			return Result{Name: name, OK: true, Detail: "remote gateway " + u}
 		}
 		if liveGateways == nil {
