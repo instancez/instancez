@@ -231,6 +231,12 @@ jobs:
         working-directory: test/e2e/realtime
       - run: node run.mjs
         working-directory: test/e2e/realtime
+      - run: npm ci
+        working-directory: dashboard
+      - run: npx playwright install --with-deps chromium
+        working-directory: dashboard
+      - run: npm run test:e2e:realtime
+        working-directory: dashboard
 
   lint:
     name: Lint

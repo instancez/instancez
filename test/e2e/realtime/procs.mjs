@@ -100,10 +100,11 @@ export async function startStack({
   dropDisconnects = false,
   secret = true,
   hostB = false,
+  configFile = path.join(here, 'instancez.yaml'),
 } = {}) {
   const workdir = mkdtempSync(path.join(tmpdir(), 'inz-rte2e-'))
   const config = path.join(workdir, 'instancez.yaml')
-  copyFileSync(path.join(here, 'instancez.yaml'), config)
+  copyFileSync(configFile, config)
   if (!existsSync(BIN)) throw new Error(`inz binary not found at ${BIN}; run: go build -o inz ./cmd/inz`)
 
   const db = new pg.Pool({ connectionString: DSN, max: 4 })
