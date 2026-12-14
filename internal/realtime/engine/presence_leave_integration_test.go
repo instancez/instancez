@@ -344,3 +344,16 @@ SELECT 'd' || g, 'realtime:t' || g, false, '1', 'dead', 'b1', '2.0.0', 'anon' FR
 		}
 	}
 }
+
+func TestRegressionUnknownConnLeaveReachesPeersOnItsGateway(t *testing.T) {
+	env := itSetup(t)
+	eng := env.engine("gw1", nil)
+	joinPresent(t, eng, "gw1", "obs", roomTopic, "obs")
+	joinPresent(t, eng, "gw1", "trk", roomTopic, "ada")
+	presFrame(t, eng, "gw1", "trk", roomTopic, "track", map[string]any{"n": 1})
+	resetSender(env)
+	eng.dropUnknown(WithHost(context.Background(), "h"), "gw1", "h", []string{"trk"})
+	if leavesSeen(t, env, "obs", "ada") != 1 {
+		t.Fatalf("peer on the same gateway must get the leave over /send: %v", sentDiffs(env, "http://gw1", "obs"))
+	}
+}

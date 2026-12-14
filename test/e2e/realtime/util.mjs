@@ -14,7 +14,7 @@ export const waitFor = async (pred, what, ms = 15000) => {
   for (;;) {
     const v = await pred()
     if (v) return v
-    if (Date.now() > end) throw new Error(`timed out after ${ms}ms waiting for ${typeof what === 'function' ? what() : what}`)
+    if (Date.now() > end) throw new Error(`timed out after ${ms}ms waiting for ${typeof what === 'function' ? await what() : what}`)
     await sleep(50)
   }
 }

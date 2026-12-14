@@ -141,11 +141,12 @@ func recipients(b realtime.Batch) int {
 }
 
 // dropUnknown deletes the rows of conns a gateway no longer holds, one goroutine per gateway.
+// No caller gateway is passed so its peers on that gateway get the leave over /send.
 func (e *Engine) dropUnknown(ctx context.Context, gwID, host string, conns []string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(WithHost(ctx, host)), dropTimeout)
 	defer cancel()
 	for _, conn := range conns {
-		if _, err := e.dropConn(ctx, gwID, conn, host, "unknown_conn"); err != nil {
+		if _, err := e.dropConn(ctx, "", conn, host, "unknown_conn"); err != nil {
 			e.d.Logger.Warn("drop unknown conn failed", "host", host, "conn_id", conn, "err", err)
 		}
 	}
