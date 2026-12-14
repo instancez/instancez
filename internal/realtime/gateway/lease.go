@@ -10,7 +10,10 @@ import (
 	"github.com/instancez/instancez/internal/realtime"
 )
 
-const leaseParallelism = 16
+const (
+	leaseParallelism = 16
+	leaseCallTimeout = 10 * time.Second
+)
 
 // RunLeases renews leases for every host with sockets until ctx ends.
 func (h *Hub) RunLeases(ctx context.Context, every time.Duration) {
@@ -20,22 +23,28 @@ func (h *Hub) RunLeases(ctx context.Context, every time.Duration) {
 			return
 		case <-h.after(every):
 		}
-		h.leaseOnce(ctx)
+		h.leaseCycle(ctx)
 	}
 }
 
-func (h *Hub) leaseOnce(ctx context.Context) {
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, leaseParallelism)
+func (h *Hub) leaseOnce(ctx context.Context) { h.leaseCycle(ctx).Wait() }
+
+// leaseCycle starts one lease call per idle host and returns without waiting for them.
+func (h *Hub) leaseCycle(ctx context.Context) *sync.WaitGroup {
+	wg := &sync.WaitGroup{}
 	for _, host := range h.Hosts() {
-		sem <- struct{}{}
+		if _, busy := h.leasing.LoadOrStore(host, struct{}{}); busy {
+			continue
+		}
 		wg.Add(1)
 		go func() {
-			defer func() { <-sem; wg.Done() }()
+			defer func() { h.leasing.Delete(host); wg.Done() }()
+			h.leaseSem <- struct{}{}
+			defer func() { <-h.leaseSem }()
 			h.leaseHost(ctx, host)
 		}()
 	}
-	wg.Wait()
+	return wg
 }
 
 func (h *Hub) leaseHost(ctx context.Context, host string) {
@@ -44,7 +53,7 @@ func (h *Hub) leaseHost(ctx context.Context, host string) {
 	if channels == nil {
 		channels = [][3]string{}
 	}
-	ctx, cancel := context.WithTimeout(ctx, h.cfg.ForwardTimeout)
+	ctx, cancel := context.WithTimeout(ctx, min(h.cfg.ForwardTimeout, leaseCallTimeout))
 	defer cancel()
 	ctx, span := realtime.StartSpan(ctx, "realtime.forward", trace.SpanKindClient, realtime.MessagingAttrs("lease", "")...)
 	resp, err := h.cfg.Upstream.Lease(ctx, realtime.LeaseReq{V: realtime.ContractVersion, Gateway: h.cfg.Ref, Host: host, Channels: channels})

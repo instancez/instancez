@@ -52,6 +52,9 @@ type Hub struct {
 	sleep   func(context.Context, time.Duration) error
 	epoch   time.Time
 
+	leasing  sync.Map // host -> struct{} while its lease call is in flight
+	leaseSem chan struct{}
+
 	draining atomic.Bool
 	inflight atomic.Int64 // conns from start until their disconnect forward ends
 
@@ -83,7 +86,7 @@ func NewHub(cfg Config) *Hub {
 	h := &Hub{
 		epoch: cfg.Now(), cfg: cfg, log: cfg.Logger, metrics: cfg.Metrics,
 		after: time.After, sleep: realSleep,
-		conns: map[string]*Conn{}, hosts: map[string]*hostState{},
+		conns: map[string]*Conn{}, hosts: map[string]*hostState{}, leaseSem: make(chan struct{}, leaseParallelism),
 	}
 	h.SetBroadcastFilter(FastPath(h))
 	return h

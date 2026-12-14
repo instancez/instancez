@@ -1051,3 +1051,51 @@ func TestOversizedBroadcastIsRejectedBeforeQueueing(t *testing.T) {
 		t.Errorf("oversized frame was forwarded: %d -> %d", before, n)
 	}
 }
+
+type slowLeaseUp struct {
+	*fakeUp
+	slow  string
+	calls sync.Map
+}
+
+func (u *slowLeaseUp) Lease(ctx context.Context, req realtime.LeaseReq) (realtime.LeaseResp, error) {
+	n, _ := u.calls.LoadOrStore(req.Host, new(atomic.Int64))
+	n.(*atomic.Int64).Add(1)
+	if req.Host == u.slow {
+		<-ctx.Done()
+		return realtime.LeaseResp{}, ctx.Err()
+	}
+	return realtime.LeaseResp{V: 1}, nil
+}
+
+func (u *slowLeaseUp) count(host string) int64 {
+	n, ok := u.calls.Load(host)
+	if !ok {
+		return 0
+	}
+	return n.(*atomic.Int64).Load()
+}
+
+func TestHangingHostDoesNotStallOtherHostLeases(t *testing.T) {
+	up := &slowLeaseUp{fakeUp: &fakeUp{}, slow: "slow.example.com"}
+	e := newEnv(t, func(c *Config, _ *env) { c.Upstream = up })
+	e.dial("slow.example.com")
+	e.dial("fast.example.com")
+	ctx := t.Context()
+	for i := range 3 {
+		done := make(chan struct{})
+		go func() { e.hub.leaseCycle(ctx); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("leaseCycle waited on the hanging host")
+		}
+		eventually(t, "fast host lease done", func() bool {
+			_, busy := e.hub.leasing.Load("fast.example.com")
+			return !busy && up.count("fast.example.com") == int64(i+1)
+		})
+	}
+	if n := up.count("slow.example.com"); n != 1 {
+		t.Errorf("a host with a call in flight must not get a second one: %d", n)
+	}
+}
