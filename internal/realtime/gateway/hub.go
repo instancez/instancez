@@ -142,6 +142,7 @@ func (h *Hub) reserve(host string) (status int, msg string) {
 	default:
 		h.total++
 		hs.count++
+		h.inflight.Add(1)
 	}
 	h.dropEmptyHostLocked(host, hs)
 	return status, msg
@@ -212,6 +213,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		if !registered {
 			h.release(host)
+			h.inflight.Add(-1)
 		}
 	}()
 
@@ -285,7 +287,6 @@ func (h *Hub) forward(ctx context.Context, ev realtime.Event) (realtime.Result, 
 }
 
 func (h *Hub) start(c *Conn, ws *websocket.Conn) {
-	h.inflight.Add(1)
 	now := h.cfg.Now()
 	c.ws = ws
 	c.ctx, c.cancel = context.WithCancel(context.Background())
@@ -326,6 +327,7 @@ func (h *Hub) teardown(c *Conn) {
 		delete(hs.conns, c.id)
 	}
 	h.mu.Unlock()
+	c.closing.Store(true)
 	c.releaseGrants()
 	h.metrics.Gauge("instancez_realtime_connections", -1)
 	h.metrics.Inc("instancez_realtime_disconnects_total", reason)

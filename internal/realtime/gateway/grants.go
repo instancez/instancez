@@ -49,6 +49,10 @@ func chanType(private bool) string {
 
 func (c *Conn) setGrant(topic, joinRef string, g realtime.Grant) {
 	c.chanMu.Lock()
+	if c.closing.Load() {
+		c.chanMu.Unlock()
+		return
+	}
 	if old, ok := c.chans[topic]; ok {
 		c.hub.metrics.Gauge("instancez_realtime_channels", -1, chanType(old.grant.Private))
 	}

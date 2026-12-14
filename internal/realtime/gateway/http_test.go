@@ -1,11 +1,13 @@
 package gateway
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -591,5 +593,27 @@ func TestSendRejectedLogsHost(t *testing.T) {
 	doReq(t, "POST", api.URL+"/send", "wrong", realtime.Batch{V: 1, Host: "a.example.com"})
 	if !strings.Contains(buf.String(), "send rejected") || !strings.Contains(buf.String(), "host=a.example.com") {
 		t.Errorf("log: %s", buf.String())
+	}
+}
+
+func TestSendStalledBodyTimesOut(t *testing.T) {
+	old := sendReadTimeout
+	sendReadTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { sendReadTimeout = old })
+	e := newEnv(t)
+	api := e.api(testMaster, "")
+	conn, err := net.Dial("tcp", strings.TrimPrefix(api.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	_, _ = conn.Write([]byte("POST /send HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer abc\r\nContent-Length: 1000\r\n\r\n{\"host\":"))
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("a stalled body must be answered, not held open: %v", err)
+	}
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("status %d", resp.StatusCode)
 	}
 }

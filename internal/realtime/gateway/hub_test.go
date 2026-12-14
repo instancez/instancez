@@ -1099,3 +1099,32 @@ func TestHangingHostDoesNotStallOtherHostLeases(t *testing.T) {
 		t.Errorf("a host with a call in flight must not get a second one: %d", n)
 	}
 }
+
+func TestSetGrantAfterTeardownIsIgnoredAndGaugeStaysZero(t *testing.T) {
+	e := newEnv(t)
+	e.up.setHandler(joinHandler(realtime.Grant{}))
+	c := e.dial("p1.example.com")
+	c.join("realtime:room", "1")
+	conn := e.onlyConn("p1.example.com")
+	_ = c.ws.Close(websocket.StatusNormalClosure, "bye")
+	e.up.waitKind(t, "disconnect", 1)
+	eventually(t, "conn torn down", func() bool { return len(e.hub.Hosts()) == 0 })
+	conn.setGrant("realtime:late", "9", realtime.Grant{Read: true})
+	if _, ok := conn.Grant("realtime:late"); ok {
+		t.Error("a torn-down conn must not accept a grant")
+	}
+	if !strings.Contains(e.prom(), `instancez_realtime_channels{type="public"} 0`) {
+		t.Errorf("channels gauge drifted:\n%s", e.prom())
+	}
+}
+
+func TestReserveCountsInflightFromAdmission(t *testing.T) {
+	e := newEnv(t)
+	if status, _ := e.hub.reserve("p1.example.com"); status != 0 || e.hub.inflight.Load() != 1 {
+		t.Fatalf("an admitted socket is inflight before the handshake: status=%d inflight=%d", status, e.hub.inflight.Load())
+	}
+	e.hub.cfg.MaxConns = 1
+	if status, _ := e.hub.reserve("p1.example.com"); status == 0 || e.hub.inflight.Load() != 1 {
+		t.Fatalf("a refused socket is never inflight: status=%d inflight=%d", status, e.hub.inflight.Load())
+	}
+}

@@ -8,11 +8,14 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/instancez/instancez/internal/realtime"
 )
 
 const maxSendBody = 16 << 20
+
+var sendReadTimeout = 30 * time.Second
 
 // Handler serves the WebSocket upgrade, /send, /metrics, /live and /ready.
 func (h *Hub) Handler(master, previous string) http.Handler {
@@ -50,6 +53,7 @@ func (h *Hub) handleSend(w http.ResponseWriter, r *http.Request, masters []strin
 		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(sendReadTimeout))
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxSendBody))
 	if err != nil {
 		var tooBig *http.MaxBytesError
