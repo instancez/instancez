@@ -1081,6 +1081,7 @@ func TestHangingHostDoesNotStallOtherHostLeases(t *testing.T) {
 	e := newEnv(t, func(c *Config, _ *env) { c.Upstream = up })
 	e.dial("slow.example.com")
 	e.dial("fast.example.com")
+	eventually(t, "both hosts registered", func() bool { return len(e.hub.Hosts()) == 2 })
 	ctx := t.Context()
 	for i := range 3 {
 		done := make(chan struct{})
