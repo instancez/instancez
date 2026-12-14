@@ -112,6 +112,7 @@ export function TableDetail() {
   const wantedTab = searchParams.get("tab");
   const activeTab = wantedTab && tabs.includes(wantedTab) ? wantedTab : tabs[0]!;
   const policyCount = (table.rls || []).length;
+  const rlsOn = table.rls_enabled ?? policyCount > 0;
   const addPolicyButton = (
     <Button
       variant="dashed"
@@ -168,10 +169,8 @@ export function TableDetail() {
           {/* Fields Tab */}
           <Tabs.Content value="fields">
             <Box pb="4">
-              <HStack gap="3">
-                <Toggle
-                  aria-label="Realtime"
-                  hideState
+              <Toggle
+                  label="Realtime"
                   disabled={!canWriteConfig}
                   checked={!!table.realtime}
                   onChange={(on) =>
@@ -182,12 +181,10 @@ export function TableDetail() {
                     })
                   }
                 />
-                <Text fontSize="sm" fontWeight="medium">Realtime</Text>
-              </HStack>
               <Text fontSize="xs" color="fg.muted" mt="1">
                 Send inserts, updates and deletes to subscribed clients. RLS still applies.
               </Text>
-              {!!table.realtime && !table.rls_enabled && (
+              {!!table.realtime && !rlsOn && (
                 <Text fontSize="xs" color="fg.muted">RLS is off, so every client receives every row.</Text>
               )}
             </Box>
@@ -342,7 +339,7 @@ export function TableDetail() {
             <HStack justify="space-between" gap="4" pb="3">
               <Text fontSize="sm" color="fg.muted">
                 {policyCount} polic{policyCount === 1 ? "y" : "ies"}
-                {!table.rls_enabled && " · RLS is off for this table"}
+                {!rlsOn && " · RLS is off for this table"}
               </Text>
               {!isNew && (
                 <Link to={`/security?table=${encodeURIComponent(effectiveName ?? "")}`} style={{ fontSize: "var(--chakra-font-sizes-sm)" }}>
@@ -357,7 +354,7 @@ export function TableDetail() {
               <EmptyState
                 icon={ShieldCheck}
                 title="No policies"
-                description={table.rls_enabled
+                description={rlsOn
                   ? "RLS is on with no policies, so all access is denied. Add one to open access."
                   : "Add a policy to control who can read or change rows."}
                 action={canWriteConfig ? addPolicyButton : undefined}

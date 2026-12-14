@@ -440,6 +440,25 @@ describe("TableDetail realtime toggle", async () => {
     expect(screen.queryByText(/RLS is off, so every client/)).not.toBeInTheDocument();
   });
 
+  it("warns when rls_enabled is unset and there are no policies", async () => {
+    await renderWithSave(withRealtime(true));
+    expect(screen.getByText(/RLS is off, so every client receives every row/)).toBeInTheDocument();
+  });
+
+  it("does not warn when rls_enabled is unset but policies exist", async () => {
+    const config = withRealtime(true);
+    config.tables["todos"]!.rls = [{ name: "p", for: "select", to: ["authenticated"], using: "true" }] as never;
+    await renderWithSave(config);
+    expect(screen.queryByText(/RLS is off, so every client/)).not.toBeInTheDocument();
+  });
+
+  it("clicking the Realtime label toggles it", async () => {
+    const save = await renderWithSave(withRealtime());
+    await act(async () => { fireEvent.click(screen.getByText("Realtime")); });
+    await clickSave();
+    expect(savedTodos(save).realtime).toBe(true);
+  });
+
   it("hides the RLS-off warning when RLS is on", async () => {
     await renderWithSave(withRealtime(true, true));
     expect(screen.queryByText(/RLS is off, so every client/)).not.toBeInTheDocument();
