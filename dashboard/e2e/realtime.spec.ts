@@ -143,7 +143,8 @@ test("a joiner with an empty replay window gets no old announcement", async ({ b
   await a.evaluate((r) => (window as any).rt.announce(r, "old news"), room);
   const late = await openTab(browser, "late");
   await joinRoom(late, room, "late", -60_000);
-  expect((await rt(late).state()).announcements).toEqual([]);
+  await a.evaluate((r) => (window as any).rt.announce(r, "marker"), room);
+  await expect.poll(async () => (await rt(late).state()).announcements.map((x: { text: string }) => x.text)).toEqual(["marker"]);
 });
 
 test("delete in tab A removes the message in tab B (old has id only)", async ({ browser }) => {
