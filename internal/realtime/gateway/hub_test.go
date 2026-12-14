@@ -981,18 +981,19 @@ func TestSlotReleasedBeforeDisconnectForward(t *testing.T) {
 func TestRegressionDisconnectResultDeliveredToPeers(t *testing.T) {
 	e := newEnv(t)
 	var mu sync.Mutex
-	var peer realtime.Recipient
+	recips := map[string]realtime.Recipient{}
 	join := joinHandler(realtime.Grant{})
 	e.up.setHandler(func(ctx context.Context, ev realtime.Event) (realtime.Result, error) {
-		if ev.Kind == "frame" && ev.Frame.Event == "phx_join" && deref(ev.Frame.JoinRef) == "2" {
+		if ev.Kind == "frame" && ev.Frame.Event == "phx_join" {
 			mu.Lock()
-			peer = realtime.Recipient{Conn: ev.Conn, Topic: ev.Frame.Topic, JoinRef: "2"}
+			recips[deref(ev.Frame.JoinRef)] = realtime.Recipient{Conn: ev.Conn, Topic: ev.Frame.Topic, JoinRef: deref(ev.Frame.JoinRef)}
 			mu.Unlock()
 		}
-		if ev.Kind == "disconnect" {
+		if ev.Kind == "disconnect" && ev.Conn == recips["1"].Conn {
 			mu.Lock()
 			defer mu.Unlock()
-			return realtime.Result{V: 1, Messages: []realtime.Outbound{{Event: "presence_diff", Data: json.RawMessage(`{"joins":{},"leaves":{"a":{"metas":[]}}}`), To: []realtime.Recipient{peer}}}}, nil
+			to := []realtime.Recipient{recips["2"], recips["1"], recips["3"]}
+			return realtime.Result{V: 1, Messages: []realtime.Outbound{{Event: "presence_diff", Data: json.RawMessage(`{"joins":{},"leaves":{"a":{"metas":[]}}}`), To: to}}}, nil
 		}
 		return join(ctx, ev)
 	})
@@ -1000,8 +1001,21 @@ func TestRegressionDisconnectResultDeliveredToPeers(t *testing.T) {
 	leaver.join("realtime:room", "1")
 	stayer := e.dial("p1.example.com")
 	stayer.join("realtime:room", "2")
+	foreign := e.dial("p2.example.com")
+	foreign.join("realtime:room", "3")
 	_ = leaver.ws.Close(websocket.StatusNormalClosure, "bye")
 	if got := stayer.recv(); got != `["2",null,"realtime:room","presence_diff",{"joins":{},"leaves":{"a":{"metas":[]}}}]` {
 		t.Errorf("peer frame: %s", got)
+	}
+	for _, c := range []*tc{leaver, foreign} {
+		ctx, cancel := context.WithTimeout(c.ctx, 300*time.Millisecond)
+		typ, b, err := c.ws.Read(ctx)
+		cancel()
+		if err == nil {
+			t.Errorf("unexpected frame type %v: %s", typ, b)
+		}
+	}
+	if !strings.Contains(e.prom(), `instancez_realtime_messages_dropped_total{reason="foreign_conn"} 1`) {
+		t.Errorf("foreign_conn not counted:\n%s", e.prom())
 	}
 }

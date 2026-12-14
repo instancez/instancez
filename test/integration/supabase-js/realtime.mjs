@@ -1241,12 +1241,20 @@ await step('presence track payload validation', async () => {
   await closeAll()
 })
 
-await step('presence track before join is unmatched', async () => {
+await step('presence track on an unjoined topic replies unmatched topic', async () => {
   const sb = newClient()
-  const ch = sb.channel(prand())
-  ch.on('presence', { event: 'sync' }, () => {})
-  const res = await ch.track({ a: 1 }, { timeout: 2000 }).catch((e) => String(e))
-  assert(res !== 'ok', `track before subscribe must not report ok: ${res}`)
+  const replies = []
+  sb.realtime.socketAdapter.onMessage((m) => m.event === 'phx_reply' && replies.push(m))
+  const a = await pchan(sb, prand())
+  const topic = a.ch.topic
+  const joinRef = a.ch.channelAdapter.getChannel().joinRef()
+  assertEq(await sb.removeChannel(a.ch), 'ok')
+  for (const [ref, jr] of [['pt-1', joinRef], ['pt-2', null]]) {
+    sb.realtime.socketAdapter.push({ topic, event: 'presence', payload: { type: 'presence', event: 'track', payload: { a: 1 } }, ref, join_ref: jr })
+    const r = await waitFor(() => replies.find((m) => m.ref === ref), `reply to ${ref}`)
+    assertEq(r.payload.status, 'error')
+    assertEq(r.payload.response.reason, 'unmatched topic')
+  }
   await closeAll()
 })
 
@@ -1359,16 +1367,19 @@ await step('presence vsn 1.0.0 sync', async () => {
 await step('presence token expires while tracked, peers see leave', async () => {
   const { session } = await signedIn()
   await closeAll()
+  const ttl = 8
+  const token = await mint(session.user.id, ttl)
+  const expiresAt = Date.now() + ttl * 1000
   const sa = newClient()
-  await sa.realtime.setAuth(await mint(session.user.id, 4))
+  await sa.realtime.setAuth(token)
   const t = prand()
   const a = await pchan(sa, t, { presence: { key: 'ada' } })
   const b = await pchan(newClient(), t, { presence: { key: 'bob' } })
   await ptrack(a, { name: 'Ada' })
   await b.stateIs({ ada: [{ name: 'Ada' }] })
-  const started = Date.now()
+  assert(Date.now() < expiresAt - 1000, 'setup finished before the token expired')
   await b.stateIs({}, 20000)
-  assert(Date.now() - started < 12000, 'leave within a few seconds of expiry')
+  assert(Date.now() < expiresAt + 8000, 'leave within a few seconds of expiry')
   assertEq(b.ev.leave.length, 1)
   await waitFor(() => a.statuses.includes('CLOSED'), 'tracked client closed')
   assert(a.system.some((s) => s.status === 'error' && s.message.includes('Token has expired')), JSON.stringify(a.system))

@@ -108,7 +108,9 @@ export async function startStack({
 
   const db = new pg.Pool({ connectionString: DSN, max: 4 })
   db.on('error', (err) => console.error('pg pool:', err.message))
-  await db.query('TRUNCATE realtime.subscriptions, realtime.gateways, realtime.presence CASCADE').catch(() => {})
+  for (const t of ['realtime.subscriptions', 'realtime.gateways', 'realtime.presence']) {
+    if ((await db.query('SELECT to_regclass($1) AS t', [t])).rows[0].t) await db.query(`TRUNCATE ${t} CASCADE`)
+  }
 
   const procs = new Map()
   const serveList = []

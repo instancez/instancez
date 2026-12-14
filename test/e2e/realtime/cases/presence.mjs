@@ -132,7 +132,7 @@ export const cases = [
       await stack.restart('gw0')
       await waitFor(() => leaveKeys(obs).filter((k) => k.startsWith('a')).length >= 2, () => `leaves ${leaveKeys(obs)}`, 8000)
       const took = (Date.now() - at) / 1000
-      assert(took <= 5 + 3, `restart plus sweep took ${took}s`)
+      assert(took <= 5, `restart plus sweep took ${took}s`)
       assertEq((await presenceRows(stack, `key LIKE 'a%'`)).length, 0)
       console.log(`       stale members gone ${took.toFixed(1)}s after restart began`)
     },
@@ -152,6 +152,7 @@ export const cases = [
       const took = (Date.now() - at) / 1000
       assert(took <= 6 + 4, `drain leaves took ${took}s`)
       assert(took < 30, 'far below the lease timeout')
+      await waitFor(async () => (await presenceRows(stack, `key LIKE 'a%'`)).length === 0, 'drained members presence rows removed', 5000)
       console.log(`       drained members left ${took.toFixed(1)}s after SIGTERM`)
     },
   },
@@ -172,6 +173,9 @@ export const cases = [
       await waitFor(() => late.state().a?.[0]?.after === 'restart', 'update after restart reaches peers')
       assertEq(await b.ch.untrack(), 'ok')
       await late.waitKeys(['a'])
+      assertEq(await a.ch.untrack(), 'ok')
+      await late.waitKeys([])
+      await waitFor(async () => (await presenceRows(stack)).length === 0, 'presence rows empty', 5000)
     },
   },
 
@@ -281,6 +285,7 @@ export const cases = [
       assertEq(late.leave.length, 100)
       raws.forEach((c) => c.ws.terminate())
       await late.waitKeys([], 30000)
+      await waitFor(async () => (await presenceRows(stack)).length === 0, 'presence rows empty after every member closed', 10000)
       console.log(`       state of ${n} members delivered in ${took}ms`)
     },
   },
