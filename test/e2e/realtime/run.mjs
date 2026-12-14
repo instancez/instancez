@@ -5,7 +5,7 @@
 import { readdirSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import path from 'node:path'
-import { startStack, killAll } from './procs.mjs'
+import { startStack, killAll, resetDb } from './procs.mjs'
 
 const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cases')
 const only = (process.env.RT_E2E_ONLY || '').split(',').filter(Boolean)
@@ -14,6 +14,7 @@ for (const f of readdirSync(dir).filter((f) => f.endsWith('.mjs')).sort()) {
   cases.push(...(await import(pathToFileURL(path.join(dir, f)))).cases)
 }
 
+await resetDb()
 let failed = 0
 for (const c of cases) {
   if (only.length && !only.some((o) => c.name.includes(o))) continue

@@ -5,7 +5,7 @@ import net from 'node:net'
 import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { startStack, killAll, PUBLISHABLE } from '../../test/e2e/realtime/procs.mjs'
+import { startStack, killAll, resetDb, PUBLISHABLE } from '../../test/e2e/realtime/procs.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = resolve(here, '..', '..')
@@ -13,6 +13,7 @@ const port = Number(process.env.RT_PORT || 8765)
 const page = readFileSync(join(here, 'fixtures', 'realtime', 'index.html'))
 const sdk = readFileSync(resolve(repoRoot, 'test/e2e/realtime/node_modules/@supabase/supabase-js/dist/umd/supabase.js'))
 
+await resetDb()
 const stack = await startStack({
   serves: 2,
   gateways: 2,

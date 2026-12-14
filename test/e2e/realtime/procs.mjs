@@ -14,6 +14,12 @@ import { waitFor, sleep } from './util.mjs'
 const here = path.dirname(fileURLToPath(import.meta.url))
 export const BIN = process.env.INZ_BIN ? path.resolve(process.env.INZ_BIN) : path.resolve(here, '../../../inz')
 export const DSN = process.env.INSTANCEZ_TEST_DATABASE_URL || 'postgres://instancez:instancez@localhost:5432/instancez?sslmode=disable'
+export async function resetDb() {
+  const db = new pg.Client({ connectionString: DSN })
+  await db.connect()
+  await db.query('DROP SCHEMA IF EXISTS public, auth, storage, realtime CASCADE; CREATE SCHEMA public')
+  await db.end()
+}
 export const PUBLISHABLE = 'inz_publishable_rte2e'
 export const SECRET = 'inz_secret_rte2e'
 export const MASTER = 'rte2e-gateway-master'
