@@ -34,8 +34,9 @@ func (e *Engine) lease(ctx context.Context, r realtime.LeaseReq) (int, realtime.
 
 	conns := make([]string, len(r.Channels))
 	topics := make([]string, len(r.Channels))
+	joinRefs := make([]string, len(r.Channels))
 	for i, c := range r.Channels {
-		conns[i], topics[i] = c[0], c[1]
+		conns[i], topics[i], joinRefs[i] = c[0], c[1], c[2]
 	}
 	unreported := reapQuery{sql: sqlUnreportedRows, rest: []any{gw.ID, gw.Boot, conns, topics, r.Host}}
 	var err error
@@ -44,12 +45,12 @@ func (e *Engine) lease(ctx context.Context, r realtime.LeaseReq) (int, realtime.
 		return swept, realtime.LeaseResp{}, err
 	}
 	resp := realtime.LeaseResp{V: realtime.ContractVersion, LeaseMS: leaseMS}
-	missing, err := e.query(ctx, sqlMissingRows, gw.ID, gw.Boot, conns, topics)
+	missing, err := e.query(ctx, sqlMissingRows, gw.ID, gw.Boot, conns, topics, joinRefs)
 	if err != nil {
 		return swept, realtime.LeaseResp{}, err
 	}
 	for _, m := range missing {
-		resp.Missing = append(resp.Missing, [2]string{str(m["conn_id"]), str(m["topic"])})
+		resp.Missing = append(resp.Missing, [3]string{str(m["conn_id"]), str(m["topic"]), str(m["join_ref"])})
 	}
 	if resp.Channels, err = e.fanoutOps(ctx, gw, r.Host); err != nil {
 		return swept, realtime.LeaseResp{}, err

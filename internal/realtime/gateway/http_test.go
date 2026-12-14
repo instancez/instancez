@@ -476,7 +476,7 @@ func TestLeaseMissingSendsPhxError(t *testing.T) {
 	c.join("realtime:kept", "2")
 	conn := e.onlyConn("a.example.com")
 	lu.reply = func(realtime.LeaseReq) (realtime.LeaseResp, error) {
-		return realtime.LeaseResp{V: 1, LeaseMS: 60000, Missing: [][2]string{{conn.ID(), "realtime:gone"}, {"ghost", "realtime:x"}, {conn.ID(), "realtime:never-joined"}}}, nil
+		return realtime.LeaseResp{V: 1, LeaseMS: 60000, Missing: [][3]string{{conn.ID(), "realtime:gone", "1"}, {"ghost", "realtime:x", "1"}, {conn.ID(), "realtime:never-joined", "1"}, {conn.ID(), "realtime:kept", "stale"}}}, nil
 	}
 	e.hub.leaseOnce(context.Background())
 
@@ -549,7 +549,7 @@ func TestLeaseErrorsDoNotStopOtherHosts(t *testing.T) {
 		if r.Host == "a.example.com" {
 			return realtime.LeaseResp{}, context.DeadlineExceeded
 		}
-		return realtime.LeaseResp{V: 2, Missing: [][2]string{{"x", "y"}}}, nil
+		return realtime.LeaseResp{V: 2, Missing: [][3]string{{"x", "y", "1"}}}, nil
 	}
 	e.hub.leaseOnce(context.Background())
 	if len(lu.hosts()) != 2 {

@@ -38,7 +38,7 @@ func TestWireJSONGolden(t *testing.T) {
 		To: []Recipient{{Conn: "c", Topic: "t", JoinRef: "j", Ref: "r"}}}}}
 	assertJSON(t, b, `{"v":1,"host":"p.example.com","messages":[{"event":"broadcast","data":{},"binary_b64":"AA==","meta":{"id":"x"},"to":[{"c":"c","t":"t","j":"j","r":"r"}]}]}`)
 	assertJSON(t, SendResp{V: 1, Unknown: []string{"a"}}, `{"v":1,"unknown":["a"]}`)
-	assertJSON(t, LeaseResp{V: 1, LeaseMS: 60000, Missing: [][2]string{{"c", "t"}}}, `{"v":1,"lease_ms":60000,"missing":[["c","t"]]}`)
+	assertJSON(t, LeaseResp{V: 1, LeaseMS: 60000, Missing: [][3]string{{"c", "t", "1"}}}, `{"v":1,"lease_ms":60000,"missing":[["c","t","1"]]}`)
 }
 
 func TestEventJSON(t *testing.T) {

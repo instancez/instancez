@@ -50,8 +50,8 @@ WHERE s.gateway_id = $3 AND s.boot = $4 AND s.host = $7 AND s.joined_at < now() 
   AND (cardinality($1::text[]) = 0 OR (s.conn_id, s.topic) IN (SELECT * FROM unnest($1::text[], $2::text[])))
 ORDER BY s.topic, s.conn_id LIMIT 5000`
 
-	sqlMissingRows = `SELECT r.c AS conn_id, r.t AS topic FROM unnest($3::text[], $4::text[]) r(c, t)
-LEFT JOIN realtime.subscriptions s ON s.conn_id = r.c AND s.topic = r.t AND s.gateway_id = $1 AND s.boot = $2
+	sqlMissingRows = `SELECT r.c AS conn_id, r.t AS topic, r.j AS join_ref FROM unnest($3::text[], $4::text[], $5::text[]) r(c, t, j)
+LEFT JOIN realtime.subscriptions s ON s.conn_id = r.c AND s.topic = r.t AND s.join_ref = r.j AND s.gateway_id = $1 AND s.boot = $2
 WHERE s.conn_id IS NULL`
 
 	sqlGatewayTopics = `SELECT DISTINCT topic, private FROM realtime.subscriptions WHERE gateway_id = $1 AND boot = $2 AND host = $3`

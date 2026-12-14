@@ -70,10 +70,10 @@ func (h *Hub) leaseHost(ctx context.Context, host string) {
 		if c == nil {
 			continue
 		}
-		joinRef, ok := c.joinRefOf(m[1])
-		if !ok {
+		if joinRef, ok := c.joinRefOf(m[1]); !ok || joinRef != m[2] {
 			continue
 		}
+		joinRef := m[2]
 		log.Warn("lease missing channel", "conn_id", c.id, "topic", m[1], "reason", "lease_missing")
 		c.delGrant(m[1], joinRef)
 		c.push("phx_error", "{}", m[1], joinRef, "")

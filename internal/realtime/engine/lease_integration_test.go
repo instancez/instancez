@@ -63,7 +63,7 @@ func TestLeaseRenewsAndReturnsMissing(t *testing.T) {
 	if resp.V != 1 || resp.LeaseMS != 60000 {
 		t.Fatalf("resp %+v", resp)
 	}
-	if len(resp.Missing) != 1 || resp.Missing[0] != [2]string{"ghost", "realtime:x"} {
+	if len(resp.Missing) != 1 || resp.Missing[0] != [3]string{"ghost", "realtime:x", "1"} {
 		t.Fatalf("missing %v", resp.Missing)
 	}
 	if n := env.count(`SELECT count(*) AS n FROM realtime.gateways WHERE lease_expires > now() + interval '50 seconds'`); n != 1 {
@@ -372,5 +372,18 @@ func TestLeaseDoesNotReapOtherHostsRows(t *testing.T) {
 	}
 	if n := env.count(`SELECT count(*) AS n FROM realtime.subscriptions`); n != 2 {
 		t.Fatalf("a lease for one host reaped another host's rows: %d left", n)
+	}
+}
+
+func TestLeaseMissingIgnoresRejoinWithNewJoinRef(t *testing.T) {
+	env := itSetup(t)
+	eng := env.engine("gw1", nil)
+	mustEvent(t, eng, "gw1", "c1", "phx_join", "realtime:r", "2", map[string]any{}, testPK)
+	resp, err := eng.Lease(context.Background(), leaseReq("gw1", "b1", [3]string{"c1", "realtime:r", "1"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Missing) != 1 || resp.Missing[0] != [3]string{"c1", "realtime:r", "1"} {
+		t.Fatalf("the stale join_ref must be reported with its own ref: %v", resp.Missing)
 	}
 }

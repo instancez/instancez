@@ -118,7 +118,7 @@ type LeaseReq struct {
 type LeaseResp struct {
 	V        int         `json:"v"`
 	LeaseMS  int         `json:"lease_ms"`
-	Missing  [][2]string `json:"missing,omitempty"`
+	Missing  [][3]string `json:"missing,omitempty"` // conn, topic, join_ref
 	Channels []ChannelOp `json:"channels,omitempty"`
 }
 
