@@ -230,7 +230,7 @@ Self-hosting also runs on [Docker](https://instancez.github.io/deploy/docker/), 
 | JavaScript functions | Yes (Node.js) | Yes (Deno) |
 | Storage (local or S3, RLS, signed URLs, image resize) | Yes (JPEG/PNG only, no WebP/AVIF) | Yes |
 | Row-Level Security (RLS) | Yes | Yes |
-| Realtime / websockets | Not supported yet | Yes |
+| Realtime / websockets (changes, broadcast, presence) | Yes | Yes |
 | Schema definition | One declarative YAML file | SQL migrations + dashboard |
 | Self-host footprint | One binary + Postgres | Multi-container stack |
 | OAuth providers built in | Google, GitHub, Apple | Many |

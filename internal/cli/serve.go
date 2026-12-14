@@ -164,8 +164,6 @@ func runServe(opts serveOptions) error {
 		"watch_interval", opts.watchInterval.String(),
 		"dashboard", opts.dashboard.String())
 
-	logger.Warn("instancez is designed for single-replica deployments; multi-replica support is planned")
-
 	// Connect to database (owner + authenticator pools).
 	ownerDB, authDB, roles, err := dbConnections(ctx, cfg.Database.Pool, "")
 	if err != nil {

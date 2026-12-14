@@ -65,6 +65,7 @@ To manage instancez Cloud straight from Claude or Claude Code, without the CLI, 
 - The edit loop: `inz init`, edit `instancez.yaml`, `inz validate`, `inz dev`
 - Table syntax: fields, types, defaults, enums, foreign keys, indexes
 - RLS policies: the three roles, `auth.uid()` helpers, common patterns, and the `update` policy pitfall
+- Realtime: `realtime: true` on tables, `realtime.policies`, and supabase-js `channel()` usage
 - Auth, storage buckets, SQL `rpc:`, and Node.js `functions:` with the handler contract
 - Deploying with `inz bundle`, `inz serve`, and `inz cloud deploy`
 

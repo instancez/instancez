@@ -45,6 +45,18 @@ postgres:
 externalPostgres:
   url: ""           # full superuser DSN: postgres://user:pass@host:5432/db
 
+# Realtime (supabase.channel). Runs inside the main Deployment by default.
+# gateway.enabled adds a separate inz gateway Deployment that holds the sockets.
+realtime:
+  enabled: true
+  gateway:
+    enabled: false
+    replicas: 1
+    # Existing Secret with keys masterSecret (gateway) and serveSecret (serve).
+    # serveSecret is the output of: inz gateway secret --host <ingress.host>
+    secretRef: ""
+    resources: {}
+
 resources: {}
 nodeSelector: {}
 tolerations: []

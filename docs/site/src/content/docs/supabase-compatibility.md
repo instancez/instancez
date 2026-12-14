@@ -19,7 +19,37 @@ instancez implements the Supabase wire protocol. Any official Supabase SDK works
 | **Edge Functions — `supabase.functions.invoke()`** | ✅ Full | Calls code functions at `/functions/v1/<name>`. |
 | **RPC — `supabase.rpc()`** | ✅ Full | Calls SQL functions declared under `rpc:` in `instancez.yaml`. setof results take filters, embeds and aggregates like tables. |
 | **Type generation — `supabase gen types`** | ⚠️ TypeScript only, differences listed | `inz gen types` writes a `Database` type and `Constants` for `createClient<Database>()` from the yaml, with no database needed. See [TypeScript types](/build/types/). |
-| **Realtime — `supabase.channel()`** | ❌ Not supported yet | instancez has no pub/sub listener. For event-driven patterns in the meantime, use a code function with Postgres LISTEN/NOTIFY or a webhook receiver. |
+| **Realtime — `supabase.channel()`** | ⚠️ Supported, differences listed | See the [Realtime](#realtime) matrix below. |
+
+## Realtime
+
+The harness runs supabase-js 2.120.0 against `inz serve` and `inz gateway`. See the [Realtime guide](/build/realtime/).
+
+| Feature | Status | Notes |
+|---|---|---|
+| `postgres_changes` | ✅ Supported | INSERT, UPDATE, DELETE, `*`, filters (`eq`, `neq`, `lt`, `lte`, `gt`, `gte`, `in`, `like`, `ilike`, `match`, `imatch`, `is`, `isdistinct`), `select` columns, RLS per subscriber. Turned on per table with `realtime: true`, not a publication. |
+| Broadcast over WebSocket | ✅ Supported | `self`, `ack`, binary payloads, `persist`. |
+| Broadcast over REST | ✅ Supported | `POST /realtime/v1/api/broadcast` and `.../broadcast/:topic/events/:event`, so `httpSend` works. |
+| Persisted broadcast and replay | ✅ Supported | `realtime.messages`, 72 hour retention, `config.broadcast.replay`. |
+| Presence | ✅ Supported | `track`, `untrack`, `sync`, `join`, `leave`, several devices per key. |
+| Private channels | ✅ Supported | Policies live in `realtime.policies`, not as SQL on `realtime.messages`. |
+| `setAuth` token refresh | ✅ Supported | Policies are re-checked on refresh. |
+| `supabase_realtime` publication, `REPLICA IDENTITY` | ⚠️ Replaced | Use `realtime: true` and `old: full`. |
+| Writes outside `inz serve` | ❌ Not emitted | `psql` and other direct connections emit nothing. |
+
+Differences from Supabase Realtime:
+
+- Permanent join denials send `phx_close` after the error, so the client does not retry. Retryable errors, such as an expired token at join, do not.
+- A publishable key passed as `access_token` downgrades the connection to `anon`. Supabase ignores it.
+- `messages_per_second` is applied to REST broadcast. WebSocket sends use a fixed per-socket limit of 100 per second with a burst of 1000, and the excess waits.
+- Events from separate transactions are not guaranteed to arrive in commit order.
+- Filters use Go RE2 for `match` and `imatch`, and compare text bytewise (C collation).
+- DELETE events on RLS tables carry only the primary key in `old`, and DELETE filters only see primary key columns. This holds with `old: full`. Supabase does not hide those columns from filters.
+- Without `old: full`, a DELETE filter on a non-key column never matches.
+- `realtime.send` swallows only policy denials. Supabase swallows every error. It also rejects an empty topic or an event outside 1 to 255 bytes.
+- Binary sends from SQL use `realtime.send_binary(...)`, as in current Supabase.
+- Gateway queue overflow closes the whole socket with code 1008, not just the channel. The client reconnects and rejoins.
+- A table with `realtime: true` costs about 10 to 12 percent on very large bulk UPDATEs, from the row-level trigger that gives exact old and new rows.
 
 ## Auth behavior differences from GoTrue
 

@@ -50,6 +50,7 @@ providers:     # storage backend (local | s3 | gcs), email provider
 auth:          # jwt expiry, refresh tokens, signup toggles, oauth
 tables:        # your schema + RLS policies
 storage:       # buckets + RLS policies
+realtime:      # private-channel policies and limits (tables opt in with `realtime: true`)
 rpc:           # Postgres stored procedures at /rest/v1/rpc/<name>
 functions:     # Node.js handlers at /functions/v1/<name>
 include:       # optional: merge tables/storage/rpc/functions from other files, e.g. [tables/*.yaml]
@@ -180,6 +181,32 @@ Bucket policies can use `storage.foldername(name)`, `storage.filename(name)`, `s
 Upload to `` `${user.id}/<file>` `` so the policy matches; scope update and delete the same way, since `auth.is_authenticated()` alone lets any user replace or delete other users' objects (`inz vet` flags it as `bucket-authed-write`).
 
 Declaring any bucket requires a `providers.storage` block (`type: local` for dev, `type: s3` or `type: gcs` for production). Bucket `rls` uses the same policy syntax as tables, applied to `storage.objects`. Clients use `supabase.storage.from('avatars').upload(...)` as usual. Signed URLs are authorized at creation time against the bucket's policies. Uploads proxied through the server (`upload()`, `uploadToSignedUrl`) are capped near 4.5MB on Instancez Cloud and `max_size` cannot lift that; for bigger files use `POST /storage/<bucket>/sign` with `{content_type, size, path?}` and `PUT` to the returned `upload_url` (`size` is required with `max_size`; existing `path` is 409). As in Supabase, `public: true` only opens `/object/public/<bucket>/<path>` downloads; it grants no `select`, so add a `select` policy for anyone who should list, sign, update or delete. Publishable-key (guest) calls run as `anon` under those policies, so `using: "true"` admits guests; a bucket with no `rls:` gives guests nothing.
+
+## Realtime
+
+Clients use `supabase.channel()`; there is no other SDK.
+
+```yaml
+tables:
+  messages:
+    rls_enabled: true     # keep RLS on: each subscriber only gets rows they can select
+    realtime: true        # or `realtime: { old: full }` for the full old row on UPDATE
+realtime:
+  policies:               # only needed for private channels (`config: { private: true }`)
+    - operations: [select]            # receive
+      extensions: [broadcast, presence]
+      using: "realtime.topic() like 'room:%' and auth.is_authenticated()"
+    - operations: [insert]            # send or track; add `persistence` to allow stored messages
+      extensions: [broadcast, presence]
+      with_check: "realtime.topic() like 'room:%' and auth.is_authenticated()"
+```
+
+- Tables need a primary key. DELETE events on RLS tables carry only the primary key.
+- Only writes through `inz serve` emit events. `psql` writes do not.
+- No policy means private joins are denied. Public channels work without any config.
+- From SQL, use `realtime.send(payload jsonb, event, topic, private)` or `realtime.send_binary(...)` in `rpc` bodies.
+- Defaults: `max_payload` 3000KB, 100 messages per second on REST, 200 connections, 100 channels per socket.
+- `INSTANCEZ_REALTIME_ENABLED=false` turns it off. A separate `inz gateway` is only for serverless or many sockets.
 
 ## RPC (SQL functions)
 

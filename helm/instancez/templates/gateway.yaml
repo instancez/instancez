@@ -1,0 +1,78 @@
+{{- if and .Values.realtime.enabled .Values.realtime.gateway.enabled }}
+{{- if not .Values.realtime.gateway.secretRef }}
+{{- fail "realtime.gateway.secretRef is required when realtime.gateway.enabled is true" }}
+{{- end }}
+{{- if not .Values.ingress.host }}
+{{- fail "ingress.host is required when realtime.gateway.enabled is true" }}
+{{- end }}
+{{- $fullname := include "instancez.fullname" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-gateway
+  labels:
+    {{- include "instancez.labels" . | nindent 4 }}
+    app.kubernetes.io/component: gateway
+spec:
+  replicas: {{ .Values.realtime.gateway.replicas }}
+  selector:
+    matchLabels:
+      {{- include "instancez.gatewaySelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "instancez.gatewaySelectorLabels" . | nindent 8 }}
+    spec:
+      terminationGracePeriodSeconds: 90
+      containers:
+        - name: gateway
+          image: "{{ .Values.image.repository }}:{{ include "instancez.imageTag" . }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["inz", "gateway"]
+          env:
+            - name: PORT
+              value: "4001"
+            - name: INSTANCEZ_GATEWAY_UPSTREAM
+              value: {{ printf "http://%s:%v" $fullname .Values.service.port | quote }}
+            - name: INSTANCEZ_GATEWAY_SINGLE_HOST
+              value: {{ .Values.ingress.host | quote }}
+            - name: INSTANCEZ_GATEWAY_MASTER_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.realtime.gateway.secretRef }}
+                  key: masterSecret
+          ports:
+            - name: http
+              containerPort: 4001
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /live
+              port: http
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            periodSeconds: 5
+          {{- with .Values.realtime.gateway.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-gateway
+  labels:
+    {{- include "instancez.labels" . | nindent 4 }}
+    app.kubernetes.io/component: gateway
+spec:
+  selector:
+    {{- include "instancez.gatewaySelectorLabels" . | nindent 4 }}
+  ports:
+    - port: 4001
+      targetPort: http
+      protocol: TCP
+      name: http
+{{- end }}

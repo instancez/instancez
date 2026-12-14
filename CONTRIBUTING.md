@@ -43,6 +43,13 @@ npm test                                  # inside dashboard/, for any frontend 
 
 CI runs the same jobs. If your change touches a package, run that package's integration tests too.
 
+Realtime has its own end-to-end job (`Realtime e2e`). It starts real `inz serve` and `inz gateway` processes and drives them with supabase-js through kill, drain and database-pause cases. To run it locally (needs Docker and a Postgres at `INSTANCEZ_TEST_DATABASE_URL`):
+
+```sh
+go build -o inz ./cmd/inz
+cd test/e2e/realtime && npm ci && node run.mjs
+```
+
 ## Supabase compatibility is a hard contract
 
 instancez stays wire-compatible with `@supabase/supabase-js`. This is a product promise, not a preference. The contract is enforced by `TestSupabaseJSCompat` in `internal/adapter/http/`, which boots a real instancez instance and drives the actual Supabase client against it.

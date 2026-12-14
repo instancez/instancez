@@ -222,10 +222,67 @@ RLS is the only authorization layer. Declare policies here; instancez creates th
 | `rls[].type` | `string` | `permissive` | `permissive` or `restrictive`. |
 | `rls[].owner` | `string` | — | Shorthand for `<column> = auth.uid()` in `using` and `with_check` (whichever the operations read). `operations` defaults to all four. The column must be `uuid`. Cannot be combined with `using`/`with_check`. A dashboard save writes the expanded form. |
 
+### tables.\<name\>.realtime
+
+Emit change events for the table over [Realtime](/build/realtime/).
+
+```yaml
+tables:
+  messages:
+    realtime: true        # primary key only in old values
+  orders:
+    realtime:
+      old: full           # full old row on UPDATE
+```
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `realtime` | `boolean` or map | off | `true` enables it. `false` disables it. |
+| `realtime.old` | `string` | `pk` | `pk` or `full`. DELETE events on RLS tables carry only the primary key either way. |
+
 Useful SQL helpers available in RLS expressions:
 
 - `auth.uid()` — UUID of the authenticated user (`null` for anonymous).
 - `auth.is_authenticated()` — true when the request carries a valid user JWT.
+
+## realtime
+
+Settings for [Realtime](/build/realtime/). Every key is optional. With no block, public broadcast and presence work, no table emits changes, and private channels are denied.
+
+```yaml
+realtime:
+  public_channels: true
+  limits:
+    messages_per_second: 100
+    max_payload: 3000KB
+    channels_per_connection: 100
+    max_connections: 200
+    max_changes_per_tx: 1000
+  policies:
+    - operations: [select]
+      extensions: [broadcast, presence]
+      using: "realtime.topic() like 'room:%' and auth.is_authenticated()"
+    - operations: [insert]
+      extensions: [broadcast, presence]
+      with_check: "realtime.topic() like 'room:%' and auth.is_authenticated()"
+```
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `realtime.public_channels` | `boolean` | `true` | `false` refuses joins and REST sends to public channels. |
+| `realtime.limits.messages_per_second` | `integer` | `100` | REST broadcast rate. |
+| `realtime.limits.max_payload` | `string` | `3000KB` | Largest message, 1B to 16MB. |
+| `realtime.limits.channels_per_connection` | `integer` | `100` | Channels one socket may join. |
+| `realtime.limits.max_connections` | `integer` | `200` | Open sockets per project. |
+| `realtime.limits.max_changes_per_tx` | `integer` | `1000` | Above this, a transaction sends one `TooManyChanges` message instead of row events. |
+| `realtime.policies` | `list` | `[]` | Access rules for private channels. |
+| `realtime.policies[].operations` | `string[]` | required | `select` (receive) and `insert` (send or track). |
+| `realtime.policies[].extensions` | `string[]` | `[broadcast, presence]` | Also `persistence`, valid only on `insert`. |
+| `realtime.policies[].using` | `string` | | Required for `select`. |
+| `realtime.policies[].with_check` | `string` | | Required for `insert`. |
+| `realtime.policies[].type` | `string` | `permissive` | `permissive` or `restrictive`. |
+
+Operators can lower the limits with `INSTANCEZ_REALTIME_CAP_*` variables. The `realtime` schema is reserved.
 
 ## storage
 

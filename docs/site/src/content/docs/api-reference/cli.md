@@ -95,6 +95,32 @@ inz serve --bundle s3://my-bucket/bundles/app.tar.gz --migrate --watch
 inz serve --bundle /path/to/bundle.tar.gz --migrate
 ```
 
+## inz gateway
+
+Run the standalone realtime WebSocket gateway. It holds client sockets and forwards frames to an `inz serve` upstream. It needs no database and no YAML. `inz serve` and `inz dev` already run a gateway in process, so use this only for [separate gateway deployments](/build/realtime/#deploying-with-a-gateway).
+
+```
+inz gateway [flags]
+inz gateway secret --host <host>
+```
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--port` | `4001` | Listen port. Env: `PORT`. |
+| `--upstream` | — | `inz serve` base URL, may contain `{host}`. Env: `INSTANCEZ_GATEWAY_UPSTREAM`. |
+| `--advertise-url` | `http://<first non-loopback IP>:<port>` | URL serve uses to call back `/send`. Env: `INSTANCEZ_GATEWAY_ADVERTISE_URL`. |
+| `--id` | hostname | Replica id. Env: `INSTANCEZ_GATEWAY_ID`. |
+
+`INSTANCEZ_GATEWAY_UPSTREAM` and `INSTANCEZ_GATEWAY_MASTER_SECRET` are required. The master secret is read only from the environment. See [Environment variables](/deploy/env-vars/#realtime-gateway) for the rest.
+
+SIGTERM drains sockets gracefully. A second SIGTERM closes the rest at once.
+
+`inz gateway secret --host <host>` prints the value to set as `INSTANCEZ_REALTIME_GATEWAY_SECRET` on the serve instance for that host. It reads `INSTANCEZ_GATEWAY_MASTER_SECRET`.
+
+```bash
+INSTANCEZ_GATEWAY_MASTER_SECRET=s3cret inz gateway secret --host api.example.com
+```
+
 ## inz validate
 
 Validate `instancez.yaml` structure and references without starting the server.
@@ -319,7 +345,7 @@ inz cloud deploy --yes             # skip the confirmation prompt (e.g. in CI)
 
 ## inz doctor
 
-Run preflight checks for `inz dev`: config validity, the superuser database DSN, and Postgres role layout.
+Run preflight checks for `inz dev`: config validity, the superuser database DSN, Postgres role layout, and the realtime gateway setup (it fails when several in-process gateways are live without a shared `INSTANCEZ_REALTIME_GATEWAY_SECRET`).
 
 Database checks are skipped when no DSN is set (a missing or unreachable database is reported once), and the DSN hint suggests `inz dev --embedded-pg`, which needs none.
 

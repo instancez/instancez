@@ -49,9 +49,16 @@ func newGatewayCmd() *cobra.Command {
 		Short: "Run the realtime WebSocket gateway",
 		Long: `Run a standalone realtime gateway. It holds client WebSockets and forwards
 their frames to an inz serve upstream; it needs no database or YAML config.
+inz serve and inz dev already run a gateway in process, so use this only when
+sockets need their own process (serverless serve, many sockets).
 
-Configure it with INSTANCEZ_GATEWAY_* environment variables, including the
-required INSTANCEZ_GATEWAY_UPSTREAM and INSTANCEZ_GATEWAY_MASTER_SECRET.
+Configure it with INSTANCEZ_GATEWAY_* environment variables. The upstream
+(INSTANCEZ_GATEWAY_UPSTREAM) and master secret (INSTANCEZ_GATEWAY_MASTER_SECRET)
+are required. Print the secret serve needs for a host with:
+
+  inz gateway secret --host api.example.com
+
+It serves /realtime/v1/websocket, /send, /metrics, /live and /ready.
 SIGTERM drains sockets gracefully; a second SIGTERM closes the rest at once.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
