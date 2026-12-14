@@ -12,10 +12,14 @@ All notable changes to instancez are recorded here. The format follows [Keep a C
 - Realtime metrics on `/metrics` and realtime spans in OTel traces.
 - `realtime-chat` template.
 - Dashboard: a Realtime switch on each table turns postgres_changes on or off (writes realtime: true).
+- `inz vet` realtime rules: `realtime-no-pk`, `realtime-rls-disabled`, `realtime-old-full-rls` and `realtime-policy-always-true`.
+- `inz doctor` checks the realtime setup, including that a gateway URL comes with a gateway secret.
+- Metric `instancez_realtime_drain_errors_total` counts realtime capture drains that failed and were skipped.
 
 ### Changed
 
 - The `realtime` schema is now reserved and managed by the migrator, like `auth` and `storage`. Breaking, rename any table that declares `schema: realtime`.
+- Size values such as storage `max_size` now accept a `B` suffix. `max_size: "10B"` means 10 bytes.
 - `inz serve` no longer logs the single-replica warning. Several replicas work; with in-process gateways set the same `INSTANCEZ_REALTIME_GATEWAY_SECRET` on each.
 
 ## [0.0.20] - 2026-11-25

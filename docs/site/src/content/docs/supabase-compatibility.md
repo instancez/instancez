@@ -47,6 +47,8 @@ Differences from Supabase Realtime:
 - DELETE events on RLS tables carry only the primary key in `old`, and DELETE filters only see primary key columns. This holds with `old: full`.
 - Without `old: full`, a DELETE filter on a non-key column never matches.
 - `realtime.send` swallows only policy denials. Other errors fail the call. It also rejects an empty topic or an event outside 1 to 255 bytes.
+- Filters on `json`, `jsonb` and array columns support only `eq`, `neq` and `is`. A filter is capped at 8192 bytes.
+- An `rpc` write is captured only when some table has `realtime` on or the rpc body contains `realtime.`. `GET` rpc is never captured.
 - Binary sends from SQL use `realtime.send_binary(...)`, not an overload of `realtime.send`.
 - Gateway queue overflow closes the whole socket with code 1008, not just the channel. The client reconnects and rejoins.
 - A table with `realtime: true` costs about 10 to 12 percent on very large bulk UPDATEs, from the row-level trigger that gives exact old and new rows.

@@ -79,6 +79,9 @@ Details that differ from Postgres:
 - Filters run in instancez, not in Postgres. Text ordering (`lt`, `gt`) compares bytes, like the C collation.
 - `match` and `imatch` use Go RE2 syntax. Backreferences and lookarounds are rejected at join.
 - A DELETE filter only sees the columns that `old` carries, which is the primary key unless `old: full`. On tables with RLS it only ever sees the primary key.
+- On `json`, `jsonb` and array columns only `eq`, `neq` and `is` are accepted. `lt`, `lte`, `gt`, `gte`, `in` and `isdistinct` are rejected at join.
+- A filter string is capped at 8192 bytes.
+- Timestamp values (`timestamp`, `timestamptz`, `date` columns) accept RFC 3339, the same with a space instead of `T`, a bare `YYYY-MM-DD`, with or without fractional seconds and a zone, plus `infinity` and `-infinity`.
 - An UPDATE is matched on the new row. A row that moves out of a filter emits nothing.
 
 ### Tables without a primary key
@@ -99,7 +102,7 @@ channel.on('system', {}, (msg) => {
 
 ### What is captured
 
-Only writes made through `inz serve` or `inz dev` emit events: the REST API, `rpc`, code functions and `realtime.send` from SQL they run. Writes that skip it, such as `psql` or another tool connected to the database, emit nothing. TRUNCATE emits nothing.
+Only writes made through `inz serve` or `inz dev` emit events: the REST API, `rpc`, code functions and `realtime.send` from SQL they run. An `rpc` call is captured only when some table has `realtime` on or the rpc body contains `realtime.`. An rpc that reaches `realtime.send` only through another function or a trigger, with no realtime table, stores the message but does not push it. A `GET` rpc is never captured. Writes that skip it, such as `psql` or another tool connected to the database, emit nothing. TRUNCATE emits nothing.
 
 Events from separate transactions are not guaranteed to arrive in commit order. Events from one transaction arrive in write order.
 
