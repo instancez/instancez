@@ -284,7 +284,11 @@ export const cases = [
       }, 20000)
       assertEq(late.leave.length, 100)
       raws.forEach((c) => c.ws.terminate())
-      await late.waitKeys([], 30000)
+      await waitFor(() => late.keys().length === 0, async () => {
+        const out = []
+        for (const n of ['gw0', 'gw1', 'serve0', 'serve1']) out.push(n + ': ' + (await stack.metrics(n)).split('\n').filter((l) => /dropped_total|send_errors|rate_limited|disconnects_total|presence/.test(l) && !l.startsWith('#')).join(' | '))
+        return `${late.keys().length} left; leaves seen ${late.leave.length} joins ${late.join.length}; rows ${(await presenceRows(stack)).length}; late statuses ${late.statuses}\n` + out.join('\n')
+      }, 30000)
       await waitFor(async () => (await presenceRows(stack)).length === 0, 'presence rows empty after every member closed', 10000)
       console.log(`       state of ${n} members delivered in ${took}ms`)
     },

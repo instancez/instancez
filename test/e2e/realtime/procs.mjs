@@ -210,6 +210,7 @@ export async function startStack({
       return (await db.query(`SELECT conn_id, topic, gateway_id, boot, join_ref FROM realtime.subscriptions WHERE ${where}`, args)).rows
     },
     clients: [],
+    transportLog: [],
     async stop() {
       for (const c of stack.clients.splice(0)) await c.realtime.disconnect().catch(() => {})
       await Promise.all([...procs.values()].map((p) => p.signal('SIGTERM').then(() => {})).map((pr) => Promise.race([pr, sleep(15000)])))
@@ -225,9 +226,15 @@ export async function startStack({
 // newClient builds a supabase-js client on the stack; gateway picks the gateway or serve index for its socket.
 export async function newClient(stack, { vsn, accessToken, gateway, key = PUBLISHABLE } = {}) {
   const params = gateway === undefined ? {} : { x_route: String(gateway) }
+  const tag = `c${stack.clients.length}`
+  const logger = (kind, msg, data) => {
+    if (kind !== 'transport' && kind !== 'error') return
+    stack.transportLog.push(`${new Date().toISOString()} ${tag} ${kind} ${String(msg).slice(0, 80)} ${data?.code ?? ''} ${data?.wasClean ?? ''}`)
+    if (stack.transportLog.length > 400) stack.transportLog.shift()
+  }
   const c = createClient(stack.url, key, {
     auth: { persistSession: false, autoRefreshToken: false },
-    realtime: { params, ...(vsn ? { vsn } : {}) },
+    realtime: { params, logger, reconnectAfterMs: (tries) => { logger('transport', `reconnect try ${tries}`); return [1000, 2000, 5000, 10000][tries - 1] ?? 10000 }, ...(vsn ? { vsn } : {}) },
     ...(accessToken ? { accessToken } : {}),
   })
   stack.clients.push(c)
