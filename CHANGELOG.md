@@ -4,6 +4,25 @@ All notable changes to instancez are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Added
+
+- Realtime: supabase-js `channel()` now works. Postgres changes (`realtime: true` on a table), broadcast over WebSocket and REST including binary payloads, persisted broadcasts with replay, presence, private channels through `realtime.policies`, and `setAuth` token refresh. It runs inside `inz serve` with no extra setup. See the Realtime guide.
+- `inz gateway`: a standalone WebSocket gateway for serverless or many-socket deployments, configured with `INSTANCEZ_GATEWAY_UPSTREAM` and `INSTANCEZ_GATEWAY_MASTER_SECRET`. `inz gateway secret --host <host>` prints the `INSTANCEZ_REALTIME_GATEWAY_SECRET` value for a project's serve.
+- Helm chart: `realtime.enabled` and an optional gateway Deployment (`realtime.gateway.*`).
+- Realtime metrics on `/metrics` and realtime spans in OTel traces.
+- `realtime-chat` template.
+- Dashboard: a Realtime switch on each table turns postgres_changes on or off (writes realtime: true).
+- `inz vet` realtime rules: `realtime-no-pk`, `realtime-rls-disabled`, `realtime-old-full-rls` and `realtime-policy-always-true`.
+- `inz doctor` checks the realtime setup, including that a gateway URL comes with a gateway secret.
+- Metric `instancez_realtime_drain_errors_total` counts realtime capture drains that failed and were skipped.
+
+### Changed
+
+- Go 1.26.11 or newer is required to build from source (was 1.26.10), and release binaries build with it. It fixes CVE-2026-97054, a net/http denial of service.
+- Breaking, rename any table that declares `schema: realtime`. The `realtime` schema is now reserved and managed by the migrator, like `auth` and `storage`.
+- Size values such as storage `max_size` now accept a `B` suffix. `max_size: "10B"` means 10 bytes.
+- `inz serve` no longer logs the single-replica warning. Several replicas work; with in-process gateways set the same `INSTANCEZ_REALTIME_GATEWAY_SECRET` on each.
+
 ## [0.0.20] - 2026-11-25
 
 ### Added

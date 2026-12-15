@@ -128,6 +128,24 @@ With `security: definer`, set `search_path` (`""` plus schema-qualified names is
 
 Values outside those ranges fail `inz validate`.
 
+## Realtime from SQL
+
+RPC bodies can push [Realtime](/build/realtime/) messages with `realtime.send(payload jsonb, event text, topic text, private boolean default true)`. For binary payloads use `realtime.send_binary(payload bytea, event, topic, private)`. There is no `send(bytea)` overload.
+
+```yaml
+rpc:
+  announce:
+    auth_required: true
+    language: sql
+    args:
+      - { name: p_room, type: uuid, required: true }
+      - { name: p_text, type: text, required: true }
+    returns: { type: void }
+    body: "SELECT realtime.send(jsonb_build_object('text', p_text), 'announcement', 'room:' || p_room::text, true)"
+```
+
+The message is delivered when the transaction commits. A private message the caller is not allowed to insert is dropped with a warning and the call still succeeds. Other errors fail the call. `realtime.broadcast_changes(...)` is also available.
+
 ## Policies that call an RPC
 
 An RLS policy can call a function declared here (`using: "public.can_see(id)"`). instancez creates RPCs before policies. Dropping an RPC or changing its arguments first drops the instancez-managed policies that call it and recreates them afterwards, without `CASCADE`. A policy created outside `instancez.yaml` that still calls it stops the migration with `rpc <name> is still used by policy <policy> on <schema>.<table>`.

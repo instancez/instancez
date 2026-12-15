@@ -25,6 +25,15 @@ auth:
 tables:
   off:
     rls_enabled: false
+    realtime: true
+  rt:
+    rls_enabled: true
+    realtime: {old: full}
+    fields:
+      - {name: id, type: uuid, primary_key: true}
+    rls:
+      - operations: [select]
+        using: "auth.uid() = id"
   posts:
     rls_enabled: true
     fields:
@@ -42,6 +51,10 @@ tables:
         using: "auth.uid() is not null"
       - operations: [delete]
         using: "x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (x = 1 OR (y = 2))))))))))))))))))))))))))))))))))))))))"
+realtime:
+  policies:
+    - operations: [select]
+      using: "true"
 storage:
   open:
     public: true

@@ -222,3 +222,46 @@ func roleFromBody(t *testing.T, w *httptest.ResponseRecorder) string {
 	role, _ := body["role"].(string)
 	return role
 }
+
+func probeHeaders(km *app.JWTKeyManager, authz string) int {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.GET("/probe", jwtAuth(km, true), func(c *gin.Context) { c.Status(200) })
+	req := httptest.NewRequest("GET", "/probe", nil)
+	req.Header.Set("apikey", "inz_publishable_x")
+	req.Header.Set("Authorization", authz)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	return w.Code
+}
+
+// REST must not trim or reinterpret bearer values: each of these was a 401.
+func TestJWTAuth_BearerEdgesStay401(t *testing.T) {
+	t.Setenv("INSTANCEZ_SECRET_KEY", "inz_secret_x")
+	t.Setenv("INSTANCEZ_PUBLISHABLE_KEY", "inz_publishable_x")
+	km := stubKeys(t)
+	active, err := km.Active(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid := rs256Token(t, active.PrivateKey, "test-kid", authClaims())
+	noExp := authClaims()
+	delete(noExp, "exp")
+	cases := map[string]string{
+		"secret as bearer":        "Bearer inz_secret_x",
+		"space+secret":            "Bearer  inz_secret_x",
+		"empty bearer":            "Bearer ",
+		"space bearer":            "Bearer  ",
+		"space+valid jwt":         "Bearer  " + valid,
+		"missing exp":             "Bearer " + rs256Token(t, active.PrivateKey, "test-kid", noExp),
+		"publishable+trailing sp": "Bearer inz_publishable_x ",
+	}
+	for name, h := range cases {
+		if code := probeHeaders(km, h); code != 401 {
+			t.Errorf("%s: status=%d want 401", name, code)
+		}
+	}
+	if code := probeHeaders(km, "Bearer "+valid); code != 200 {
+		t.Errorf("valid jwt: status=%d want 200", code)
+	}
+}

@@ -47,7 +47,7 @@ irm https://get.instancez.ai/windows | iex
 
 `inz` sends anonymous usage and error telemetry. Turn it off with `inz telemetry disable` or `INSTANCEZ_TELEMETRY_DISABLED=1`. See [what is collected](https://docs.instancez.ai/telemetry/).
 
-Or build from source. This needs Go 1.26.10+ and Node 22+. The dashboard is embedded into the binary, so build it before the Go install:
+Or build from source. This needs Go 1.26.11+ and Node 22+. The dashboard is embedded into the binary, so build it before the Go install:
 
 ```bash
 git clone https://github.com/instancez/instancez.git
@@ -230,7 +230,7 @@ Self-hosting also runs on [Docker](https://instancez.github.io/deploy/docker/), 
 | JavaScript functions | Yes (Node.js) | Yes (Deno) |
 | Storage (local or S3, RLS, signed URLs, image resize) | Yes (JPEG/PNG only, no WebP/AVIF) | Yes |
 | Row-Level Security (RLS) | Yes | Yes |
-| Realtime / websockets | Not supported yet | Yes |
+| Realtime / websockets (changes, broadcast, presence) | Yes | Yes |
 | Schema definition | One declarative YAML file | SQL migrations + dashboard |
 | Self-host footprint | One binary + Postgres | Multi-container stack |
 | OAuth providers built in | Google, GitHub, Apple | Many |

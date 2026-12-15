@@ -1076,7 +1076,32 @@ func trimSpace(s string) string {
 	return s[start:end]
 }
 
+var dollarTagRE = regexp.MustCompile(`\$[A-Za-z_][A-Za-z0-9_]*\$|\$\$`)
+
+// stripDollarBodies removes dollar-quoted bodies; ok is false when one is unterminated.
+func stripDollarBodies(stmt string) (string, bool) {
+	var out strings.Builder
+	for {
+		loc := dollarTagRE.FindStringIndex(stmt)
+		if loc == nil {
+			out.WriteString(stmt)
+			return out.String(), true
+		}
+		tag := stmt[loc[0]:loc[1]]
+		out.WriteString(stmt[:loc[0]])
+		end := strings.Index(stmt[loc[1]:], tag)
+		if end < 0 {
+			return "", false
+		}
+		stmt = stmt[loc[1]+end+len(tag):]
+	}
+}
+
 func containsDestructive(stmt string) bool {
+	stmt, ok := stripDollarBodies(stmt)
+	if !ok {
+		return true
+	}
 	upper := ""
 	for _, c := range stmt {
 		if c >= 'a' && c <= 'z' {

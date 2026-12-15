@@ -1,0 +1,79 @@
+[
+  {
+    "name": "json",
+    "join_ref": "1",
+    "ref": "2",
+    "topic": "realtime:room",
+    "user_event": "greet",
+    "json": true,
+    "meta": "",
+    "payload_hex": "7b2261223a317d",
+    "frame_hex": "0301010d05000131327265616c74696d653a726f6f6d67726565747b2261223a317d"
+  },
+  {
+    "name": "raw",
+    "join_ref": "1",
+    "ref": "2",
+    "topic": "realtime:room",
+    "user_event": "blob",
+    "json": false,
+    "meta": "",
+    "payload_hex": "000102ff",
+    "frame_hex": "0301010d04000031327265616c74696d653a726f6f6d626c6f62000102ff"
+  },
+  {
+    "name": "empty",
+    "join_ref": "1",
+    "ref": "2",
+    "topic": "realtime:room",
+    "user_event": "ping",
+    "json": false,
+    "meta": "",
+    "payload_hex": "",
+    "frame_hex": "0301010d04000031327265616c74696d653a726f6f6d70696e67"
+  },
+  {
+    "name": "persist_true",
+    "join_ref": "1",
+    "ref": "2",
+    "topic": "realtime:room",
+    "user_event": "p",
+    "json": true,
+    "meta": "{\"persist\":true}",
+    "payload_hex": "7b2278223a317d",
+    "frame_hex": "0301010d01100131327265616c74696d653a726f6f6d707b2270657273697374223a747275657d7b2278223a317d"
+  },
+  {
+    "name": "persist_ttl",
+    "join_ref": "1",
+    "ref": "2",
+    "topic": "realtime:room",
+    "user_event": "p",
+    "json": true,
+    "meta": "{\"persist\":{\"ttl\":60}}",
+    "payload_hex": "7b2278223a317d",
+    "frame_hex": "0301010d01160131327265616c74696d653a726f6f6d707b2270657273697374223a7b2274746c223a36307d7d7b2278223a317d"
+  },
+  {
+    "name": "unicode_topic",
+    "join_ref": "1",
+    "ref": "2",
+    "topic": "realtime:café☕",
+    "user_event": "e",
+    "json": true,
+    "meta": "",
+    "payload_hex": "7b226f6b223a747275657d",
+    "frame_hex": "0301011101000131327265616c74696d653a636166c3a9e29895657b226f6b223a747275657d"
+  },
+  {
+    "name": "unicode_event",
+    "join_ref": "1",
+    "ref": "2",
+    "topic": "realtime:room",
+    "user_event": "😀",
+    "json": true,
+    "meta": "",
+    "payload_hex": "7b226f6b223a747275657d",
+    "frame_hex": "0301010d04000131327265616c74696d653a726f6f6df09f98807b226f6b223a747275657d"
+  }
+]

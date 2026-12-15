@@ -346,30 +346,6 @@ func TestRequestIDMiddleware(t *testing.T) {
 	})
 }
 
-func TestParseSizeBytes(t *testing.T) {
-	tests := []struct {
-		input string
-		want  int64
-	}{
-		{"1KB", 1024},
-		{"1MB", 1024 * 1024},
-		{"2MB", 2 * 1024 * 1024},
-		{"1GB", 1024 * 1024 * 1024},
-		{"0.5MB", 512 * 1024},
-		{"100", 100},
-		{"", 0},
-		{"invalid", 0},
-	}
-	for _, tt := range tests {
-		t.Run(tt.input, func(t *testing.T) {
-			got := parseSizeBytes(tt.input)
-			if got != tt.want {
-				t.Errorf("parseSizeBytes(%q) = %d, want %d", tt.input, got, tt.want)
-			}
-		})
-	}
-}
-
 func TestComputeHMACSignature(t *testing.T) {
 	sig := computeHMACSignature("secret", "12345", `{"data":"test"}`)
 	if sig == "" {

@@ -1,0 +1,389 @@
+//go:build integration
+
+package engine
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/instancez/instancez/internal/domain"
+	"github.com/instancez/instancez/internal/realtime"
+)
+
+func (e *itEnv) exec(sql string, args ...any) {
+	e.t.Helper()
+	if _, err := e.owner.Exec(context.Background(), sql, args...); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *itEnv) conns() []string {
+	var out []string
+	for _, r := range e.rows(`SELECT conn_id FROM realtime.subscriptions ORDER BY conn_id`) {
+		out = append(out, str(r["conn_id"]))
+	}
+	return out
+}
+
+func (e *itEnv) insertRows(n int, gw, boot string) {
+	e.exec(`INSERT INTO realtime.subscriptions (conn_id, topic, private, join_ref, gateway_id, boot, vsn, role, joined_at, host)
+SELECT $1 || g, 'realtime:t' || (g % 50), false, '1', $1, $2, '2.0.0', 'anon', now() - interval '1 hour', 'h.example.com'
+FROM generate_series(1, $3::int) g`, gw, boot, n)
+}
+
+func leaseReq(gw, boot string, chans ...[3]string) realtime.LeaseReq {
+	if chans == nil {
+		chans = [][3]string{}
+	}
+	return realtime.LeaseReq{V: 1, Gateway: realtime.GatewayRef{ID: gw, Boot: boot, URL: "http://" + gw}, Host: "h.example.com", Channels: chans}
+}
+
+func leftConns(dst *[]string) LeaveHook {
+	return func(_ context.Context, _ domain.Tx, d []DeletedSub) []realtime.Outbound {
+		for _, s := range d {
+			*dst = append(*dst, s.Conn)
+		}
+		return nil
+	}
+}
+
+func TestLeaseRenewsAndReturnsMissing(t *testing.T) {
+	env := itSetup(t)
+	eng := env.engine("gw1", nil)
+	mustEvent(t, eng, "gw1", "c1", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
+	env.exec(`UPDATE realtime.gateways SET lease_expires = now() + interval '1 second'`)
+
+	resp, err := eng.Lease(context.Background(), leaseReq("gw1", "b1", [3]string{"c1", "realtime:r", "1"}, [3]string{"ghost", "realtime:x", "1"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.V != 1 || resp.LeaseMS != 60000 {
+		t.Fatalf("resp %+v", resp)
+	}
+	if len(resp.Missing) != 1 || resp.Missing[0] != [3]string{"ghost", "realtime:x", "1"} {
+		t.Fatalf("missing %v", resp.Missing)
+	}
+	if n := env.count(`SELECT count(*) AS n FROM realtime.gateways WHERE lease_expires > now() + interval '50 seconds'`); n != 1 {
+		t.Fatal("lease not renewed")
+	}
+	if got := env.conns(); !slices.Equal(got, []string{"c1"}) {
+		t.Fatalf("rows %v", got)
+	}
+}
+
+func TestLeaseRejectsOtherContractVersion(t *testing.T) {
+	env := itSetup(t)
+	r := leaseReq("gw1", "b1")
+	r.V = 2
+	if _, err := env.engine("gw1", nil).Lease(context.Background(), r); err == nil {
+		t.Fatal("v2 must fail")
+	}
+}
+
+func TestRegressionLeaseDeletesUnreportedRows(t *testing.T) {
+	env := itSetup(t)
+	eng := env.engine("gw1", nil)
+	var left []string
+	eng.OnLeave(leftConns(&left))
+	mustEvent(t, eng, "gw1", "old", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
+	mustEvent(t, eng, "gw1", "fresh", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
+	mustEvent(t, eng, "gw1", "kept", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
+	env.exec(`UPDATE realtime.subscriptions SET joined_at = now() - interval '40 seconds' WHERE conn_id IN ('old', 'kept')`)
+	env.exec(`UPDATE realtime.subscriptions SET joined_at = now() - interval '1 second' WHERE conn_id = 'fresh'`)
+	env.exec(`INSERT INTO realtime.presence (conn_id, topic, private, key, phx_ref, meta) VALUES ('old', 'realtime:r', false, 'k', 'ref', '{}')`)
+
+	if _, err := eng.Lease(context.Background(), leaseReq("gw1", "b1", [3]string{"kept", "realtime:r", "1"})); err != nil {
+		t.Fatal(err)
+	}
+	if got := env.conns(); !slices.Equal(got, []string{"fresh", "kept"}) {
+		t.Fatalf("rows %v", got)
+	}
+	if !slices.Equal(left, []string{"old"}) {
+		t.Fatalf("leave hook saw %v", left)
+	}
+	if env.count(`SELECT count(*) AS n FROM realtime.presence`) != 0 {
+		t.Fatal("presence left behind")
+	}
+}
+
+func TestLeaseNeverTouchesOtherGatewaysRows(t *testing.T) {
+	env := itSetup(t)
+	eng := env.engine("gw1", nil)
+	mustEvent(t, eng, "gw2", "other", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
+	env.exec(`UPDATE realtime.subscriptions SET joined_at = now() - interval '1 hour'`)
+	if _, err := eng.Lease(context.Background(), leaseReq("gw1", "b1")); err != nil {
+		t.Fatal(err)
+	}
+	if got := env.conns(); !slices.Equal(got, []string{"other"}) {
+		t.Fatalf("rows %v", got)
+	}
+}
+
+func TestRegressionBootChangeSweepsOldConns(t *testing.T) {
+	env := itSetup(t)
+	eng := env.engine("gw1", nil)
+	var left []string
+	eng.OnLeave(leftConns(&left))
+	mustEvent(t, eng, "gw1", "c1", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
+
+	ev := frameEv("frame", testPK, "phx_join", "realtime:r", "1", "r1", map[string]any{})
+	ev.Conn = "c2"
+	ev.Gateway = realtime.GatewayRef{ID: "gw1", Boot: "b2", URL: "http://gw1"}
+	if _, err := eng.Event(context.Background(), ev); err != nil {
+		t.Fatal(err)
+	}
+	if got := env.conns(); !slices.Equal(got, []string{"c2"}) || !slices.Equal(left, []string{"c1"}) {
+		t.Fatalf("rows %v left %v", got, left)
+	}
+}
+
+func TestRegressionLateOldBootDoesNotRevertNewer(t *testing.T) {
+	env := itSetup(t)
+	eng := env.engine("gw1", nil)
+	join := func(conn, boot string) {
+		ev := frameEv("frame", testPK, "phx_join", "realtime:r", "1", "r1", map[string]any{})
+		ev.Conn = conn
+		ev.Gateway = realtime.GatewayRef{ID: "gw1", Boot: boot, URL: "http://gw1"}
+		if _, err := eng.Event(context.Background(), ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	join("new", "b2")
+	join("late", "b1")
+	if b := str(env.rows(`SELECT boot FROM realtime.gateways WHERE id = 'gw1'`)[0]["boot"]); b != "b2" {
+		t.Fatalf("boot reverted to %s", b)
+	}
+	if _, err := eng.Lease(context.Background(), leaseReq("gw1", "b1")); err != nil {
+		t.Fatal(err)
+	}
+	if b := str(env.rows(`SELECT boot FROM realtime.gateways WHERE id = 'gw1'`)[0]["boot"]); b != "b2" {
+		t.Fatalf("stale lease reverted boot to %s", b)
+	}
+	if got := env.conns(); !slices.Equal(got, []string{"new"}) {
+		t.Fatalf("late-boot row must be swept, rows %v", got)
+	}
+}
+
+func TestStaleBootReplacedOnceItsLeaseExpired(t *testing.T) {
+	env := itSetup(t)
+	eng := env.engine("gw1", nil)
+	if _, err := eng.Lease(context.Background(), leaseReq("gw1", "z9")); err != nil {
+		t.Fatal(err)
+	}
+	env.exec(`UPDATE realtime.gateways SET lease_expires = now() - interval '1 minute'`)
+	if _, err := eng.Lease(context.Background(), leaseReq("gw1", "a1")); err != nil {
+		t.Fatal(err)
+	}
+	if b := str(env.rows(`SELECT boot FROM realtime.gateways WHERE id = 'gw1'`)[0]["boot"]); b != "a1" {
+		t.Fatalf("boot %s", b)
+	}
+}
+
+func TestRegressionDottedGatewayID(t *testing.T) {
+	env := itSetup(t)
+	eng := env.engine("gw.a.b.c", nil)
+	mustEvent(t, eng, "gw.a.b.c", "dotted", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
+	mustEvent(t, eng, "gw.a", "prefix", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
+	if _, err := eng.Lease(context.Background(), leaseReq("gw.a.b.c", "b2")); err != nil {
+		t.Fatal(err)
+	}
+	if got := env.conns(); !slices.Equal(got, []string{"prefix"}) {
+		t.Fatalf("rows %v", got)
+	}
+}
+
+func TestRegressionSweepMoreThan5000(t *testing.T) {
+	env := itSetup(t)
+	eng := env.engine("gw1", nil)
+	env.insertRows(12000, "dead", "b1")
+	deadline := time.Now().Add(2 * time.Minute)
+	for env.count(`SELECT count(*) AS n FROM realtime.subscriptions`) > 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("rows left after 2 minutes of sweeps")
+		}
+		start := time.Now()
+		eng.sweep(context.Background(), "")
+		if d := time.Since(start); d > 5*time.Second {
+			t.Fatalf("one sweep took %v, budget is 2s", d)
+		}
+	}
+}
+
+func TestRegressionSweepOrphanRowsWithoutGatewayRow(t *testing.T) {
+	env := itSetup(t)
+	eng := env.engine("gw1", nil)
+	var left []string
+	eng.OnLeave(leftConns(&left))
+	env.insertRows(3, "never-registered", "b1")
+	mustEvent(t, eng, "gw1", "live", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
+	eng.MaybeSweep(context.Background())
+	if got := env.conns(); !slices.Equal(got, []string{"live"}) || len(left) != 3 {
+		t.Fatalf("rows %v left %v", got, left)
+	}
+}
+
+func TestSweepDeletesLongExpiredGatewayRows(t *testing.T) {
+	env := itSetup(t)
+	eng := env.engine("gw1", nil)
+	env.exec(`INSERT INTO realtime.gateways VALUES ('old', 'b1', 'http://old', now() - interval '11 minutes'), ('recent', 'b1', 'http://r', now() - interval '2 minutes')`)
+	eng.boots["old"] = "b1"
+	mustEvent(t, eng, "gw1", "c1", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
+	ids := env.rows(`SELECT id FROM realtime.gateways ORDER BY id`)
+	if len(ids) != 2 || str(ids[0]["id"]) != "gw1" || str(ids[1]["id"]) != "recent" {
+		t.Fatalf("gateways %v", ids)
+	}
+	var sb strings.Builder
+	eng.d.Metrics.WriteProm(&sb)
+	if !strings.Contains(sb.String(), "instancez_realtime_gateway_leases_expired_total 1\n") {
+		t.Fatalf("expired counter missing:\n%s", sb.String())
+	}
+	if _, ok := eng.boots["old"]; ok {
+		t.Fatal("expired gateway boot not pruned")
+	}
+}
+
+func TestLeaseRecomputesFanout(t *testing.T) {
+	env := itSetup(t)
+	eng := env.engine("gw1", nil)
+	mustEvent(t, eng, "gw1", "c1", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
+	mustEvent(t, eng, "gw2", "c2", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
+	req := leaseReq("gw1", "b1", [3]string{"c1", "realtime:r", "1"})
+
+	resp, err := eng.Lease(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ops := opsOf(realtime.Result{Channels: resp.Channels}, "fanout"); len(ops) != 1 || ops[0].Topic != "realtime:r" || ops[0].Fanout != "serve" {
+		t.Fatalf("want serve, got %v", resp.Channels)
+	}
+	env.exec(`UPDATE realtime.gateways SET lease_expires = now() - interval '1 minute' WHERE id = 'gw2'`)
+	resp, err = eng.Lease(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ops := opsOf(realtime.Result{Channels: resp.Channels}, "fanout"); len(ops) != 1 || ops[0].Fanout != "local" {
+		t.Fatalf("want local after gw2 died, got %v", resp.Channels)
+	}
+}
+
+func TestLeaseWithNoChannelsAndNoRows(t *testing.T) {
+	env := itSetup(t)
+	resp, err := env.engine("gw1", nil).Lease(context.Background(), leaseReq("gw1", "b1"))
+	if err != nil || len(resp.Missing) != 0 || len(resp.Channels) != 0 {
+		t.Fatalf("%+v %v", resp, err)
+	}
+}
+
+func presenceDiffTo(conns ...string) LeaveHook {
+	return func(_ context.Context, _ domain.Tx, d []DeletedSub) []realtime.Outbound {
+		to := make([]realtime.Recipient, len(conns))
+		for i, c := range conns {
+			to[i] = realtime.Recipient{Conn: c, Topic: "realtime:r", JoinRef: "1"}
+		}
+		return []realtime.Outbound{{Event: "presence_diff", Data: []byte(`{}`), To: to}}
+	}
+}
+
+func batchesOf(env *itEnv, url string) []realtime.Batch {
+	env.sender.mu.Lock()
+	defer env.sender.mu.Unlock()
+	return slices.Clone(env.sender.batches[url])
+}
+
+func TestReaperDeliversLeavesAndFanoutToLiveGatewaysOnly(t *testing.T) {
+	env := itSetup(t)
+	eng := env.engine("gw1", nil)
+	eng.OnLeave(presenceDiffTo("c1", "c2"))
+	mustEvent(t, eng, "gw1", "c1", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
+	mustEvent(t, eng, "gw2", "c2", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
+	env.exec(`INSERT INTO realtime.subscriptions (conn_id, topic, private, join_ref, gateway_id, boot, vsn, role)
+VALUES ('dead1', 'realtime:r', false, '1', 'dead', 'b1', '2.0.0', 'anon')`)
+	env.sender.mu.Lock()
+	env.sender.batches = nil
+	env.sender.mu.Unlock()
+
+	if _, err := eng.Lease(context.Background(), leaseReq("gw1", "b1", [3]string{"c1", "realtime:r", "1"})); err != nil {
+		t.Fatal(err)
+	}
+	var msgs []realtime.Outbound
+	var ops []realtime.ChannelOp
+	for _, b := range batchesOf(env, "http://gw2") {
+		if b.Host != "h.example.com" {
+			t.Fatalf("host %q", b.Host)
+		}
+		msgs, ops = append(msgs, b.Messages...), append(ops, b.Channels...)
+	}
+	if len(msgs) != 1 || msgs[0].Event != "presence_diff" || len(msgs[0].To) != 1 || msgs[0].To[0].Conn != "c2" {
+		t.Fatalf("gw2 messages %+v", msgs)
+	}
+	if len(ops) != 1 || ops[0].Op != "fanout" || ops[0].Topic != "realtime:r" || ops[0].Fanout != "serve" {
+		t.Fatalf("gw2 channels %+v", ops)
+	}
+	for _, b := range batchesOf(env, "http://gw1") {
+		if len(b.Channels) != 0 {
+			t.Fatalf("caller must not get fanout over /send: %+v", b.Channels)
+		}
+		if len(b.Messages) != 1 || b.Messages[0].To[0].Conn != "c1" {
+			t.Fatalf("gw1 messages %+v", b.Messages)
+		}
+	}
+}
+
+func TestDeliverDropsRecipientsOnExpiredGateways(t *testing.T) {
+	env := itSetup(t)
+	eng := env.engine("gw1", nil)
+	mustEvent(t, eng, "gw2", "c2", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
+	mustEvent(t, eng, "gw3", "c3", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
+	env.exec(`UPDATE realtime.gateways SET lease_expires = now() - interval '1 minute' WHERE id = 'gw3'`)
+	env.sender.mu.Lock()
+	env.sender.batches = nil
+	env.sender.mu.Unlock()
+
+	eng.deliver(WithHost(context.Background(), "h"), presenceDiffTo("c2", "c3", "nobody")(nil, nil, nil))
+	if len(batchesOf(env, "http://gw3")) != 0 {
+		t.Fatal("expired gateway must get nothing")
+	}
+	gw2 := batchesOf(env, "http://gw2")
+	if len(gw2) != 1 || len(gw2[0].Messages) != 1 || len(gw2[0].Messages[0].To) != 1 || gw2[0].Messages[0].To[0].Conn != "c2" {
+		t.Fatalf("gw2 %+v", gw2)
+	}
+}
+
+func TestDeliverWithNoRecipientsSendsNothing(t *testing.T) {
+	env := itSetup(t)
+	eng := env.engine("gw1", nil)
+	eng.deliver(context.Background(), nil)
+	eng.deliver(context.Background(), []realtime.Outbound{{Event: "x"}})
+	if len(env.sender.batches) != 0 {
+		t.Fatal("unexpected send")
+	}
+}
+
+func TestLeaseDoesNotReapOtherHostsRows(t *testing.T) {
+	env := itSetup(t)
+	eng := env.engine("gw1", nil)
+	env.insertRows(2, "gw1", "b1")
+	env.exec(`UPDATE realtime.subscriptions SET host = 'other.example.com'`)
+	if _, err := eng.Lease(context.Background(), leaseReq("gw1", "b1")); err != nil {
+		t.Fatal(err)
+	}
+	if n := env.count(`SELECT count(*) AS n FROM realtime.subscriptions`); n != 2 {
+		t.Fatalf("a lease for one host reaped another host's rows: %d left", n)
+	}
+}
+
+func TestLeaseMissingIgnoresRejoinWithNewJoinRef(t *testing.T) {
+	env := itSetup(t)
+	eng := env.engine("gw1", nil)
+	mustEvent(t, eng, "gw1", "c1", "phx_join", "realtime:r", "2", map[string]any{}, testPK)
+	resp, err := eng.Lease(context.Background(), leaseReq("gw1", "b1", [3]string{"c1", "realtime:r", "1"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Missing) != 1 || resp.Missing[0] != [3]string{"c1", "realtime:r", "1"} {
+		t.Fatalf("the stale join_ref must be reported with its own ref: %v", resp.Missing)
+	}
+}

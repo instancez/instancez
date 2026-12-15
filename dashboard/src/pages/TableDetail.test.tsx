@@ -339,3 +339,128 @@ describe("TableDetail", () => {
     expect(save).not.toHaveBeenCalled();
   });
 });
+
+describe("TableDetail realtime toggle", async () => {
+  function withRealtime(realtime?: Table["realtime"], rls_enabled?: boolean): Config {
+    return {
+      ...baseConfig,
+      tables: { todos: { ...baseConfig.tables["todos"]!, ...(realtime !== undefined && { realtime }), ...(rls_enabled !== undefined && { rls_enabled }) } },
+    };
+  }
+
+  async function renderWithSave(config: Config, backend: ConsoleBackend = adminBackend) {
+    const save = vi.fn().mockResolvedValue(true);
+    renderWithChakra(
+      <BackendProvider backend={backend}>
+        <ConfigContext.Provider
+          value={{
+            config, loading: false, error: null, checksum: "abc", saving: false,
+            saveErrors: [] as ValidationError[], dotenvWritable: false, oauthCallbackBase: "",
+            refresh: vi.fn(), save, updateConfig: vi.fn(),
+          }}
+        >
+          <MemoryRouter initialEntries={["/tables/todos"]}>
+            <DialogProvider>
+              <Routes>
+                <Route path="/tables/:name" element={<TableDetail />} />
+              </Routes>
+            </DialogProvider>
+          </MemoryRouter>
+        </ConfigContext.Provider>
+      </BackendProvider>
+    );
+    fireEvent.click(screen.getByRole("tab", { name: "Fields" }));
+    await screen.findByText("Send inserts, updates and deletes to subscribed clients. RLS still applies.");
+    return save;
+  }
+
+  const toggle = () => screen.getByRole("switch", { name: "Realtime" });
+  const clickSave = () => act(async () => { fireEvent.click(screen.getByRole("button", { name: /save/i })); });
+  const savedTodos = (save: ReturnType<typeof vi.fn>) => (save.mock.calls[0]![0] as Config).tables["todos"]!;
+
+  it("turning Realtime on saves realtime: true", async () => {
+    const save = await renderWithSave(withRealtime());
+    expect(toggle()).not.toBeChecked();
+    await act(async () => { fireEvent.click(toggle()); });
+    await clickSave();
+    expect(savedTodos(save).realtime).toBe(true);
+  });
+
+  it("turning Realtime off removes the key", async () => {
+    const save = await renderWithSave(withRealtime(true));
+    await act(async () => { fireEvent.click(toggle()); });
+    await clickSave();
+    expect("realtime" in savedTodos(save)).toBe(false);
+  });
+
+  it("turning off an object form removes the key too", async () => {
+    const save = await renderWithSave(withRealtime({ old: "full" }));
+    await act(async () => { fireEvent.click(toggle()); });
+    await clickSave();
+    expect("realtime" in savedTodos(save)).toBe(false);
+  });
+
+  it("keeps old: full when saving other edits", async () => {
+    const save = await renderWithSave(withRealtime({ old: "full" }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /add field/i })); });
+    await clickSave();
+    expect(savedTodos(save).realtime).toEqual({ old: "full" });
+  });
+
+  it("reflects object form as on", async () => {
+    await renderWithSave(withRealtime({ old: "full" }));
+    expect(toggle()).toBeChecked();
+  });
+
+  it("is disabled without canWriteConfig", async () => {
+    await renderWithSave(withRealtime(true), {
+      ...adminBackend,
+      capabilities: { ...adminBackend.capabilities, canWriteConfig: false },
+    });
+    expect(toggle()).toBeDisabled();
+  });
+
+  it("undoing the toggle hides the save bar", async () => {
+    await renderWithSave(withRealtime());
+    expect(screen.queryByRole("button", { name: /save/i })).not.toBeInTheDocument();
+    await act(async () => { fireEvent.click(toggle()); });
+    expect(screen.getByRole("button", { name: /save/i })).toBeInTheDocument();
+    await act(async () => { fireEvent.click(toggle()); });
+    expect(screen.queryByRole("button", { name: /save/i })).not.toBeInTheDocument();
+  });
+
+  it("shows the RLS-off warning when RLS is off and realtime is on", async () => {
+    const warning = /RLS is off, so every client receives every row/;
+    await renderWithSave(withRealtime(true, false));
+    expect(screen.getByText(warning)).toBeInTheDocument();
+  });
+
+  it("hides the RLS-off warning when realtime is off", async () => {
+    await renderWithSave(withRealtime(undefined, false));
+    expect(screen.queryByText(/RLS is off, so every client/)).not.toBeInTheDocument();
+  });
+
+  it("warns when rls_enabled is unset and there are no policies", async () => {
+    await renderWithSave(withRealtime(true));
+    expect(screen.getByText(/RLS is off, so every client receives every row/)).toBeInTheDocument();
+  });
+
+  it("does not warn when rls_enabled is unset but policies exist", async () => {
+    const config = withRealtime(true);
+    config.tables["todos"]!.rls = [{ name: "p", for: "select", to: ["authenticated"], using: "true" }] as never;
+    await renderWithSave(config);
+    expect(screen.queryByText(/RLS is off, so every client/)).not.toBeInTheDocument();
+  });
+
+  it("clicking the Realtime label toggles it", async () => {
+    const save = await renderWithSave(withRealtime());
+    await act(async () => { fireEvent.click(screen.getByText("Realtime")); });
+    await clickSave();
+    expect(savedTodos(save).realtime).toBe(true);
+  });
+
+  it("hides the RLS-off warning when RLS is on", async () => {
+    await renderWithSave(withRealtime(true, true));
+    expect(screen.queryByText(/RLS is off, so every client/)).not.toBeInTheDocument();
+  });
+});

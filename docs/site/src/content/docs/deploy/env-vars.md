@@ -127,6 +127,45 @@ functions:
 
 Only variables matching the pattern `INSTANCEZ_ENV_*` are forwarded to function workers. They are never written to the worker process environment directly; they are passed via a secure in-memory channel. Set them in the host environment (or `.production.env`) and reference them with `${INSTANCEZ_ENV_YOUR_KEY}` in the YAML.
 
+## Realtime (serve)
+
+Read by `inz serve` and `inz dev`. See [Realtime](/build/realtime/) for how the pieces fit.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `INSTANCEZ_REALTIME_ENABLED` | `true` | `false` turns realtime off: every `/realtime/v1/*` route returns 404, writes capture nothing and no in-process gateway starts. The `realtime` schema is still migrated. |
+| `INSTANCEZ_REALTIME_GATEWAY_URL` | — | Declares that a remote `inz gateway` serves the sockets. This turns off the in-process gateway. serve never dials the URL. Required on Lambda. |
+| `INSTANCEZ_REALTIME_GATEWAY_SECRET` | — | This project's secret for gateway calls. For a remote gateway, print it with `inz gateway secret --host <host>`. With several serve replicas and in-process gateways, set the same value on every replica. |
+| `INSTANCEZ_REALTIME_GATEWAY_SECRET_PREVIOUS` | — | Previous secret, still accepted while you rotate. |
+| `INSTANCEZ_REALTIME_ADVERTISE_URL` | `http://<first non-loopback IP>:<port>` | URL other replicas use to reach this replica's in-process gateway. Set it when replicas cannot reach each other on that address. |
+| `INSTANCEZ_REALTIME_CAP_MAX_CONNECTIONS` | unset | Ceiling on `realtime.limits.max_connections`. |
+| `INSTANCEZ_REALTIME_CAP_MESSAGES_PER_SECOND` | unset | Ceiling on `realtime.limits.messages_per_second`. |
+| `INSTANCEZ_REALTIME_CAP_MAX_PAYLOAD` | unset | Ceiling on `realtime.limits.max_payload`, in bytes. |
+| `INSTANCEZ_REALTIME_CAP_CHANNELS_PER_CONNECTION` | unset | Ceiling on `realtime.limits.channels_per_connection`. |
+
+A cap lowers a YAML limit that is higher. `0` or unset means no cap. A value that is not a non-negative integer stops startup.
+
+## Realtime gateway
+
+Read by `inz gateway`. The gateway needs no database and no YAML.
+
+| Variable | Flag equivalent | Default | Description |
+|----------|----------------|---------|-------------|
+| `INSTANCEZ_GATEWAY_UPSTREAM` | `--upstream` | required | `inz serve` base URL. May contain `{host}`, which is replaced by the client's host. |
+| `INSTANCEZ_GATEWAY_MASTER_SECRET` | — | required | Master secret. Each project's serve secret is derived from it and the host. Never a flag, so it stays out of `ps`. |
+| `INSTANCEZ_GATEWAY_MASTER_SECRET_PREVIOUS` | — | — | Previous master secret, still accepted while you rotate. |
+| `INSTANCEZ_GATEWAY_FORWARD_HOST` | — | `false` | `true` sends the client's `Host` header to a fixed upstream. Needs an allowed-host list. |
+| `INSTANCEZ_GATEWAY_ALLOWED_HOST_SUFFIXES` | — | — | Comma list such as `.example.com`. Required when the upstream has `{host}` or `INSTANCEZ_GATEWAY_FORWARD_HOST` is `true`. |
+| `INSTANCEZ_GATEWAY_ALLOWED_HOSTS` | — | — | Comma list of exact extra hosts, for custom domains. |
+| `INSTANCEZ_GATEWAY_SINGLE_HOST` | — | — | Accept only this host, with a fixed upstream. |
+| `INSTANCEZ_GATEWAY_ADVERTISE_URL` | `--advertise-url` | `http://<first non-loopback IP>:<port>` | URL serve uses to call back `/send`. |
+| `INSTANCEZ_GATEWAY_ID` | `--id` | hostname | Replica id. Use the pod name. |
+| `INSTANCEZ_GATEWAY_FORWARD_TIMEOUT` | — | `30s` | Time allowed for one forward to serve. Long enough for a cold start. |
+| `INSTANCEZ_GATEWAY_MAX_CONNECTIONS` | — | `20000` | Sockets per gateway process. Over it, upgrades get 503. |
+| `INSTANCEZ_GATEWAY_MAX_CONNECTIONS_PER_HOST` | — | — | Sockets per host on this process, on top of the project's `max_connections`. |
+| `INSTANCEZ_GATEWAY_DRAIN_SECONDS` | — | `60` | On SIGTERM, sockets close spread over this many seconds. |
+| `PORT` | `--port` | `4001` | Listen port for WebSockets, `/send`, `/metrics`, `/live` and `/ready`. |
+
 ## Migrations
 
 | Variable | Flag equivalent | Default | Description |

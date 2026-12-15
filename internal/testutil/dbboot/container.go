@@ -19,7 +19,7 @@ import (
 //
 // Image defaults to PostgresImage() (INSTANCEZ_TEST_PG_IMAGE or the pinned
 // default); pass an override to force a specific version.
-func StartContainer(t *testing.T, image ...string) (domain.OwnerDB, domain.RequestDB) {
+func StartContainer(t testing.TB, image ...string) (domain.OwnerDB, domain.RequestDB) {
 	t.Helper()
 	img := PostgresImage()
 	if len(image) > 0 {

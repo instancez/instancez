@@ -79,6 +79,24 @@ docker run -d \
   inz serve --migrate
 ```
 
+## Realtime gateway
+
+`inz serve` already serves WebSockets at `/realtime/v1/websocket`, so one container needs nothing extra. To run sockets in their own container, start a second service from the same image. Its `command` is `["inz", "gateway"]`:
+
+```yaml
+  gateway:
+    image: ghcr.io/instancez/instancez:1.2.3
+    command: ["inz", "gateway"]
+    environment:
+      INSTANCEZ_GATEWAY_UPSTREAM: http://instancez:8080
+      INSTANCEZ_GATEWAY_MASTER_SECRET: ${GATEWAY_MASTER_SECRET}
+      INSTANCEZ_GATEWAY_SINGLE_HOST: localhost
+    ports:
+      - "4001:4001"
+```
+
+On the `instancez` service set `INSTANCEZ_REALTIME_GATEWAY_URL: http://gateway:4001` and `INSTANCEZ_REALTIME_GATEWAY_SECRET` to the output of `inz gateway secret --host localhost`. Send `/realtime/v1/websocket` to the gateway and the rest to serve. See [Realtime](/build/realtime/#deploying-with-a-gateway).
+
 ## Image tags
 
 | Tag | Description |

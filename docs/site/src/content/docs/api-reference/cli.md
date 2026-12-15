@@ -95,6 +95,32 @@ inz serve --bundle s3://my-bucket/bundles/app.tar.gz --migrate --watch
 inz serve --bundle /path/to/bundle.tar.gz --migrate
 ```
 
+## inz gateway
+
+Run the standalone realtime WebSocket gateway. It holds client sockets and forwards frames to an `inz serve` upstream. It needs no database and no YAML. `inz serve` and `inz dev` already run a gateway in process, so use this only for [separate gateway deployments](/build/realtime/#deploying-with-a-gateway).
+
+```
+inz gateway [flags]
+inz gateway secret --host <host>
+```
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--port` | `4001` | Listen port. |
+| `--upstream` | — | `inz serve` base URL, may contain `{host}`. |
+| `--advertise-url` | `http://<first non-loopback IP>:<port>` | URL serve uses to call back `/send`. |
+| `--id` | hostname | Replica id. |
+
+Each flag has an environment variable, and `INSTANCEZ_GATEWAY_UPSTREAM` and `INSTANCEZ_GATEWAY_MASTER_SECRET` are required. The master secret is read only from the environment. See [Environment variables](/deploy/env-vars/#realtime-gateway).
+
+SIGTERM drains sockets gracefully. A second SIGTERM closes the rest at once.
+
+`inz gateway secret --host <host>` prints the value to set as `INSTANCEZ_REALTIME_GATEWAY_SECRET` on the serve instance for that host. It reads `INSTANCEZ_GATEWAY_MASTER_SECRET`.
+
+```bash
+INSTANCEZ_GATEWAY_MASTER_SECRET=s3cret inz gateway secret --host api.example.com
+```
+
 ## inz validate
 
 Validate `instancez.yaml` structure and references without starting the server.
@@ -228,6 +254,10 @@ The dashboard's Advisor page, under Security in the sidebar, runs the same scan.
 | `cors-null-origin` | medium | `null` in `server.cors.origins`. |
 | `unknown-key` | medium | A key that is not a known setting (usually a typo), so it has no effect. |
 | `max-limit-disabled` | medium | `server.max_limit: -1` (no row limit). |
+| `realtime-no-pk` | medium | `realtime` on a table without a primary key. |
+| `realtime-rls-disabled` | high | `realtime` on a table with RLS off, so every client receives every row. |
+| `realtime-old-full-rls` | low | `old: full` on an RLS table; DELETE events are still trimmed to the primary key. |
+| `realtime-policy-always-true` | high | A `realtime.policies` entry whose `using` or `with_check` is always true. |
 
 Sign-in rules (`bucket-authed-write`, `policy-authed-read-sensitive`) read expressions with a small tokenizer, not a SQL parser. They skip string literals, quoted identifiers and comments. Known limits (most err toward not flagging):
 
@@ -315,7 +345,7 @@ inz cloud deploy --yes             # skip the confirmation prompt (e.g. in CI)
 
 ## inz doctor
 
-Run preflight checks for `inz dev`: config validity, the superuser database DSN, and Postgres role layout.
+Run preflight checks for `inz dev`: config validity, the superuser database DSN, Postgres role layout, and the realtime gateway setup (it fails when several in-process gateways are live without a shared `INSTANCEZ_REALTIME_GATEWAY_SECRET`).
 
 Database checks are skipped when no DSN is set (a missing or unreachable database is reported once), and the DSN hint suggests `inz dev --embedded-pg`, which needs none.
 

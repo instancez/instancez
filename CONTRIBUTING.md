@@ -10,7 +10,7 @@ For anything larger than a small fix, open an issue first so we can agree on the
 
 You need:
 
-- Go 1.26.10 or newer
+- Go 1.26.11 or newer
 - Postgres 14 or newer (a local instance or Docker)
 - Node.js 22 or newer (only if you work on the dashboard or on code functions)
 - Docker (only for integration tests)
@@ -42,6 +42,13 @@ npm test                                  # inside dashboard/, for any frontend 
 ```
 
 CI runs the same jobs. If your change touches a package, run that package's integration tests too.
+
+Realtime has its own end-to-end job (`Realtime e2e`). It starts real `inz serve` and `inz gateway` processes and drives them with supabase-js through kill, drain and database-pause cases. To run it locally (needs Docker and a Postgres at `INSTANCEZ_TEST_DATABASE_URL`):
+
+```sh
+go build -o inz ./cmd/inz
+cd test/e2e/realtime && npm ci && node run.mjs
+```
 
 ## Supabase compatibility is a hard contract
 

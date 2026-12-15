@@ -210,14 +210,17 @@ func TestDoctorChecks_ReachableDBReportsConnectAndLayout(t *testing.T) {
 		return ""
 	}
 	checks := doctorChecks("instancez.yaml", lookup)
-	if len(checks) != 4 {
-		t.Fatalf("got %d checks, want 4 (config, DSN, connect, role layout)", len(checks))
+	if len(checks) != 5 {
+		t.Fatalf("got %d checks, want 5 (config, DSN, connect, role layout, realtime gateway)", len(checks))
 	}
 	results := preflight.RunAll(checks)
 	if r := results[2]; r.Name != "database connect" || !r.OK {
 		t.Fatalf("connect result = %+v, want a passing database connect", r)
 	}
 	if r := results[3]; r.Name != "role layout" {
-		t.Fatalf("last result = %+v, want role layout", r)
+		t.Fatalf("result = %+v, want role layout", r)
+	}
+	if r := results[4]; r.Name != "realtime gateway" || !r.OK {
+		t.Fatalf("last result = %+v, want a passing realtime gateway check", r)
 	}
 }

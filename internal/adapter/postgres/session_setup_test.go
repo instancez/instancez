@@ -38,3 +38,32 @@ func TestBuildSessionSetup_StatementTimeout(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionSetupAddsCaptureGUC(t *testing.T) {
+	roles := domain.DefaultRoles()
+	cases := []struct {
+		name string
+		ctx  context.Context
+		want []string
+		not  []string
+	}{
+		{"capture on", domain.WithRealtimeCapture(context.Background(), 250),
+			[]string{"SET LOCAL realtime.capture = 'on';", "SET LOCAL realtime.max_changes = '250';"}, nil},
+		{"no capture", context.Background(), nil, []string{"realtime."}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := buildSessionSetup(c.ctx, &roles)
+			for _, w := range c.want {
+				if !strings.Contains(got, w) {
+					t.Errorf("want %q in %q", w, got)
+				}
+			}
+			for _, n := range c.not {
+				if strings.Contains(got, n) {
+					t.Errorf("unexpected %q in %q", n, got)
+				}
+			}
+		})
+	}
+}

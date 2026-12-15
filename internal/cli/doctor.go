@@ -62,12 +62,16 @@ func doctorChecks(configPath string, lookup func(string) string) []preflight.Che
 		preflight.SuperuserDSNPresentCheck(lookup),
 	}
 	if superuserDSN == "" {
+		if lookup("INSTANCEZ_REALTIME_GATEWAY_URL") != "" {
+			checks = append(checks, preflight.RealtimeGatewayCheck(lookup, nil))
+		}
 		return checks
 	}
 	connected := preflight.ConnectCheck("database connect", superuserDSN)()
 	checks = append(checks, func() preflight.Result { return connected })
 	if connected.OK {
 		checks = append(checks, preflight.RoleLayoutCheck(preflight.PostgresRoleReporter(superuserDSN)))
+		checks = append(checks, preflight.RealtimeGatewayCheck(lookup, preflight.LiveGatewayCount(superuserDSN)))
 	}
 	return checks
 }

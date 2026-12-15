@@ -2169,7 +2169,7 @@ func (h *AuthHandler) handleTokenVerify(c *gin.Context) {
 		return
 	}
 
-	verified, err := verifySignedJWT(c.Request.Context(), h.jwtKeys, req.Token)
+	verified, err := app.VerifySignedJWT(c.Request.Context(), h.jwtKeys, req.Token)
 	if err != nil || !verified.Valid {
 		problemJSON(c, 401, "invalid_token", "Token verification failed")
 		return

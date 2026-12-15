@@ -21,6 +21,15 @@ spec:
     - host: {{ .Values.ingress.host | quote }}
       http:
         paths:
+          {{- if and .Values.realtime.enabled .Values.realtime.gateway.enabled }}
+          - path: /realtime/v1/websocket
+            pathType: Exact
+            backend:
+              service:
+                name: {{ include "instancez.fullname" . }}-gateway
+                port:
+                  name: http
+          {{- end }}
           - path: /
             pathType: Prefix
             backend:

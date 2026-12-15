@@ -32,7 +32,7 @@ func (c *ctx) withEdit(e Edit) {
 
 // rules is the registry; a new rule is one func plus one line here.
 var rules = []func(*ctx){ruleRLSDisabled, rulePolicies, ruleBuckets, ruleRPC, ruleFunctionSecrets,
-	ruleHardcodedSecret, ruleJWTExpiry, ruleSignupUnverified, ruleAnonymousSignins, ruleRedirects, ruleCORS, ruleMaxLimit}
+	ruleHardcodedSecret, ruleJWTExpiry, ruleSignupUnverified, ruleAnonymousSignins, ruleRedirects, ruleCORS, ruleMaxLimit, ruleRealtime}
 
 // Run parses src without env interpolation and returns the ranked findings.
 func Run(src []byte) (*Report, error) {

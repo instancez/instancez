@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 
 	"github.com/instancez/instancez/internal/adapter/postgres"
+	"github.com/instancez/instancez/internal/app"
 	"github.com/instancez/instancez/internal/domain"
 )
 
@@ -267,5 +268,56 @@ func TestDBMethods_SurviveTransactionPoolingUnderContention(t *testing.T) {
 	stop()
 	if attempts.Load() == 0 {
 		t.Fatal("competitor never completed a single steal attempt — this test didn't actually exercise contention")
+	}
+}
+
+// TestPgBouncerTransactionPoolingCapture proves capture and the one-trip drain survive a single shared backend.
+func TestPgBouncerTransactionPoolingCapture(t *testing.T) {
+	dsn := startPgBouncerPool(t)
+	ctx := context.Background()
+	setup, err := pgconn.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, setup, `CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN BYPASSRLS`)
+	_ = setup.Close(ctx)
+	db, err := postgres.NewOwner(ctx, dsn, domain.PoolConfig{Max: 4, Min: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	cfg := &domain.Config{Version: 1, Realtime: &domain.Realtime{}, Tables: map[string]domain.Table{
+		"items": {Realtime: &domain.TableRealtime{}, Fields: []domain.Field{{Name: "id", Type: "bigserial", PrimaryKey: true}, {Name: "body", Type: "text"}}},
+	}}
+	if err := app.NewMigrator(domain.OwnerDB{Database: db}).Apply(ctx, cfg); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO realtime.subscriptions (conn_id, topic, private, join_ref, gateway_id, boot, vsn, role) VALUES ('c','t',false,'1','g','b','2.0.0','anon')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO realtime.bindings (conn_id, topic, ord, id, event, schema_name, table_name) VALUES ('c','t',0,1,'*','*','*')`); err != nil {
+		t.Fatal(err)
+	}
+	stop, attempts := startBackendStealer(t, ctx, dsn)
+	defer stop()
+	for i := 0; i < 30; i++ {
+		tx, err := db.Begin(domain.WithRealtimeCapture(ctx, 100))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO items(body) VALUES ('x'),('y')`); err != nil {
+			t.Fatal(err)
+		}
+		rows, _, err := tx.(domain.CaptureDrainer).DrainCapture(ctx)
+		if err != nil || len(rows) != 2 {
+			t.Fatalf("iteration %d: rows=%d err=%v", i, len(rows), err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stop()
+	if attempts.Load() == 0 {
+		t.Fatal("no contention happened")
 	}
 }

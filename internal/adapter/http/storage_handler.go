@@ -65,7 +65,7 @@ func (h *StorageHandler) handleSignUpload(bucketName string, bucket domain.Bucke
 		}
 
 		// A presigned PUT cannot cap length, so max_size needs a declared size to sign.
-		maxBytes := parseSizeBytes(bucket.MaxSize)
+		maxBytes := domain.ParseSizeBytes(bucket.MaxSize)
 		if req.Size < 0 {
 			problemJSON(c, 400, "bad_request", "size must not be negative")
 			return

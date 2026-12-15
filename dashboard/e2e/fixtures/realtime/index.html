@@ -1,0 +1,83 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>realtime chat e2e</title>
+<script src="/__app/supabase.js"></script>
+<script>
+  const events = []
+  const s = { status: 'IDLE', messages: [], typing: [], announcements: [], presence: {}, user: null }
+  let client, channel, roomId
+
+  const refreshPresence = () => {
+    s.presence = Object.fromEntries(
+      Object.entries(channel.presenceState()).map(([k, v]) => [k, v.map((p) => p.name)]),
+    )
+  }
+
+  window.rt = {
+    events,
+    async signIn(email, password, { gateway, vsn } = {}) {
+      const key = await (await fetch('/__ctl/info')).json().then((j) => j.key)
+      client = window.supabase.createClient(location.origin, key, {
+        auth: { persistSession: false, autoRefreshToken: false },
+        realtime: { ...(gateway === undefined ? {} : { params: { x_route: String(gateway) } }), ...(vsn ? { vsn } : {}) },
+      })
+      let r = await client.auth.signUp({ email, password })
+      if (r.error || !r.data.session) r = await client.auth.signInWithPassword({ email, password })
+      if (r.error) throw r.error
+      s.user = r.data.user.id
+      return s.user
+    },
+    async createRoom(name) {
+      const { data, error } = await client.from('rooms').insert({ name }).select('id').single()
+      if (error) throw error
+      return data.id
+    },
+    announce: (room, text) => client.rpc('announce', { p_room: room, p_text: text }).then(({ error }) => { if (error) throw error }),
+    join(id, { replaySinceMs = 3600_000 } = {}) {
+      roomId = id
+      channel = client.channel(`room:${id}`, {
+        config: {
+          private: true,
+          broadcast: { self: false, replay: { since: Date.now() - replaySinceMs, limit: 50 } },
+          presence: { key: s.user },
+        },
+      })
+      // DELETE filters only see the primary key on RLS tables, so it subscribes without one.
+      const table = { schema: 'public', table: 'messages', filter: `room_id=eq.${id}` }
+      channel
+        .on('postgres_changes', { event: 'INSERT', ...table }, (p) => {
+          events.push({ type: 'insert', new: p.new })
+          if (!s.messages.some((m) => m.id === p.new.id)) s.messages.push({ id: p.new.id, body: p.new.body })
+        })
+        .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'messages' }, (p) => {
+          events.push({ type: 'delete', old: p.old })
+          s.messages = s.messages.filter((m) => m.id !== p.old.id)
+        })
+        .on('broadcast', { event: 'typing' }, ({ payload }) => {
+          events.push({ type: 'typing', payload })
+          s.typing.push(payload.user)
+        })
+        .on('broadcast', { event: 'announcement' }, (msg) => {
+          events.push({ type: 'announcement', payload: msg.payload, meta: msg.meta })
+          s.announcements.push({ text: msg.payload.text, id: msg.meta?.id, replayed: !!msg.meta?.replayed })
+        })
+        .on('presence', { event: 'sync' }, refreshPresence)
+        .on('presence', { event: 'leave' }, ({ key }) => events.push({ type: 'leave', key, at: Date.now() }))
+        .subscribe((status) => {
+          s.status = status
+          events.push({ type: 'status', status })
+        })
+    },
+    send: async (text) => {
+      const { error } = await client.from('messages').insert({ room_id: roomId, body: text })
+      if (error) throw error
+    },
+    deleteMessage: async (id) => {
+      const { error } = await client.from('messages').delete().eq('id', id)
+      if (error) throw error
+    },
+    typing: () => channel.send({ type: 'broadcast', event: 'typing', payload: { user: s.user } }),
+    track: (name) => channel.track({ name }),
+    state: () => ({ ...s, messages: [...s.messages], typing: [...s.typing], announcements: [...s.announcements] }),
+  }
+</script>

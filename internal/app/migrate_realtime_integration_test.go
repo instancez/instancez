@@ -1,0 +1,417 @@
+//go:build integration
+
+package app_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/instancez/instancez/internal/app"
+	"github.com/instancez/instancez/internal/domain"
+	"github.com/instancez/instancez/internal/testutil/dbboot"
+)
+
+const rtUser = "11111111-1111-1111-1111-111111111111"
+
+var (
+	rtAnon    = domain.Session{Role: "anon"}
+	rtAuthed  = domain.Session{Role: "authenticated", UserID: rtUser, IsAuthenticated: true}
+	rtService = domain.Session{Role: "service_role"}
+)
+
+func rtConfig(policies ...domain.RealtimePolicy) *domain.Config {
+	return &domain.Config{Version: 1, Auth: &domain.Auth{}, Realtime: &domain.Realtime{Policies: policies}}
+}
+
+func rtSetup(t *testing.T, cfg *domain.Config) (domain.OwnerDB, domain.RequestDB) {
+	t.Helper()
+	owner, req := dbboot.StartContainer(t)
+	if err := app.NewMigrator(owner).Apply(context.Background(), cfg); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	return owner, req
+}
+
+func rtBegin(t *testing.T, req domain.RequestDB, s domain.Session) domain.Tx {
+	t.Helper()
+	ctx, err := req.WithRLS(context.Background(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := req.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	return tx
+}
+
+func rtAuthorize(t *testing.T, req domain.RequestDB, s domain.Session, topic string, read, write []string) (string, string) {
+	t.Helper()
+	tx := rtBegin(t, req, s)
+	row, err := tx.QueryRow(context.Background(),
+		`SELECT read_ok::text AS r, write_ok::text AS w FROM realtime.authorize($1, $2::text[], $3::text[])`, topic, read, write)
+	if err != nil {
+		t.Fatalf("authorize: %v", err)
+	}
+	if err := tx.Rollback(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprint(row["r"]), fmt.Sprint(row["w"])
+}
+
+func utcDay(offset int) string {
+	return time.Now().UTC().AddDate(0, 0, offset).Format("2006_01_02")
+}
+
+func partitionExists(t *testing.T, db domain.OwnerDB, day string) bool {
+	t.Helper()
+	row, err := db.QueryRow(context.Background(), `SELECT to_regclass('realtime.messages_' || $1) IS NOT NULL AS ok`, day)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return row["ok"] == true
+}
+
+func TestRealtimeSchemaApplies(t *testing.T) {
+	owner, _ := rtSetup(t, &domain.Config{Version: 1})
+	ctx := context.Background()
+	m := app.NewMigrator(owner)
+	p := domain.RealtimePolicy{Operations: []string{"select"}, Using: "true"}
+	for i, cfg := range []*domain.Config{rtConfig(p), rtConfig(p, p), rtConfig()} {
+		if err := m.Apply(ctx, cfg); err != nil {
+			t.Fatalf("reapply %d: %v", i, err)
+		}
+	}
+	if err := m.ProvisionIdempotent(ctx, rtConfig(p)); err != nil {
+		t.Fatalf("provision idempotent: %v", err)
+	}
+	if err := m.Harden(ctx, rtConfig(p)); err != nil {
+		t.Fatalf("harden: %v", err)
+	}
+	for _, tbl := range []string{"gateways", "subscriptions", "bindings", "binding_gen", "presence", "messages"} {
+		row, err := owner.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL AS ok`, "realtime."+tbl)
+		if err != nil || row["ok"] != true {
+			t.Errorf("realtime.%s missing (%v)", tbl, err)
+		}
+	}
+}
+
+func TestMaintainCreatesAndDrops(t *testing.T) {
+	owner, _ := rtSetup(t, rtConfig())
+	ctx := context.Background()
+	for _, off := range []int{-4, -3} {
+		d := time.Now().UTC().AddDate(0, 0, off)
+		_, err := owner.Exec(ctx, fmt.Sprintf(
+			`CREATE TABLE realtime.messages_%s PARTITION OF realtime.messages FOR VALUES FROM ('%s') TO ('%s')`,
+			utcDay(off), d.Format("2006-01-02"), d.AddDate(0, 0, 1).Format("2006-01-02")))
+		if err != nil {
+			t.Fatalf("seed partition %d: %v", off, err)
+		}
+	}
+	if _, err := owner.Exec(ctx, fmt.Sprintf(`INSERT INTO realtime.messages (topic, extension, inserted_at) VALUES ('t','broadcast', '%s 12:00')`,
+		time.Now().UTC().AddDate(0, 0, -4).Format("2006-01-02"))); err != nil {
+		t.Fatalf("seed row: %v", err)
+	}
+	if _, err := owner.Exec(ctx, `SELECT realtime.maintain()`); err != nil {
+		t.Fatalf("maintain: %v", err)
+	}
+	for off := -1; off <= 3; off++ {
+		if !partitionExists(t, owner, utcDay(off)) {
+			t.Errorf("partition for day %+d missing", off)
+		}
+	}
+	if partitionExists(t, owner, utcDay(-4)) {
+		t.Error("partition bounded 4 days ago must be dropped")
+	}
+	if !partitionExists(t, owner, utcDay(-3)) {
+		t.Error("partition inside the 72h window must stay")
+	}
+	if _, err := owner.Exec(ctx, `SELECT realtime.maintain()`); err != nil {
+		t.Fatalf("maintain is not idempotent: %v", err)
+	}
+	row, err := owner.QueryRow(ctx, `SELECT count(*) AS n FROM realtime.messages`)
+	if err != nil || fmt.Sprint(row["n"]) != "0" {
+		t.Errorf("dropped partition must take its rows, got %v %v", row, err)
+	}
+}
+
+func TestEnsurePartitionConcurrent(t *testing.T) {
+	owner, _ := rtSetup(t, rtConfig())
+	ctx := context.Background()
+	const q = `SELECT realtime._ensure_partition(timezone('utc', now()) + interval '10 days')`
+	var wg sync.WaitGroup
+	errs := make(chan error, 20)
+	for range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := owner.Exec(ctx, q); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Errorf("concurrent ensure: %v", err)
+	}
+	row, err := owner.QueryRow(ctx, `SELECT count(*) AS n FROM pg_inherits WHERE inhparent = 'realtime.messages'::regclass AND inhrelid::regclass::text = 'realtime.messages_' || $1`, utcDay(10))
+	if err != nil || fmt.Sprint(row["n"]) != "1" {
+		t.Fatalf("want exactly one partition, got %v %v", row, err)
+	}
+}
+
+func TestEnsurePartitionRejectsFarTimestamps(t *testing.T) {
+	owner, _ := rtSetup(t, rtConfig())
+	for _, iv := range []string{"90 days", "-90 days"} {
+		_, err := owner.Exec(context.Background(), `SELECT realtime._ensure_partition(timezone('utc', now()) + $1::interval)`, iv)
+		if err == nil || !strings.Contains(err.Error(), "out of range") {
+			t.Errorf("%s: want out of range error, got %v", iv, err)
+		}
+	}
+}
+
+func TestAuthorizeReadWrite(t *testing.T) {
+	topicRole := "realtime.topic() = 'room:1' AND auth.role() = 'authenticated'"
+	sel := domain.RealtimePolicy{Operations: []string{"select"}, Using: topicRole}
+	ins := domain.RealtimePolicy{Operations: []string{"insert"}, WithCheck: topicRole}
+	persist := domain.RealtimePolicy{Operations: []string{"insert"}, Extensions: []string{"persistence"}, WithCheck: "true"}
+	allow := domain.RealtimePolicy{Operations: []string{"select", "insert"}, Using: "true", WithCheck: "true"}
+	deny := domain.RealtimePolicy{Operations: []string{"select", "insert"}, Using: "false", WithCheck: "false", Type: "restrictive"}
+	bcastRead := domain.RealtimePolicy{Operations: []string{"select"}, Extensions: []string{"broadcast"}, Using: "true"}
+	presWrite := domain.RealtimePolicy{Operations: []string{"insert"}, Extensions: []string{"presence"}, WithCheck: "true"}
+	defaultExt := domain.RealtimePolicy{Operations: []string{"insert"}, WithCheck: "true"}
+	read, write := []string{"broadcast", "presence"}, []string{"broadcast", "presence", "persistence"}
+	cases := []struct {
+		name         string
+		policies     []domain.RealtimePolicy
+		session      domain.Session
+		topic        string
+		read, write  []string
+		wantR, wantW string
+	}{
+		{"none", nil, rtAuthed, "room:1", read, write, "{f,f}", "{f,f,f}"},
+		{"select only", []domain.RealtimePolicy{sel}, rtAuthed, "room:1", read, write, "{t,t}", "{f,f,f}"},
+		{"insert only", []domain.RealtimePolicy{ins}, rtAuthed, "room:1", read, write, "{f,f}", "{t,t,f}"},
+		{"insert with persistence", []domain.RealtimePolicy{persist}, rtAuthed, "room:1", read, write, "{f,f}", "{f,f,t}"},
+		{"both", []domain.RealtimePolicy{sel, ins}, rtAuthed, "room:1", read, write, "{t,t}", "{t,t,f}"},
+		{"topic mismatch", []domain.RealtimePolicy{sel, ins}, rtAuthed, "room:2", read, write, "{f,f}", "{f,f,f}"},
+		{"anon denied", []domain.RealtimePolicy{sel, ins}, rtAnon, "room:1", read, write, "{f,f}", "{f,f,f}"},
+		{"unicode topic", []domain.RealtimePolicy{sel, ins}, rtAuthed, "room:é\u200d", read, write, "{f,f}", "{f,f,f}"},
+		{"restrictive vetoes", []domain.RealtimePolicy{allow, deny}, rtAuthed, "room:1", []string{"broadcast"}, []string{"broadcast"}, "{f}", "{f}"},
+		{"empty probes", []domain.RealtimePolicy{allow}, rtAuthed, "room:1", nil, nil, "{}", "{}"},
+		{"extension scoping", []domain.RealtimePolicy{bcastRead, presWrite}, rtAuthed, "room:1", read, write, "{t,f}", "{f,t,f}"},
+		{"default extensions exclude persistence", []domain.RealtimePolicy{defaultExt}, rtAuthed, "room:1", nil, write, "{}", "{t,t,f}"},
+	}
+	owner, req := dbboot.StartContainer(t)
+	m := app.NewMigrator(owner)
+	for _, c := range cases {
+		if err := m.Apply(context.Background(), rtConfig(c.policies...)); err != nil {
+			t.Fatalf("%s: apply: %v", c.name, err)
+		}
+		r, w := rtAuthorize(t, req, c.session, c.topic, c.read, c.write)
+		if r != c.wantR || w != c.wantW {
+			t.Errorf("%s: got read=%s write=%s, want read=%s write=%s", c.name, r, w, c.wantR, c.wantW)
+		}
+	}
+}
+
+func TestAuthorizeRollsBackProbes(t *testing.T) {
+	owner, req := rtSetup(t, rtConfig(domain.RealtimePolicy{Operations: []string{"select", "insert"}, Using: "true", WithCheck: "true"}))
+	count := func() string {
+		row, err := owner.QueryRow(context.Background(), `SELECT count(*) AS n FROM realtime.messages`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprint(row["n"])
+	}
+	before := count()
+	r, w := rtAuthorize(t, req, rtAuthed, "room:1", []string{"broadcast"}, []string{"broadcast"})
+	if r != "{t}" || w != "{t}" {
+		t.Fatalf("probes must succeed first, got %s %s", r, w)
+	}
+	if after := count(); after != before {
+		t.Errorf("probes leaked: %s -> %s", before, after)
+	}
+}
+
+func deniedWith42501(t *testing.T, req domain.RequestDB, s domain.Session, sql string) bool {
+	t.Helper()
+	tx := rtBegin(t, req, s)
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	_, err := tx.Exec(context.Background(), sql)
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "42501"
+}
+
+func TestRealtimeGrants(t *testing.T) {
+	_, req := rtSetup(t, rtConfig())
+	ctx := context.Background()
+	denied := func(s domain.Session, sql string) {
+		t.Helper()
+		if !deniedWith42501(t, req, s, sql) {
+			t.Errorf("%s must get insufficient_privilege: %s", s.Role, sql)
+		}
+	}
+	state := []string{"gateways", "subscriptions", "bindings", "binding_gen", "presence"}
+	for _, tbl := range state {
+		for _, s := range []domain.Session{rtAnon, rtAuthed} {
+			denied(s, "SELECT 1 FROM realtime."+tbl)
+			denied(s, "INSERT INTO realtime."+tbl+" DEFAULT VALUES")
+			denied(s, "UPDATE realtime."+tbl+" SET "+firstColumn(tbl)+" = 'x'")
+			denied(s, "DELETE FROM realtime."+tbl)
+		}
+		tx := rtBegin(t, req, rtService)
+		if _, err := tx.Query(ctx, "SELECT * FROM realtime."+tbl); err != nil {
+			t.Errorf("service_role must read realtime.%s: %v", tbl, err)
+		}
+		_ = tx.Rollback(ctx)
+	}
+	for _, s := range []domain.Session{rtAnon, rtAuthed} {
+		denied(s, "SELECT realtime.maintain()")
+		denied(s, "DELETE FROM realtime.messages")
+		denied(s, "UPDATE realtime.messages SET topic = 'x'")
+		denied(s, "SELECT 1 FROM realtime.messages_"+utcDay(0))
+		denied(s, "INSERT INTO realtime.messages_"+utcDay(0)+" (topic, extension) VALUES ('t', 'broadcast')")
+		for _, col := range []string{"inserted_at", "expires_at", "skip_broadcast", "updated_at"} {
+			denied(s, "INSERT INTO realtime.messages (topic, extension, "+col+") VALUES ('t', 'broadcast', DEFAULT)")
+		}
+	}
+	tx := rtBegin(t, req, rtService)
+	if _, err := tx.Exec(ctx, "SELECT realtime.maintain()"); err != nil {
+		t.Errorf("service_role maintain: %v", err)
+	}
+}
+
+func TestRealtimeGrantCheckDetectsLeak(t *testing.T) {
+	owner, req := rtSetup(t, rtConfig())
+	stmts := []string{"INSERT INTO realtime.gateways DEFAULT VALUES", "UPDATE realtime.gateways SET id = 'x'"}
+	for _, q := range stmts {
+		if !deniedWith42501(t, req, rtAnon, q) {
+			t.Fatalf("baseline must be denied: %s", q)
+		}
+	}
+	if _, err := owner.Exec(context.Background(), "GRANT INSERT, UPDATE ON realtime.gateways TO anon"); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range stmts {
+		if deniedWith42501(t, req, rtAnon, q) {
+			t.Errorf("check must notice a leaked grant: %s", q)
+		}
+	}
+}
+
+func firstColumn(tbl string) string {
+	return map[string]string{"gateways": "id", "subscriptions": "conn_id", "bindings": "conn_id", "binding_gen": "schema_name", "presence": "conn_id"}[tbl]
+}
+
+func TestRealtimeClientInsertColumns(t *testing.T) {
+	_, req := rtSetup(t, rtConfig(domain.RealtimePolicy{Operations: []string{"insert"}, WithCheck: "true"}))
+	ctx := context.Background()
+	tx := rtBegin(t, req, rtAuthed)
+	if _, err := tx.Exec(ctx, `INSERT INTO realtime.messages (id, topic, extension, payload, event, private) VALUES (gen_random_uuid(), 'room:1', 'broadcast', '{}', 'e', true)`); err != nil {
+		t.Errorf("send-shaped insert must work: %v", err)
+	}
+	_ = tx.Rollback(ctx)
+	tx = rtBegin(t, req, rtAuthed)
+	if _, err := tx.Exec(ctx, `INSERT INTO realtime.messages (topic, extension, expires_at) VALUES ('room:1', 'broadcast', 'infinity')`); err == nil {
+		t.Error("clients must not set expires_at")
+	}
+}
+
+func TestHardenSkipsRealtimePolicies(t *testing.T) {
+	owner, _ := rtSetup(t, &domain.Config{Version: 1})
+	ctx := context.Background()
+	cfg := rtConfig(domain.RealtimePolicy{Operations: []string{"select"}, Using: "public.missing_fn()"})
+	if err := app.NewMigrator(owner).Harden(ctx, cfg); err != nil {
+		t.Fatalf("harden must not fail on unmigrated policy: %v", err)
+	}
+	row, err := owner.QueryRow(ctx, `SELECT (SELECT count(*) FROM pg_policies WHERE schemaname='realtime') AS n,
+		(SELECT relrowsecurity FROM pg_class WHERE oid = 'realtime.messages'::regclass) AS rls`)
+	if err != nil || fmt.Sprint(row["n"]) != "0" || row["rls"] != true {
+		t.Errorf("want no policy and RLS on, got %v %v", row, err)
+	}
+}
+
+func TestEnsurePartitionNull(t *testing.T) {
+	owner, _ := rtSetup(t, rtConfig())
+	_, err := owner.Exec(context.Background(), `SELECT realtime._ensure_partition(NULL)`)
+	if err == nil || !strings.Contains(err.Error(), "out of range") {
+		t.Errorf("want out of range error, got %v", err)
+	}
+}
+
+func TestRealtimeProbeRowsNeverReplayable(t *testing.T) {
+	owner, req := rtSetup(t, rtConfig(domain.RealtimePolicy{Operations: []string{"select", "insert"}, Using: "true", WithCheck: "true"}))
+	ctx := context.Background()
+	for name, q := range map[string]string{
+		"read probe":  `SELECT realtime.authorize('room:1', '{broadcast}', '{}')`,
+		"write probe": `SELECT realtime.authorize('room:1', '{}', '{broadcast,presence}')`,
+	} {
+		tx := rtBegin(t, req, rtAuthed)
+		if _, err := tx.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	row, err := owner.QueryRow(ctx, `SELECT count(*) AS total,
+		count(*) FILTER (WHERE COALESCE(expires_at, 'infinity') > timezone('utc', now()) OR NOT skip_broadcast) AS live
+		FROM realtime.messages`)
+	if err != nil || fmt.Sprint(row["total"]) != "3" || fmt.Sprint(row["live"]) != "0" {
+		t.Errorf("committed probe rows must be expired and skip_broadcast, got %v %v", row, err)
+	}
+}
+
+func TestRealtimeClientSendNotSealed(t *testing.T) {
+	owner, req := rtSetup(t, rtConfig(domain.RealtimePolicy{Operations: []string{"insert"}, WithCheck: "true"}))
+	ctx := context.Background()
+	tx := rtBegin(t, req, rtAuthed)
+	if _, err := tx.Exec(ctx, `INSERT INTO realtime.messages (topic, extension, private) VALUES ('room:1', 'broadcast', true)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	row, err := owner.QueryRow(ctx, `SELECT skip_broadcast, expires_at IS NULL AS open FROM realtime.messages`)
+	if err != nil || row["skip_broadcast"] != false || row["open"] != true {
+		t.Errorf("normal sends must stay live, got %v %v", row, err)
+	}
+}
+
+func TestProbeAndEnsurePartitionRejectDirectAPICalls(t *testing.T) {
+	_, req := rtSetup(t, rtConfig(rtAllowInsert))
+	ctx := context.Background()
+	for _, s := range []domain.Session{rtAnon, rtAuthed} {
+		for name, q := range map[string]string{
+			"_probe":            `SELECT realtime._probe('room:1', '{broadcast}')`,
+			"_ensure_partition": `SELECT realtime._ensure_partition()`,
+		} {
+			tx := rtBegin(t, req, s)
+			_, err := tx.Exec(ctx, q)
+			_ = tx.Rollback(ctx)
+			if err == nil || !strings.Contains(err.Error(), "permission denied") {
+				t.Errorf("%s as %s: want permission denied, got %v", name, s.Role, err)
+			}
+		}
+	}
+	tx := rtBegin(t, req, rtAuthed)
+	defer func() { _ = tx.Rollback(ctx) }()
+	for name, q := range map[string]string{
+		"authorize": `SELECT realtime.authorize('room:1', '{broadcast}', '{broadcast}')`,
+		"send":      `SELECT realtime.send('{}'::jsonb, 'e', 'room:1')`,
+	} {
+		if _, err := tx.Exec(ctx, q); err != nil {
+			t.Errorf("%s must keep working through its definer helpers: %v", name, err)
+		}
+	}
+}
