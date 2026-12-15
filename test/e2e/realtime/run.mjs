@@ -35,6 +35,7 @@ for (const c of cases) {
     failed++
     console.error(`  FAIL ${c.name} (${((Date.now() - started) / 1000).toFixed(1)}s)\n${err?.stack || err}`)
     for (const [name, p] of stack?.procs ?? []) console.error(`--- ${name} log tail\n${p.log.slice(-12).join('\n')}`)
+    if (stack) console.error(`--- front ws log tail\n${stack.front.log.filter((e) => e.kind === 'ws').slice(-12).map((e) => JSON.stringify(e)).join('\n')}`)
   } finally {
     await stack?.stop().catch((e) => console.error('stop:', e.message))
     killAll()

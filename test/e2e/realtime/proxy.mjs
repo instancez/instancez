@@ -34,7 +34,7 @@ export async function startProxy({ targets, wsTargets, route, wsHash = false, co
     const chunks = []
     for await (const c of req) chunks.push(c)
     const body = Buffer.concat(chunks)
-    const entry = { kind: 'http', host: hostOf(req), method: req.method, path: req.url }
+    const entry = { at: new Date().toISOString(), kind: 'http', host: hostOf(req), method: req.method, path: req.url }
     proxy.log.push(entry)
     if (proxy.coldStartMs && (!coldOnlyPath || req.url.startsWith(coldOnlyPath))) {
       if (!proxy.coldUntil) proxy.coldUntil = Date.now() + proxy.coldStartMs
@@ -63,7 +63,7 @@ export async function startProxy({ targets, wsTargets, route, wsHash = false, co
   })
 
   server.on('upgrade', (req, socket, head) => {
-    proxy.log.push({ kind: 'ws', host: hostOf(req), path: req.url })
+    proxy.log.push({ at: new Date().toISOString(), kind: 'ws', host: hostOf(req), path: req.url })
     const list = pool(req, true)
     if (!list.length) return socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n')
     const raw = `${req.method} ${req.url} HTTP/1.1\r\n` + req.rawHeaders.reduce((s, v, i) => s + (i % 2 ? `: ${v}\r\n` : v), '') + '\r\n'

@@ -367,6 +367,7 @@ func TestGrantExpiryTimerSendsSystemAndClose(t *testing.T) {
 	e.clk.Advance(29 * time.Second)
 	c.heartbeat("a")
 	e.clk.Advance(2 * time.Second)
+	conn.nudge()
 	if got := c.recv(); got != `["1",null,"realtime:room","system",{"extension":"system","status":"error","message":"Token has expired 0 seconds ago","channel":"room"}]` {
 		t.Errorf("system: %s", got)
 	}
@@ -1095,6 +1096,7 @@ func TestHangingHostDoesNotStallOtherHostLeases(t *testing.T) {
 			_, busy := e.hub.leasing.Load("fast.example.com")
 			return !busy && up.count("fast.example.com") == int64(i+1)
 		})
+		eventually(t, "slow host call started", func() bool { return up.count("slow.example.com") == 1 })
 	}
 	if n := up.count("slow.example.com"); n != 1 {
 		t.Errorf("a host with a call in flight must not get a second one: %d", n)

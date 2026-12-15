@@ -209,7 +209,7 @@ export const cases = [
       await waitFor(async () => metric(await stack.metrics('gw0'), 'instancez_realtime_rate_limited_total', 'kind="queue"') > 0, 'rate_limited_total{kind="queue"} > 0', 30000)
       const m = await stack.metrics('gw0')
       assert(metric(m, 'instancez_realtime_messages_dropped_total', 'reason="queue_full"') >= 1, 'queue_full counted')
-      assert(metric(m, 'instancez_realtime_disconnects_total', 'reason="limit"') >= 1, 'abusive socket closed with reason limit')
+      await waitFor(async () => metric(await stack.metrics('gw0'), 'instancez_realtime_disconnects_total', 'reason="limit"') >= 1, 'abusive socket closed with reason limit', 10000)
       assertEq((await fetch(`${gwUrl(stack)}/live`)).status, 200, 'gateway survives the burst')
       await waitFor(async () => (await rowCount(stack, `topic = 'realtime:flood'`)) === 0, 'flooding socket rows removed', 15000)
       await subscribe(stack, 'after-burst')
