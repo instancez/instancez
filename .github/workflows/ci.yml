@@ -225,6 +225,8 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: '22'
+          # Node 22.23.5 never fires WebSocket close after a failed handshake, so clients never reconnect.
+          check-latest: true
           cache: npm
           cache-dependency-path: test/e2e/realtime/package-lock.json
       - run: go build -o inz ./cmd/inz

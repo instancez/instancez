@@ -234,7 +234,7 @@ export async function newClient(stack, { vsn, accessToken, gateway, key = PUBLIS
   }
   const c = createClient(stack.url, key, {
     auth: { persistSession: false, autoRefreshToken: false },
-    realtime: { params, logger, reconnectAfterMs: (tries) => { logger('transport', `reconnect try ${tries}`); return [1000, 2000, 5000, 10000][tries - 1] ?? 10000 }, ...(vsn ? { vsn } : {}) },
+    realtime: { params, logger, ...(vsn ? { vsn } : {}) },
     ...(accessToken ? { accessToken } : {}),
   })
   stack.clients.push(c)

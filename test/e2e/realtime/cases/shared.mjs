@@ -173,15 +173,14 @@ export const cases = [
       await stack.kill('serve0')
       const blocked = join(c2, 'down-2b')
       await waitFor(() => unableToConnect(blocked), () => `UnableToConnectToProject (saw ${blocked.statuses} ${blocked.errors})`, 20000)
-      const freshClient = await newClient(stack)
-      const fresh = join(freshClient, 'down-3')
+      const fresh = join(await newClient(stack), 'down-3')
       await waitFor(() => fresh.has('CHANNEL_ERROR') || fresh.has('TIMED_OUT'), 'fresh socket refused while serve is down', 20000)
       assertEq((await fetch(`${gwUrl(stack)}/live`)).status, 200, 'gateway alive')
       assertEq((await fetch(`${gwUrl(stack)}/ready`)).status, 200, 'gateway ready')
       assertEq(c1.seen.last(), 'SUBSCRIBED', 'open socket survives serve outage')
       await stack.restart('serve0')
       await blocked.waitFor('SUBSCRIBED', 45000)
-      await waitFor(() => fresh.has('SUBSCRIBED'), () => `fresh SUBSCRIBED (saw ${fresh.statuses}; socket ${freshClient.realtime.connectionState()}; channel ${fresh.ch.state})`, 45000)
+      await fresh.waitFor('SUBSCRIBED', 45000)
     },
   },
 
