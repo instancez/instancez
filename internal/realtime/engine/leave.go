@@ -92,11 +92,14 @@ func (e *Engine) dropConn(ctx context.Context, callerGW, conn, host, reason stri
 }
 
 // dropConns deletes every row of the given conns in one topic-locked tx and tells their peers.
+// The tx has dropBudget; the leaves get their own budget so a slow tx cannot cut delivery short.
 func (e *Engine) dropConns(ctx context.Context, conns []string) error {
 	if len(conns) == 0 {
 		return nil
 	}
-	rows, err := e.query(ctx, sqlConnsTopics, conns)
+	txCtx, cancel := context.WithTimeout(ctx, dropBudget)
+	defer cancel()
+	rows, err := e.query(txCtx, sqlConnsTopics, conns)
 	if err != nil || len(rows) == 0 {
 		return err
 	}
@@ -114,16 +117,18 @@ func (e *Engine) dropConns(ctx context.Context, conns []string) error {
 		outs    []realtime.Outbound
 		changes []fanoutChange
 	)
-	err = e.WithTopicLock(ctx, keys, func(tx domain.Tx) error {
+	err = e.WithTopicLock(txCtx, keys, func(tx domain.Tx) error {
 		var err error
-		outs, changes, err = e.dropPairsTx(ctx, tx, pc, pt, keys)
+		outs, changes, err = e.dropPairsTx(txCtx, tx, pc, pt, keys)
 		return err
 	})
 	if err != nil {
 		return err
 	}
-	e.sendFanout(ctx, "", changes)
-	e.deliver(ctx, outs)
+	sendCtx, cancelSend := context.WithTimeout(ctx, dropDeliverBudget)
+	defer cancelSend()
+	e.sendFanout(sendCtx, "", changes)
+	e.deliver(sendCtx, outs)
 	e.d.Logger.Info("disconnect", "host", hostOf(ctx), "reason", "unknown_conn", "conns", len(conns), "channels", len(pc))
 	return nil
 }

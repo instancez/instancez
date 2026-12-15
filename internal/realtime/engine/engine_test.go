@@ -143,10 +143,14 @@ type fakeSender struct {
 	maxSeen int
 	hold    time.Duration
 	onSend  func()
+	left    []time.Duration
 }
 
-func (s *fakeSender) Send(_ context.Context, url string, b realtime.Batch) (realtime.SendResp, error) {
+func (s *fakeSender) Send(ctx context.Context, url string, b realtime.Batch) (realtime.SendResp, error) {
 	s.mu.Lock()
+	if d, ok := ctx.Deadline(); ok {
+		s.left = append(s.left, time.Until(d))
+	}
 	s.active++
 	s.maxSeen = max(s.maxSeen, s.active)
 	s.mu.Unlock()
