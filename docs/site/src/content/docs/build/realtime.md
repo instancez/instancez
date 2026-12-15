@@ -275,6 +275,10 @@ Route `/realtime/v1/websocket` on your public host to the gateway and everything
 
 Fast-path broadcasts stay inside the gateway. Joins, presence and stored messages call serve. `inz doctor` reports a missing secret when several in-process gateways are live. See [Kubernetes](/deploy/kubernetes/#realtime-gateway) for the Helm chart.
 
+## Troubleshooting
+
+- **A Node.js client never reconnects after an outage.** On some Node 22 releases (seen on 22.23.5), the built-in `WebSocket` reports `error` but never `close` when the upgrade fails, so supabase-js never schedules a reconnect. Upgrade to Node 22.24 or later.
+
 ## Non-goals
 
 - No CRDT presence across regions and no presence history.
