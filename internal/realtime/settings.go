@@ -1,0 +1,59 @@
+package realtime
+
+import (
+	"fmt"
+	"strconv"
+	"time"
+)
+
+const defaultDBPoolMax = 8
+
+// Settings are the operator knobs read from INSTANCEZ_REALTIME_* env.
+type Settings struct {
+	Enabled   bool
+	Caps      Caps
+	DBPoolMax int
+}
+
+func SettingsFromEnv(getenv func(string) string) (Settings, error) {
+	s := Settings{Enabled: true}
+	if v := getenv("INSTANCEZ_REALTIME_ENABLED"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return Settings{}, fmt.Errorf("INSTANCEZ_REALTIME_ENABLED: want true or false, got %q", v)
+		}
+		s.Enabled = b
+	}
+	var err error
+	if s.Caps, err = CapsFromEnv(getenv); err != nil {
+		return Settings{}, err
+	}
+	if s.DBPoolMax, err = envInt(getenv, "INSTANCEZ_REALTIME_DB_POOL_MAX", defaultDBPoolMax, 1); err != nil {
+		return Settings{}, err
+	}
+	return s, nil
+}
+
+func envInt(getenv func(string) string, name string, def, min int) (int, error) {
+	v := getenv(name)
+	if v == "" {
+		return def, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < min {
+		return 0, fmt.Errorf("%s: want an integer >= %d, got %q", name, min, v)
+	}
+	return n, nil
+}
+
+func envDur(getenv func(string) string, name string, def, min time.Duration) (time.Duration, error) {
+	v := getenv(name)
+	if v == "" {
+		return def, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < min {
+		return 0, fmt.Errorf("%s: want a duration >= %s such as 30s, got %q", name, min, v)
+	}
+	return d, nil
+}

@@ -50,6 +50,25 @@ func NewRequest(ctx context.Context, databaseURL string, poolCfg domain.PoolConf
 	return domain.RequestDB{Database: db}, nil
 }
 
+// NewRealtime opens a lazy, separately sized pool with the same connection settings and roles as base.
+func NewRealtime(ctx context.Context, base domain.RequestDB, maxConns int) (domain.RequestDB, error) {
+	b, ok := base.Database.(*DB)
+	if !ok || b.roles == nil {
+		return domain.RequestDB{}, fmt.Errorf("realtime pool: base must be a postgres request pool")
+	}
+	if maxConns < 1 {
+		return domain.RequestDB{}, fmt.Errorf("realtime pool: max conns must be >= 1, got %d", maxConns)
+	}
+	cfg := b.pool.Config()
+	cfg.MaxConns = int32(maxConns)
+	cfg.MinConns = 0
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return domain.RequestDB{}, &domain.DatabaseError{Op: "connect", Err: err}
+	}
+	return domain.RequestDB{Database: &DB{pool: pool, roles: b.roles}}, nil
+}
+
 // New creates a new DB from a Postgres connection URL and pool config.
 // Most callers should use NewOwner or NewRequest instead.
 func New(ctx context.Context, databaseURL string, poolCfg domain.PoolConfig) (*DB, error) {

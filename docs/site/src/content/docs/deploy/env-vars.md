@@ -142,8 +142,13 @@ Read by `inz serve` and `inz dev`. See [Realtime](/build/realtime/) for how the 
 | `INSTANCEZ_REALTIME_CAP_MESSAGES_PER_SECOND` | unset | Ceiling on `realtime.limits.messages_per_second`. |
 | `INSTANCEZ_REALTIME_CAP_MAX_PAYLOAD` | unset | Ceiling on `realtime.limits.max_payload`, in bytes. |
 | `INSTANCEZ_REALTIME_CAP_CHANNELS_PER_CONNECTION` | unset | Ceiling on `realtime.limits.channels_per_connection`. |
+| `INSTANCEZ_REALTIME_DB_POOL_MAX` | `8` | Most database connections realtime holds per serve replica, on its own pool. Minimum 1. The pool opens on first use. |
 
 A cap lowers a YAML limit that is higher. `0` or unset means no cap. A value that is not a non-negative integer stops startup.
+
+### Connection math
+
+Each serve replica holds up to `database.pool.max` (default 20, lowered by `INSTANCEZ_DB_POOL_MAX`) plus `INSTANCEZ_REALTIME_DB_POOL_MAX` (default 8). The realtime pool is opened only when realtime is used and idle-closed after `database.pool.idle_timeout`. The owner pool adds up to 2 more, idle-closed after 10s. So N replicas hold up to N × 30 connections at the defaults. `inz gateway` holds none. If your host caps connections, budget both pools.
 
 ## Realtime gateway
 

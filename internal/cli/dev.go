@@ -21,6 +21,7 @@ import (
 	"github.com/instancez/instancez/internal/cli/preflight"
 	"github.com/instancez/instancez/internal/config"
 	"github.com/instancez/instancez/internal/domain"
+	"github.com/instancez/instancez/internal/realtime"
 	"github.com/instancez/instancez/internal/telemetry"
 	"github.com/spf13/cobra"
 )
@@ -145,6 +146,10 @@ func runDev(opts devOptions) error {
 	banner := newDevBanner(embeddedSuperuserDSN, cfg, opts)
 
 	ctx := context.Background()
+	rtSettings, err := realtime.SettingsFromEnv(os.Getenv)
+	if err != nil {
+		return err
+	}
 	ownerDB, authDB, roles, err := dbConnections(ctx, cfg.Database.Pool, embeddedSuperuserDSN)
 	if err != nil {
 		return fmt.Errorf("database: %w", err)
@@ -206,10 +211,11 @@ func runDev(opts devOptions) error {
 		}
 		return engine.Config()
 	}
-	realtimeDeps, err := instancezhttp.NewRealtimeFromEnv(ctx, os.Getenv, authDB, km, liveCfg, logger)
+	realtimeDeps, closeRT, err := newRealtime(ctx, rtSettings, authDB, km, liveCfg, logger)
 	if err != nil {
 		return err
 	}
+	defer closeRT()
 	httpServer := instancezhttp.NewServer(instancezhttp.ServerDeps{
 		Config:          cfg,
 		DB:              authDB,

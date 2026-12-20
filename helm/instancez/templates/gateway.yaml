@@ -41,6 +41,10 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.realtime.gateway.secretRef }}
                   key: masterSecret
+            {{- range $name, $value := .Values.realtime.gateway.env }}
+            - name: {{ $name }}
+              value: {{ $value | quote }}
+            {{- end }}
           ports:
             - name: http
               containerPort: 4001

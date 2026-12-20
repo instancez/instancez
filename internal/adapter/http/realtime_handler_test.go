@@ -47,7 +47,7 @@ func newRTEnv(t *testing.T, env map[string]string, tweak ...func(*domain.Config)
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	db := domain.RequestDB{Database: &stubDB{}}
-	rd, err := NewRealtimeFromEnv(context.Background(), func(k string) string { return env[k] }, db, stubKeys(t), func() *domain.Config { return cfg }, logger)
+	rd, err := newRTFromEnv(func(k string) string { return env[k] }, db, stubKeys(t), func() *domain.Config { return cfg }, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestRealtimeEnabledFalse(t *testing.T) {
 }
 
 func TestRealtimeEnabledInvalidValue(t *testing.T) {
-	_, err := NewRealtimeFromEnv(context.Background(), func(k string) string {
+	_, err := newRTFromEnv(func(k string) string {
 		return map[string]string{"INSTANCEZ_REALTIME_ENABLED": "maybe"}[k]
 	}, domain.RequestDB{}, nil, nil, nil)
 	if err == nil {
@@ -145,7 +145,7 @@ func TestGatewayURLDisablesInProcess(t *testing.T) {
 }
 
 func TestGatewayURLInvalid(t *testing.T) {
-	_, err := NewRealtimeFromEnv(context.Background(), func(k string) string {
+	_, err := newRTFromEnv(func(k string) string {
 		return map[string]string{"INSTANCEZ_REALTIME_GATEWAY_URL": "gw:4001"}[k]
 	}, domain.RequestDB{}, nil, nil, nil)
 	if err == nil {
@@ -155,7 +155,7 @@ func TestGatewayURLInvalid(t *testing.T) {
 
 func TestGatewayURLWithoutSecretFailsBoot(t *testing.T) {
 	for _, secret := range []string{"", "   "} {
-		_, err := NewRealtimeFromEnv(context.Background(), func(k string) string {
+		_, err := newRTFromEnv(func(k string) string {
 			return map[string]string{"INSTANCEZ_REALTIME_GATEWAY_URL": "http://gw.internal:4001", "INSTANCEZ_REALTIME_GATEWAY_SECRET": secret}[k]
 		}, domain.RequestDB{}, nil, func() *domain.Config { return nil }, nil)
 		if err == nil || !strings.Contains(err.Error(), "INSTANCEZ_REALTIME_GATEWAY_SECRET") {
@@ -459,4 +459,12 @@ func TestRespondEngineErrorStillWarns(t *testing.T) {
 	if code != http.StatusInternalServerError || !strings.Contains(logs, "level=WARN") {
 		t.Fatalf("code=%d logs=%s", code, logs)
 	}
+}
+
+func newRTFromEnv(getenv func(string) string, db domain.RequestDB, keys *app.JWTKeyManager, cfg func() *domain.Config, logger *slog.Logger) (*RealtimeDeps, error) {
+	rs, err := realtime.SettingsFromEnv(getenv)
+	if err != nil {
+		return nil, err
+	}
+	return NewRealtimeFromEnv(context.Background(), getenv, rs, db, keys, cfg, logger)
 }

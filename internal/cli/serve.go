@@ -17,6 +17,7 @@ import (
 	"github.com/instancez/instancez/internal/cli/preflight"
 	"github.com/instancez/instancez/internal/config"
 	"github.com/instancez/instancez/internal/domain"
+	"github.com/instancez/instancez/internal/realtime"
 	"github.com/spf13/cobra"
 )
 
@@ -165,6 +166,10 @@ func runServe(opts serveOptions) error {
 		"dashboard", opts.dashboard.String())
 
 	// Connect to database (owner + authenticator pools).
+	rtSettings, err := realtime.SettingsFromEnv(os.Getenv)
+	if err != nil {
+		return err
+	}
 	ownerDB, authDB, roles, err := dbConnections(ctx, cfg.Database.Pool, "")
 	if err != nil {
 		return fmt.Errorf("database: %w", err)
@@ -241,10 +246,11 @@ func runServe(opts serveOptions) error {
 		}
 		return engine.Config()
 	}
-	realtimeDeps, err := instancezhttp.NewRealtimeFromEnv(ctx, os.Getenv, authDB, km, liveCfg, logger)
+	realtimeDeps, closeRT, err := newRealtime(ctx, rtSettings, authDB, km, liveCfg, logger)
 	if err != nil {
 		return err
 	}
+	defer closeRT()
 	httpServer := instancezhttp.NewServer(instancezhttp.ServerDeps{
 		Config:          cfg,
 		DB:              authDB,

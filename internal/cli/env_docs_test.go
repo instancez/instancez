@@ -29,6 +29,7 @@ func TestEnvDocsMatchCode(t *testing.T) {
 		"internal/cli/gateway.go",
 		"internal/adapter/http/realtime_handler.go",
 		"internal/realtime/limits.go",
+		"internal/realtime/settings.go",
 	} {
 		for n := range envNames(t, filepath.Join(root, f)) {
 			code[n] = true

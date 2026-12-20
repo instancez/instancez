@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 
+	"github.com/instancez/instancez/internal/adapter/postgres"
 	"github.com/instancez/instancez/internal/app"
 	"github.com/instancez/instancez/internal/domain"
 	"github.com/instancez/instancez/internal/realtime"
@@ -39,7 +41,7 @@ func startReplica(t *testing.T, owner domain.OwnerDB, req domain.RequestDB, km *
 		"INSTANCEZ_REALTIME_ADVERTISE_URL":  "http://" + ts.Listener.Addr().String(),
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	rd, err := NewRealtimeFromEnv(context.Background(), func(k string) string { return env[k] }, req, km, func() *domain.Config { return cfg }, logger)
+	rd, err := newRTFromEnv(func(k string) string { return env[k] }, req, km, func() *domain.Config { return cfg }, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,4 +132,104 @@ func TestTwoServeReplicasInProcessCrossDelivery(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRealtimeAndRESTPoolsDoNotStarve(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Setenv("INSTANCEZ_PUBLISHABLE_KEY", "inz_publishable_rttest")
+	t.Setenv("INSTANCEZ_SECRET_KEY", "inz_secret_starve")
+	ctx := context.Background()
+	owner, base := dbboot.StartContainer(t)
+	public := true
+	cfg := &domain.Config{Version: 1, Auth: &domain.Auth{}, Realtime: &domain.Realtime{PublicChannels: &public},
+		Tables: map[string]domain.Table{"items": {Fields: []domain.Field{{Name: "id", Type: "bigserial", PrimaryKey: true}}}}}
+	if err := app.NewMigrator(owner).Apply(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	restDB, err := postgres.NewRealtime(ctx, base, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rtDB, err := postgres.NewRealtime(ctx, base, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = restDB.Close(); _ = rtDB.Close() })
+
+	km := stubKeys(t)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	ts := httptest.NewUnstartedServer(nil)
+	env := map[string]string{"INSTANCEZ_REALTIME_ADVERTISE_URL": "http://" + ts.Listener.Addr().String()}
+	rd, err := newRTFromEnv(func(k string) string { return env[k] }, rtDB, km, func() *domain.Config { return cfg }, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(ServerDeps{Config: cfg, DB: restDB, OwnerDB: owner, Logger: logger, DevMode: true, JWTKeys: km, Realtime: rd})
+	ts.Config.Handler = srv.Handler()
+	ts.Start()
+	srv.beginLeases()
+	t.Cleanup(func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(sctx)
+		ts.Close()
+	})
+
+	hold := func(db domain.RequestDB) (release func()) {
+		var txs []domain.Tx
+		for range 2 {
+			tx, err := db.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec(ctx, "select 1"); err != nil {
+				t.Fatal(err)
+			}
+			txs = append(txs, tx)
+		}
+		release = func() {
+			for _, tx := range txs {
+				_ = tx.Rollback(ctx)
+			}
+		}
+		t.Cleanup(release)
+		return release
+	}
+	rest := func() int {
+		req, _ := http.NewRequest(http.MethodGet, ts.URL+"/rest/v1/items", nil)
+		req.Header.Set("apikey", "inz_secret_starve")
+		cl := &http.Client{Timeout: time.Second}
+		resp, err := cl.Do(req)
+		if err != nil {
+			t.Fatalf("rest: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		return resp.StatusCode
+	}
+	join := func() {
+		ws, _, err := dialWS(t, ts, "app.test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = ws.CloseNow() }()
+		jctx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		if err := ws.Write(jctx, websocket.MessageText, []byte(`{"topic":"realtime:room","event":"phx_join","payload":{"config":{}},"ref":"1","join_ref":"1"}`)); err != nil {
+			t.Fatal(err)
+		}
+		if _, msg, err := ws.Read(jctx); err != nil || !strings.Contains(string(msg), `"status":"ok"`) {
+			t.Fatalf("join: %s err %v", msg, err)
+		}
+	}
+
+	if c := rest(); c != 200 {
+		t.Fatalf("baseline rest = %d", c)
+	}
+	release := hold(rtDB)
+	if c := rest(); c != 200 {
+		t.Fatalf("rest with realtime pool exhausted = %d", c)
+	}
+	release()
+	hold(restDB)
+	join()
 }

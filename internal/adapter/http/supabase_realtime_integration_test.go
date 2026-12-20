@@ -242,7 +242,11 @@ func (be *rtBackend) serve(t *testing.T, env map[string]string) string {
 	ts := httptest.NewUnstartedServer(nil)
 	env["INSTANCEZ_REALTIME_ADVERTISE_URL"] = "http://" + ts.Listener.Addr().String()
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	rd, err := instancezhttp.NewRealtimeFromEnv(context.Background(), func(k string) string { return env[k] }, be.req, be.keys, func() *domain.Config { return be.cfg }, logger)
+	rs, err := realtime.SettingsFromEnv(func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	rd, err := instancezhttp.NewRealtimeFromEnv(context.Background(), func(k string) string { return env[k] }, rs, be.req, be.keys, func() *domain.Config { return be.cfg }, logger)
 	if err != nil {
 		t.Fatal(err)
 	}

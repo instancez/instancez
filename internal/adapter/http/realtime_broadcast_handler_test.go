@@ -96,7 +96,7 @@ func newBcEnv(t *testing.T, o bcOpts) *bcEnv {
 	}
 	db := domain.RequestDB{Database: &stubDB{beginFn: func(context.Context) (domain.Tx, error) { return tx, nil }}}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	rd, err := NewRealtimeFromEnv(context.Background(), func(string) string { return "" }, db, e.km, func() *domain.Config { return cfg }, logger)
+	rd, err := newRTFromEnv(func(string) string { return "" }, db, e.km, func() *domain.Config { return cfg }, logger)
 	if err != nil {
 		t.Fatal(err)
 	}

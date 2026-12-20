@@ -45,7 +45,7 @@ func startBcLive(t *testing.T, public bool) *bcLive {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	ts := httptest.NewUnstartedServer(nil)
 	env := map[string]string{"INSTANCEZ_REALTIME_ADVERTISE_URL": "http://" + ts.Listener.Addr().String()}
-	rd, err := NewRealtimeFromEnv(context.Background(), func(k string) string { return env[k] }, req, km, func() *domain.Config { return cfg }, logger)
+	rd, err := newRTFromEnv(func(k string) string { return env[k] }, req, km, func() *domain.Config { return cfg }, logger)
 	if err != nil {
 		t.Fatal(err)
 	}

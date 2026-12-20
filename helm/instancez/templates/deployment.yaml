@@ -57,6 +57,10 @@ spec:
                   name: {{ .Values.realtime.gateway.secretRef }}
                   key: serveSecret
             {{- end }}
+            {{- range $name, $value := .Values.realtime.env }}
+            - name: {{ $name }}
+              value: {{ $value | quote }}
+            {{- end }}
           ports:
             - name: http
               containerPort: 8080

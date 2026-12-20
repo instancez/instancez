@@ -14,6 +14,7 @@ All notable changes to instancez are recorded here. The format follows [Keep a C
 - Dashboard: a Realtime switch on each table turns postgres_changes on or off (writes realtime: true).
 - `inz vet` realtime rules: `realtime-no-pk`, `realtime-rls-disabled`, `realtime-old-full-rls` and `realtime-policy-always-true`.
 - `inz doctor` checks the realtime setup, including that a gateway URL comes with a gateway secret.
+- Realtime uses its own database pool (`INSTANCEZ_REALTIME_DB_POOL_MAX`, default 8, opened on first use), so realtime load no longer starves REST and vice versa.
 - Metric `instancez_realtime_drain_errors_total` counts realtime capture drains that failed and were skipped.
 
 ### Changed

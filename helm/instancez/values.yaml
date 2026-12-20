@@ -49,8 +49,14 @@ externalPostgres:
 # gateway.enabled adds a separate inz gateway Deployment that holds the sockets.
 realtime:
   enabled: true
+  # Extra env for the serve Deployment, as NAME: value. For example:
+  # env:
+  #   INSTANCEZ_REALTIME_DB_POOL_MAX: "8"
+  env: {}
   gateway:
     enabled: false
+    # Extra env for the gateway Deployment, as NAME: value.
+    env: {}
     replicas: 1
     # Existing Secret with keys masterSecret (gateway) and serveSecret (serve).
     # serveSecret is the output of: inz gateway secret --host <ingress.host>

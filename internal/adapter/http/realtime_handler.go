@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -51,21 +50,9 @@ func (r *RealtimeDeps) maybeSweep(ctx context.Context) {
 }
 
 // NewRealtimeFromEnv reads the INSTANCEZ_REALTIME_* env and builds the engine and, when no remote gateway is declared, the in-process hub.
-func NewRealtimeFromEnv(_ context.Context, getenv func(string) string, db domain.RequestDB, keys *app.JWTKeyManager, cfg func() *domain.Config, logger *slog.Logger) (*RealtimeDeps, error) {
-	enabled := true
-	if v := getenv("INSTANCEZ_REALTIME_ENABLED"); v != "" {
-		b, err := strconv.ParseBool(v)
-		if err != nil {
-			return nil, fmt.Errorf("INSTANCEZ_REALTIME_ENABLED: want true or false, got %q", v)
-		}
-		enabled = b
-	}
-	if !enabled {
+func NewRealtimeFromEnv(_ context.Context, getenv func(string) string, rs realtime.Settings, db domain.RequestDB, keys *app.JWTKeyManager, cfg func() *domain.Config, logger *slog.Logger) (*RealtimeDeps, error) {
+	if !rs.Enabled {
 		return &RealtimeDeps{}, nil
-	}
-	caps, err := realtime.CapsFromEnv(getenv)
-	if err != nil {
-		return nil, err
 	}
 	rd := &RealtimeDeps{
 		Enabled:        true,
@@ -85,7 +72,7 @@ func NewRealtimeFromEnv(_ context.Context, getenv func(string) string, db domain
 		logger = slog.Default()
 	}
 	deps := engine.Deps{
-		DB: db, Keys: keys, Config: cfg, Caps: caps, Logger: logger, Metrics: realtime.Default,
+		DB: db, Keys: keys, Config: cfg, Caps: rs.Caps, Logger: logger, Metrics: realtime.Default,
 		Remote: remoteSender(rd.Secret, logger),
 	}
 	if gatewayURL != "" {
