@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -331,14 +332,13 @@ func TestAsyncDispatchSameFirstTableKeepsOrder(t *testing.T) {
 }
 
 func TestCloseReleasesBlockedEnqueuerAndHonoursCtx(t *testing.T) {
-	block := make(chan struct{})
+	block, inline := make(chan struct{}), make(chan struct{})
 	defer close(block)
-	a := NewAsyncDispatcher(blockingDispatcher{block}, nil, 1, 1, time.Second, slog.New(slog.NewTextHandler(io.Discard, nil)), realtime.NewMetrics())
+	a := NewAsyncDispatcher(blockingDispatcher{block, inline, new(atomic.Int32)}, nil, 1, 1, time.Second, slog.New(slog.NewTextHandler(io.Discard, nil)), realtime.NewMetrics())
 	row := []domain.Captured{{Seq: 1, Kind: 'I', Table: "t"}}
 	a.Dispatch(context.Background(), row, nil)
 	a.Dispatch(context.Background(), row, nil)
-	returned := make(chan struct{})
-	go func() { a.Dispatch(context.Background(), row, nil); close(returned) }()
+	go func() { a.Dispatch(context.Background(), row, nil) }()
 	time.Sleep(50 * time.Millisecond)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
@@ -347,12 +347,21 @@ func TestCloseReleasesBlockedEnqueuerAndHonoursCtx(t *testing.T) {
 		t.Fatalf("Close = %v, want deadline exceeded", err)
 	}
 	select {
-	case <-returned:
+	case <-inline:
 	case <-time.After(time.Second):
-		t.Fatal("blocked enqueuer was not released by Close")
+		t.Fatal("blocked enqueuer was not released to dispatch inline")
 	}
 }
 
-type blockingDispatcher struct{ block chan struct{} }
+// the worker takes the first call; the second is the released enqueuer dispatching inline.
+type blockingDispatcher struct {
+	block, inline chan struct{}
+	calls         *atomic.Int32
+}
 
-func (b blockingDispatcher) Dispatch(context.Context, []domain.Captured, []domain.Gen) { <-b.block }
+func (b blockingDispatcher) Dispatch(context.Context, []domain.Captured, []domain.Gen) {
+	if b.calls.Add(1) == 2 {
+		close(b.inline)
+	}
+	<-b.block
+}

@@ -55,38 +55,42 @@ func NewAsyncDispatcher(next domain.Dispatcher, after func(context.Context), wor
 	return a
 }
 
-// Dispatch enqueues the job; a full shard blocks until ctx ends, then drops. After Close it runs inline.
+// Dispatch enqueues the job; a full shard blocks until ctx ends, then drops. After Close, or when Close interrupts the wait, it runs inline.
 func (a *AsyncDispatcher) Dispatch(ctx context.Context, rows []domain.Captured, gens []domain.Gen) {
 	if len(rows) == 0 {
 		return
 	}
+	if !a.enqueue(ctx, rows, gens) {
+		a.next.Dispatch(ctx, rows, gens)
+	}
+}
+
+// enqueue reports false when the caller must dispatch inline.
+func (a *AsyncDispatcher) enqueue(ctx context.Context, rows []domain.Captured, gens []domain.Gen) bool {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	if a.closed {
-		a.next.Dispatch(ctx, rows, gens)
-		return
+		return false
 	}
 	job := asyncJob{ctx: context.WithoutCancel(ctx), rows: rows, gens: gens}
 	shard := a.shards[shardOf(rows, len(a.shards))]
 	a.metrics.Gauge("instancez_realtime_dispatch_queued", 1)
 	select {
 	case shard <- job:
-		return
+		return true
 	default:
 	}
 	select {
 	case shard <- job:
 	case <-ctx.Done():
-		a.dropJob(len(rows))
+		a.metrics.Gauge("instancez_realtime_dispatch_queued", -1)
+		a.metrics.Inc("instancez_realtime_dispatch_dropped_total")
+		a.warnDropped(len(rows))
 	case <-a.quit:
-		a.dropJob(len(rows))
+		a.metrics.Gauge("instancez_realtime_dispatch_queued", -1)
+		return false
 	}
-}
-
-func (a *AsyncDispatcher) dropJob(rows int) {
-	a.metrics.Gauge("instancez_realtime_dispatch_queued", -1)
-	a.metrics.Inc("instancez_realtime_dispatch_dropped_total")
-	a.warnDropped(rows)
+	return true
 }
 
 // Close stops intake (releasing blocked enqueuers, which drop), lets the workers drain the queues, and waits for them or ctx.
