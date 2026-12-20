@@ -88,7 +88,7 @@ func realtimeCommit(c *gin.Context, ctx context.Context, tx domain.Tx, prefer st
 		warnNoDrainer()
 		return finishTx(c, tx, ctx, prefer)
 	}
-	rows, gens, err := drainer.DrainCapture(ctx)
+	rows, gens, err := drainer.DrainCommit(ctx)
 	var skipped *domain.DrainSkipped
 	if errors.As(err, &skipped) {
 		slog.Warn("realtime drain failed, committing the write without dispatch", "err", skipped.Err)
@@ -96,10 +96,6 @@ func realtimeCommit(c *gin.Context, ctx context.Context, tx domain.Tx, prefer st
 		rows, gens, err = nil, nil, nil
 	}
 	if err != nil {
-		problemJSON(c, 500, "internal", "Transaction commit failed")
-		return false
-	}
-	if err := tx.Commit(ctx); err != nil {
 		problemJSON(c, 500, "internal", "Transaction commit failed")
 		return false
 	}

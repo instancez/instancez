@@ -308,12 +308,9 @@ func TestPgBouncerTransactionPoolingCapture(t *testing.T) {
 		if _, err := tx.Exec(ctx, `INSERT INTO items(body) VALUES ('x'),('y')`); err != nil {
 			t.Fatal(err)
 		}
-		rows, _, err := tx.(domain.CaptureDrainer).DrainCapture(ctx)
+		rows, _, err := tx.(domain.CaptureDrainer).DrainCommit(ctx)
 		if err != nil || len(rows) != 2 {
 			t.Fatalf("iteration %d: rows=%d err=%v", i, len(rows), err)
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatal(err)
 		}
 	}
 	stop()

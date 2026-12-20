@@ -203,9 +203,10 @@ type Dispatcher interface {
 	Dispatch(ctx context.Context, rows []Captured, gens []Gen)
 }
 
-// CaptureDrainer is implemented by transactions that can drain the capture buffer in one round trip.
+// CaptureDrainer is implemented by transactions that drain the capture buffer and commit in one round trip.
+// A nil error means committed with rows, *DrainSkipped committed without rows, any other error not committed; the tx is finished in every case.
 type CaptureDrainer interface {
-	DrainCapture(ctx context.Context) ([]Captured, []Gen, error)
+	DrainCommit(ctx context.Context) ([]Captured, []Gen, error)
 }
 
 // SessionStmt is one statement to run under its own session.

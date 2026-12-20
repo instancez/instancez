@@ -14,17 +14,16 @@ import (
 
 type fakeTx struct {
 	domain.Tx
-	log       *[]string
-	commitErr error
-	drainErr  error
-	rows      []domain.Captured
-	gens      []domain.Gen
+	log      *[]string
+	drainErr error
+	rows     []domain.Captured
+	gens     []domain.Gen
 }
 
-func (f *fakeTx) Commit(context.Context) error   { *f.log = append(*f.log, "commit"); return f.commitErr }
+func (f *fakeTx) Commit(context.Context) error   { *f.log = append(*f.log, "commit"); return nil }
 func (f *fakeTx) Rollback(context.Context) error { *f.log = append(*f.log, "rollback"); return nil }
-func (f *fakeTx) DrainCapture(context.Context) ([]domain.Captured, []domain.Gen, error) {
-	*f.log = append(*f.log, "drain")
+func (f *fakeTx) DrainCommit(context.Context) ([]domain.Captured, []domain.Gen, error) {
+	*f.log = append(*f.log, "drain_commit")
 	return f.rows, f.gens, f.drainErr
 }
 
@@ -76,17 +75,16 @@ func TestRealtimeCommit(t *testing.T) {
 		wantCode int
 		wantLog  []string
 	}{
-		{"success dispatches after commit", func(l *[]string) domain.Tx { return &fakeTx{log: l, rows: row} }, true, "", false, true, 200, []string{"drain", "commit", "dispatch"}},
-		{"empty buffer never dispatches", func(l *[]string) domain.Tx { return &fakeTx{log: l} }, true, "", false, true, 200, []string{"drain", "commit"}},
-		{"commit failure emits nothing", func(l *[]string) domain.Tx { return &fakeTx{log: l, rows: row, commitErr: errors.New("x")} }, true, "", false, false, 500, []string{"drain", "commit"}},
-		{"drain failure emits nothing", func(l *[]string) domain.Tx { return &fakeTx{log: l, rows: row, drainErr: errors.New("x")} }, true, "", false, false, 500, []string{"drain"}},
+		{"success dispatches after commit", func(l *[]string) domain.Tx { return &fakeTx{log: l, rows: row} }, true, "", false, true, 200, []string{"drain_commit", "dispatch"}},
+		{"empty buffer never dispatches", func(l *[]string) domain.Tx { return &fakeTx{log: l} }, true, "", false, true, 200, []string{"drain_commit"}},
+		{"drain failure emits nothing", func(l *[]string) domain.Tx { return &fakeTx{log: l, rows: row, drainErr: errors.New("x")} }, true, "", false, false, 500, []string{"drain_commit"}},
 		{"non-constraint drain failure commits without dispatch", func(l *[]string) domain.Tx {
 			return &fakeTx{log: l, rows: row, drainErr: &domain.DrainSkipped{Err: errors.New("boom")}}
-		}, true, "", false, true, 200, []string{"drain", "commit"}},
+		}, true, "", false, true, 200, []string{"drain_commit"}},
 		{"tx=rollback emits nothing", func(l *[]string) domain.Tx { return &fakeTx{log: l, rows: row} }, true, "rollback", false, true, 200, []string{"rollback"}},
 		{"capture off commits plainly", func(l *[]string) domain.Tx { return &fakeTx{log: l, rows: row} }, false, "", false, true, 200, []string{"commit"}},
 		{"tx without drainer commits plainly", func(l *[]string) domain.Tx { return &plainTx{log: l} }, true, "", false, true, 200, []string{"commit"}},
-		{"dispatcher panic keeps write ok", func(l *[]string) domain.Tx { return &fakeTx{log: l, rows: row} }, true, "", true, true, 200, []string{"drain", "commit", "dispatch"}},
+		{"dispatcher panic keeps write ok", func(l *[]string) domain.Tx { return &fakeTx{log: l, rows: row} }, true, "", true, true, 200, []string{"drain_commit", "dispatch"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -105,6 +103,26 @@ func TestRealtimeCommit(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRealtimeCommitDrainsAndCommitsOnce(t *testing.T) {
+	var log []string
+	rd := &RealtimeDeps{Enabled: true, Dispatcher: &spyDispatcher{log: &log}}
+	if ok, _ := commitCase(t, rd, &fakeTx{log: &log, rows: []domain.Captured{{Seq: 1}}}, true, ""); !ok {
+		t.Fatal("commit failed")
+	}
+	drains, commits := 0, 0
+	for _, e := range log {
+		switch e {
+		case "drain_commit":
+			drains++
+		case "commit":
+			commits++
+		}
+	}
+	if drains != 1 || commits != 0 {
+		t.Fatalf("drains=%d commits=%d, want 1 and 0 (log %v)", drains, commits, log)
 	}
 }
 
@@ -175,8 +193,8 @@ func TestAfterCommitOrderAndSweepWithoutRows(t *testing.T) {
 		rows []domain.Captured
 		want []string
 	}{
-		{"rows dispatch then sweep", []domain.Captured{{Seq: 1}}, []string{"drain", "commit", "dispatch", "sweep"}},
-		{"no rows still sweeps", nil, []string{"drain", "commit", "sweep"}},
+		{"rows dispatch then sweep", []domain.Captured{{Seq: 1}}, []string{"drain_commit", "dispatch", "sweep"}},
+		{"no rows still sweeps", nil, []string{"drain_commit", "sweep"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

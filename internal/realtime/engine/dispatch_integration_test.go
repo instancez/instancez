@@ -121,11 +121,8 @@ func (d *dEnv) write(sqls ...string) ([]domain.Captured, []domain.Gen) {
 			d.t.Fatalf("%s: %v", s, err)
 		}
 	}
-	rows, gens, err := tx.(domain.CaptureDrainer).DrainCapture(ctx)
+	rows, gens, err := tx.(domain.CaptureDrainer).DrainCommit(ctx)
 	if err != nil {
-		d.t.Fatal(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
 		d.t.Fatal(err)
 	}
 	return rows, gens
