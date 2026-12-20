@@ -152,12 +152,12 @@ func (e *Engine) runDispatch(ctx context.Context, rows []domain.Captured, gens [
 		changes   []change
 		tables    []tableKey
 		sent      []domain.Captured
-		over      bool
+		overTabs  []tableKey
 		overTotal int
 	)
-	addTable := func(tk tableKey) {
-		if _, ok := metas[tk]; ok && !slices.Contains(tables, tk) {
-			tables = append(tables, tk)
+	addTable := func(list *[]tableKey, tk tableKey) {
+		if _, ok := metas[tk]; ok && !slices.Contains(*list, tk) {
+			*list = append(*list, tk)
 		}
 	}
 	for _, r := range rows {
@@ -167,9 +167,8 @@ func (e *Engine) runDispatch(ctx context.Context, rows []domain.Captured, gens [
 			sent = append(sent, r)
 			continue
 		case 'X':
-			over = true
+			addTable(&overTabs, tk)
 		case 'I', 'U', 'D':
-			over = over || r.Total > limit
 			overTotal = max(overTotal, r.Total)
 			if r.TS.IsZero() {
 				r.TS = now
@@ -177,12 +176,16 @@ func (e *Engine) runDispatch(ctx context.Context, rows []domain.Captured, gens [
 			if meta, ok := metas[tk]; ok {
 				typ := typeOfKind(r.Kind)
 				e.d.Metrics.Inc("instancez_realtime_changes_total", meta.Table, typ)
-				changes = append(changes, change{c: r, tk: tk, meta: meta, typ: typ, rls: meta.RLS && r.Kind != 'D' && len(meta.PK) > 0})
+				if r.Total > limit {
+					addTable(&overTabs, tk)
+				} else {
+					changes = append(changes, change{c: r, tk: tk, meta: meta, typ: typ, rls: meta.RLS && r.Kind != 'D' && len(meta.PK) > 0})
+				}
 			}
 		default:
 			continue
 		}
-		addTable(tk)
+		addTable(&tables, tk)
 	}
 	e.dispatchMessages(ctx, sent)
 	if len(tables) == 0 {
@@ -193,11 +196,6 @@ func (e *Engine) runDispatch(ctx context.Context, rows []domain.Captured, gens [
 	subs, err := e.loadBindings(ctx, lt, metas, tables, gens)
 	if err != nil {
 		return err
-	}
-	if over {
-		lt.reset()
-		e.sendTooMany(ctx, tables, subs, limit, metas, overTotal)
-		return nil
 	}
 	matches, need := e.matchChanges(changes, subs)
 	if len(need.sets) > 0 {
@@ -210,6 +208,9 @@ func (e *Engine) runDispatch(ctx context.Context, rows []domain.Captured, gens [
 		}
 	}
 	lt.reset()
+	if len(overTabs) > 0 {
+		e.sendTooMany(ctx, overTabs, subs, limit, metas, overTotal)
+	}
 	return e.send(ctx, matches)
 }
 

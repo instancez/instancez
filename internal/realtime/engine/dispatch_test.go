@@ -347,6 +347,41 @@ func TestDispatchTooManyChangesCappedCountSaysMoreThan(t *testing.T) {
 	}
 }
 
+func TestDispatchOverTxDoesNotSwallowOtherTxInBatch(t *testing.T) {
+	f := newDfix(t,
+		bnd2{conn: "c1", topic: "realtime:a", id: 1},
+		bnd2{conn: "c2", topic: "realtime:b", id: 1, table: "plain"},
+	)
+	normal := cap2(1, 'I', "messages", msgRow(1), "")
+	normal.Total = 1
+	over := cap2(2, 'I', "plain", msgRow(2), "")
+	over.Total = 1001
+	marker := domain.Captured{Seq: 3, Kind: 'X', Schema: "public", Table: "plain", Total: 1001}
+	f.run(normal, over, marker)
+	s := f.sent()
+	if len(s) != 2 {
+		t.Fatalf("want one event and one too-many push, got %+v", s)
+	}
+	var events, systems int
+	for _, m := range s {
+		switch m.event {
+		case "postgres_changes":
+			events++
+			if m.to[0].Conn != "c1" {
+				t.Fatalf("event went to %v", m.to)
+			}
+		case "system":
+			systems++
+			if m.to[0].Conn != "c2" {
+				t.Fatalf("too-many went to %v", m.to)
+			}
+		}
+	}
+	if events != 1 || systems != 1 {
+		t.Fatalf("events=%d systems=%d", events, systems)
+	}
+}
+
 func TestDispatchExactlyAtCapSendsEvents(t *testing.T) {
 	f := newDfix(t, bnd2{conn: "c1", topic: "realtime:a", id: 1, table: "plain"})
 	c := cap2(1, 'I', "plain", msgRow(1), "")

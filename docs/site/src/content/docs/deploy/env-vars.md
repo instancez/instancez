@@ -145,6 +145,7 @@ Read by `inz serve` and `inz dev`. See [Realtime](/build/realtime/) for how the 
 | `INSTANCEZ_REALTIME_DB_POOL_MAX` | `8` | Most database connections realtime holds per serve replica, on its own pool. Minimum 1. The pool opens on first use. |
 | `INSTANCEZ_REALTIME_DISPATCH_MODE` | `async` (`sync` on Lambda) | `async` delivers changes after the HTTP response. `sync` delivers before it. Lowercase only. |
 | `INSTANCEZ_REALTIME_DISPATCH_QUEUE` | `4096` | Most change batches waiting for delivery per replica. Minimum 1. |
+| `INSTANCEZ_REALTIME_DISPATCH_BATCH` | `500` | Most captured rows a worker folds into one delivery when changes queue up behind a busy one. Minimum 1. |
 | `INSTANCEZ_REALTIME_DISPATCH_TIMEOUT` | `3s` | How long a write waits for a full queue, and how long one delivery may run, before it is dropped. Minimum `100ms`. |
 | `INSTANCEZ_REALTIME_LEASE_TTL` | `30s` | How long a gateway's lease lasts. Gateways renew every third of it. Sockets on a crashed gateway leave presence after about this plus one sweep. Minimum `16s`. |
 | `INSTANCEZ_REALTIME_SWEEP_INTERVAL` | `15s` | Most often a replica sweeps rows left by dead gateways. Minimum `1s`. |

@@ -193,3 +193,19 @@ func TestGatewaySettingsValues(t *testing.T) {
 		t.Fatalf("%+v %v", g, err)
 	}
 }
+
+func TestSettingsDispatchBatch(t *testing.T) {
+	s, err := SettingsFromEnv(env(nil))
+	if err != nil || s.DispatchBatch != 500 {
+		t.Fatalf("default: %+v %v", s, err)
+	}
+	s, err = SettingsFromEnv(env(map[string]string{"INSTANCEZ_REALTIME_DISPATCH_BATCH": "1"}))
+	if err != nil || s.DispatchBatch != 1 {
+		t.Fatalf("%+v %v", s, err)
+	}
+	for _, v := range []string{"0", "-1", "x", "99999999999999999999"} {
+		if _, err := SettingsFromEnv(env(map[string]string{"INSTANCEZ_REALTIME_DISPATCH_BATCH": v})); err == nil || !strings.Contains(err.Error(), "INSTANCEZ_REALTIME_DISPATCH_BATCH") {
+			t.Fatalf("%q: err %v", v, err)
+		}
+	}
+}

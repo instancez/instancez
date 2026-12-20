@@ -23,6 +23,7 @@ const (
 const (
 	defaultDBPoolMax       = 8
 	defaultDispatchQueue   = 4096
+	defaultDispatchBatch   = 500
 	defaultDispatchTimeout = 3 * time.Second
 )
 
@@ -34,6 +35,7 @@ type Settings struct {
 
 	DispatchAsync   bool
 	DispatchQueue   int
+	DispatchBatch   int
 	DispatchTimeout time.Duration
 
 	LeaseTTL        time.Duration
@@ -83,6 +85,9 @@ func SettingsFromEnv(getenv func(string) string) (Settings, error) {
 		return Settings{}, err
 	}
 	if s.DispatchQueue, err = EnvInt(getenv, "INSTANCEZ_REALTIME_DISPATCH_QUEUE", defaultDispatchQueue, 1); err != nil {
+		return Settings{}, err
+	}
+	if s.DispatchBatch, err = EnvInt(getenv, "INSTANCEZ_REALTIME_DISPATCH_BATCH", defaultDispatchBatch, 1); err != nil {
 		return Settings{}, err
 	}
 	if s.DispatchTimeout, err = EnvDur(getenv, "INSTANCEZ_REALTIME_DISPATCH_TIMEOUT", defaultDispatchTimeout, 100*time.Millisecond); err != nil {

@@ -332,7 +332,7 @@ func TestRPCCaptureOnlyWhenConfigNeedsIt(t *testing.T) {
 func TestRealtimeAsyncDispatchOrderOverHTTP(t *testing.T) {
 	var async *engine.AsyncDispatcher
 	e := newCapEnvWith(t, true, func(next domain.Dispatcher) domain.Dispatcher {
-		async = engine.NewAsyncDispatcher(next, nil, 4, 4096, 5*time.Second, slog.New(slog.NewTextHandler(io.Discard, nil)), realtime.NewMetrics())
+		async = engine.NewAsyncDispatcher(next, nil, 4, 4096, 500, 5*time.Second, slog.New(slog.NewTextHandler(io.Discard, nil)), realtime.NewMetrics())
 		return async
 	})
 	for i := range 50 {

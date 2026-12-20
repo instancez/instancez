@@ -116,7 +116,7 @@ func (r *RealtimeDeps) startDispatch(rs realtime.Settings, logger *slog.Logger) 
 		return
 	}
 	workers := max(1, min(4, rs.DBPoolMax/2))
-	r.async = engine.NewAsyncDispatcher(r.Engine, r.maybeSweep, workers, rs.DispatchQueue, rs.DispatchTimeout, logger, realtime.Default)
+	r.async = engine.NewAsyncDispatcher(r.Engine, r.maybeSweep, workers, rs.DispatchQueue, rs.DispatchBatch, rs.DispatchTimeout, logger, realtime.Default)
 	r.Dispatcher = r.async
 }
 

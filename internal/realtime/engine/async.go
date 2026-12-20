@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"hash/fnv"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,11 +22,12 @@ type asyncJob struct {
 	gens []domain.Gen
 }
 
-// AsyncDispatcher runs dispatch on sharded serial workers so a table's jobs keep enqueue order.
+// AsyncDispatcher runs dispatch on sharded serial workers so a table's jobs keep enqueue order; a worker folds queued jobs into one dispatch of up to batch rows.
 type AsyncDispatcher struct {
 	next    domain.Dispatcher
 	after   func(context.Context)
 	timeout time.Duration
+	batch   int
 	logger  *slog.Logger
 	metrics *realtime.Metrics
 
@@ -40,11 +42,11 @@ type AsyncDispatcher struct {
 	lastDropLog atomic.Int64
 }
 
-func NewAsyncDispatcher(next domain.Dispatcher, after func(context.Context), workers, queue int, timeout time.Duration, logger *slog.Logger, metrics *realtime.Metrics) *AsyncDispatcher {
+func NewAsyncDispatcher(next domain.Dispatcher, after func(context.Context), workers, queue, batch int, timeout time.Duration, logger *slog.Logger, metrics *realtime.Metrics) *AsyncDispatcher {
 	workers = max(1, workers)
 	perShard := max(1, (queue+workers-1)/workers)
 	a := &AsyncDispatcher{
-		next: next, after: after, timeout: timeout, logger: logger, metrics: metrics,
+		next: next, after: after, timeout: timeout, batch: max(1, batch), logger: logger, metrics: metrics,
 		shards: make([]chan asyncJob, workers), done: make(chan struct{}), quit: make(chan struct{}),
 	}
 	for i := range a.shards {
@@ -115,13 +117,67 @@ func (a *AsyncDispatcher) Close(ctx context.Context) error {
 
 func (a *AsyncDispatcher) work(ch <-chan asyncJob) {
 	defer a.wg.Done()
-	for job := range ch {
-		a.metrics.Gauge("instancez_realtime_dispatch_queued", -1)
+	var held *asyncJob
+	for {
+		var first asyncJob
+		if held != nil {
+			first = *held
+		} else {
+			j, ok := <-ch
+			if !ok {
+				return
+			}
+			a.metrics.Gauge("instancez_realtime_dispatch_queued", -1)
+			first = j
+		}
+		var job asyncJob
+		job, held = a.coalesce(ch, first)
 		a.run(func(ctx context.Context) { a.next.Dispatch(ctx, job.rows, job.gens) }, job.ctx)
 		if a.after != nil {
 			a.run(a.after, job.ctx)
 		}
 	}
+}
+
+// coalesce folds already-queued jobs into first in order; a job that would pass the row cap is returned to head the next batch.
+func (a *AsyncDispatcher) coalesce(ch <-chan asyncJob, first asyncJob) (asyncJob, *asyncJob) {
+	parts := []asyncJob{first}
+	rows := len(first.rows)
+	var held *asyncJob
+	for held == nil {
+		select {
+		case j, ok := <-ch:
+			if !ok {
+				return mergeJobs(parts), nil
+			}
+			a.metrics.Gauge("instancez_realtime_dispatch_queued", -1)
+			if rows+len(j.rows) > a.batch {
+				held = &j
+				break
+			}
+			rows += len(j.rows)
+			parts = append(parts, j)
+		default:
+			return mergeJobs(parts), nil
+		}
+	}
+	return mergeJobs(parts), held
+}
+
+func mergeJobs(parts []asyncJob) asyncJob {
+	if len(parts) == 1 {
+		return parts[0]
+	}
+	out := asyncJob{ctx: parts[0].ctx}
+	for _, p := range parts {
+		out.rows = append(out.rows, p.rows...)
+		for _, g := range p.gens {
+			if !slices.Contains(out.gens, g) {
+				out.gens = append(out.gens, g)
+			}
+		}
+	}
+	return out
 }
 
 func (a *AsyncDispatcher) run(fn func(context.Context), parent context.Context) {
