@@ -104,6 +104,66 @@ func TestRealtimeSchemaApplies(t *testing.T) {
 	}
 }
 
+func relPersistence(t *testing.T, db domain.OwnerDB, tbl string) string {
+	t.Helper()
+	row, err := db.QueryRow(context.Background(), `SELECT relpersistence::text AS p FROM pg_class WHERE oid = to_regclass($1)`, "realtime."+tbl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprint(row["p"])
+}
+
+func assertRealtimePersistence(t *testing.T, db domain.OwnerDB) {
+	t.Helper()
+	want := map[string]string{"gateways": "u", "subscriptions": "u", "bindings": "u", "presence": "u", "binding_gen": "p", "messages": "p"}
+	for tbl, p := range want {
+		if got := relPersistence(t, db, tbl); got != p {
+			t.Errorf("realtime.%s relpersistence = %q, want %q", tbl, got, p)
+		}
+	}
+}
+
+func TestRealtimeStateTablesConvertFromLogged(t *testing.T) {
+	owner, _ := rtSetup(t, rtConfig())
+	ctx := context.Background()
+	assertRealtimePersistence(t, owner)
+	for _, tbl := range []string{"gateways", "subscriptions", "bindings", "presence"} {
+		if err := owner.ExecDDL(ctx, "ALTER TABLE realtime."+tbl+" SET LOGGED"); err != nil {
+			t.Fatalf("set logged %s: %v", tbl, err)
+		}
+	}
+	if err := owner.ExecDDL(ctx, `INSERT INTO realtime.subscriptions (conn_id, topic, private, join_ref, gateway_id, boot, vsn, role)
+VALUES ('c1', 't1', false, '1', 'g1', 'b1', '2.0.0', 'anon');
+INSERT INTO realtime.bindings (conn_id, topic, ord, id, event, schema_name, table_name) VALUES ('c1', 't1', 0, 1, '*', 'public', 'x')`); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	// A busy table must not fail boot; the heal waits for the next one.
+	hold, err := owner.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hold.Exec(ctx, "LOCK TABLE realtime.presence IN ACCESS SHARE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.NewMigrator(owner).LockTimeout(200*time.Millisecond).Harden(ctx, rtConfig()); err != nil {
+		t.Fatalf("harden with a busy table: %v", err)
+	}
+	if got := relPersistence(t, owner, "subscriptions"); got != "p" {
+		t.Fatalf("subscriptions converted while presence was locked: %q", got)
+	}
+	_ = hold.Rollback(ctx)
+
+	if err := app.NewMigrator(owner).Harden(ctx, rtConfig()); err != nil {
+		t.Fatalf("harden: %v", err)
+	}
+	assertRealtimePersistence(t, owner)
+	row, err := owner.QueryRow(ctx, `SELECT (SELECT count(*) FROM realtime.subscriptions)::int AS s, (SELECT count(*) FROM realtime.bindings)::int AS b`)
+	if err != nil || fmt.Sprint(row["s"]) != "1" || fmt.Sprint(row["b"]) != "1" {
+		t.Fatalf("rows lost in conversion: %v %v", row, err)
+	}
+}
+
 func TestMaintainCreatesAndDrops(t *testing.T) {
 	owner, _ := rtSetup(t, rtConfig())
 	ctx := context.Background()

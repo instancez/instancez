@@ -18,13 +18,13 @@ func generateRealtimeSchema(roles domain.Roles) []string {
 	users := roles.Anon + ", " + roles.Authenticated
 	return []string{
 		`CREATE SCHEMA IF NOT EXISTS realtime;`,
-		`CREATE TABLE IF NOT EXISTS realtime.gateways (
+		`CREATE UNLOGGED TABLE IF NOT EXISTS realtime.gateways (
   id text PRIMARY KEY,
   boot text NOT NULL,
   url text NOT NULL,
   lease_expires timestamptz NOT NULL
 );`,
-		`CREATE TABLE IF NOT EXISTS realtime.subscriptions (
+		`CREATE UNLOGGED TABLE IF NOT EXISTS realtime.subscriptions (
   conn_id text NOT NULL,
   topic text NOT NULL,
   private boolean NOT NULL,
@@ -59,7 +59,7 @@ END IF;
 END $$;`,
 		createIndexOnce("subscriptions_topic_idx", `CREATE INDEX subscriptions_topic_idx ON realtime.subscriptions (topic, private);`),
 		createIndexOnce("subscriptions_gateway_idx", `CREATE INDEX subscriptions_gateway_idx ON realtime.subscriptions (gateway_id);`),
-		`CREATE TABLE IF NOT EXISTS realtime.bindings (
+		`CREATE UNLOGGED TABLE IF NOT EXISTS realtime.bindings (
   conn_id text NOT NULL,
   topic text NOT NULL,
   ord smallint NOT NULL,
@@ -79,7 +79,7 @@ END $$;`,
   gen bigint NOT NULL DEFAULT 1,
   PRIMARY KEY (schema_name, table_name)
 );`,
-		`CREATE TABLE IF NOT EXISTS realtime.presence (
+		`CREATE UNLOGGED TABLE IF NOT EXISTS realtime.presence (
   conn_id text NOT NULL,
   topic text NOT NULL,
   private boolean NOT NULL,
@@ -120,6 +120,16 @@ END $$;`,
 func createIndexOnce(name, ddl string) string {
 	return fmt.Sprintf("DO $$ BEGIN\nIF to_regclass('realtime.%s') IS NULL THEN\n  %s\nEND IF;\nEND $$;", name, ddl)
 }
+
+const realtimeNeedsUnlogged = `SELECT EXISTS (SELECT 1 FROM pg_class WHERE relpersistence = 'p'
+  AND oid IN ('realtime.bindings'::regclass, 'realtime.subscriptions'::regclass, 'realtime.gateways'::regclass, 'realtime.presence'::regclass)) AS need`
+
+// realtimeSetUnlogged locks in runtime order to avoid deadlocks; bindings converts before subscriptions, which it references.
+const realtimeSetUnlogged = `LOCK TABLE realtime.subscriptions, realtime.bindings, realtime.presence, realtime.gateways IN ACCESS EXCLUSIVE MODE;
+ALTER TABLE realtime.bindings SET UNLOGGED;
+ALTER TABLE realtime.subscriptions SET UNLOGGED;
+ALTER TABLE realtime.gateways SET UNLOGGED;
+ALTER TABLE realtime.presence SET UNLOGGED`
 
 const realtimeMessagesLayoutCheck = `DO $$ BEGIN
 IF (SELECT count(*) FROM pg_attribute WHERE attrelid = 'realtime.messages'::regclass AND attname IN ('skip_broadcast', 'binary_payload', 'expires_at') AND NOT attisdropped) < 3 THEN

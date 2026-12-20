@@ -20,9 +20,13 @@ func TestPlanRealtimeSchemaAlwaysEmitted(t *testing.T) {
 	} {
 		got := strings.Join(stmts, "\n")
 		mustContain(t, got, "CREATE SCHEMA IF NOT EXISTS realtime;")
-		for _, tbl := range realtimeStateTables {
+		for _, tbl := range []string{"gateways", "subscriptions", "bindings", "presence"} {
+			mustContain(t, got, "CREATE UNLOGGED TABLE IF NOT EXISTS realtime."+tbl+" (")
+		}
+		for _, tbl := range []string{"binding_gen", "messages"} {
 			mustContain(t, got, "CREATE TABLE IF NOT EXISTS realtime."+tbl+" (")
 		}
+		mustNotContain(t, got, "SET UNLOGGED")
 		mustContain(t, got, "CREATE OR REPLACE FUNCTION realtime.authorize(")
 		mustContain(t, got, "ALTER TABLE realtime.messages ENABLE ROW LEVEL SECURITY;")
 		if stmts[len(stmts)-1] != realtimeMaintainStatement {

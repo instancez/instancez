@@ -517,7 +517,25 @@ func (m *Migrator) Harden(ctx context.Context, cfg *domain.Config) error {
 	if row, err := m.db.QueryRow(ctx, storageUploadedByFKNeedsHeal); err == nil && row["need"] == true {
 		stmts = append(stmts, storageUploadedByFKHeal)
 	}
-	return m.applyStatements(ctx, stmts)
+	if err := m.applyStatements(ctx, stmts); err != nil {
+		return err
+	}
+	m.healRealtimeUnlogged(ctx)
+	return nil
+}
+
+// healRealtimeUnlogged converts pre-unlogged realtime state tables once; it never fails boot.
+func (m *Migrator) healRealtimeUnlogged(ctx context.Context) {
+	row, err := m.db.QueryRow(ctx, realtimeNeedsUnlogged)
+	if err != nil || row["need"] != true {
+		if err != nil {
+			m.logger.Warn("harden: realtime unlogged heal skipped, retrying next boot", "error", err)
+		}
+		return
+	}
+	if _, err := m.healTx(ctx, m.lockTimeout, m.healTimeout, realtimeSetUnlogged); err != nil {
+		m.logger.Warn("harden: realtime unlogged heal skipped, retrying next boot", "error", err)
+	}
 }
 
 // healStorageList never fails boot.
