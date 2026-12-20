@@ -26,6 +26,7 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 
 	instancezhttp "github.com/instancez/instancez/internal/adapter/http"
+	"github.com/instancez/instancez/internal/adapter/postgres"
 	"github.com/instancez/instancez/internal/app"
 	"github.com/instancez/instancez/internal/cli"
 	"github.com/instancez/instancez/internal/domain"
@@ -246,7 +247,12 @@ func (be *rtBackend) serve(t *testing.T, env map[string]string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rd, err := instancezhttp.NewRealtimeFromEnv(context.Background(), func(k string) string { return env[k] }, rs, be.req, be.keys, func() *domain.Config { return be.cfg }, logger)
+	rtDB, err := postgres.NewRealtime(context.Background(), be.req, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rtDB.Close() })
+	rd, err := instancezhttp.NewRealtimeFromEnv(context.Background(), func(k string) string { return env[k] }, rs, rtDB, be.keys, func() *domain.Config { return be.cfg }, logger)
 	if err != nil {
 		t.Fatal(err)
 	}

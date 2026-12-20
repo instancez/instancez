@@ -12,6 +12,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
+	"github.com/instancez/instancez/internal/adapter/postgres"
 	"github.com/instancez/instancez/internal/app"
 	"github.com/instancez/instancez/internal/domain"
 	"github.com/instancez/instancez/internal/realtime"
@@ -39,7 +40,20 @@ func itSetupPool(t *testing.T, poolMax int, policies ...domain.RealtimePolicy) *
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = owner.Close(); _ = req.Close() })
-	return itSetupWith(t, owner, req, policies...)
+	e := itSetupWith(t, owner, req, policies...)
+	e.req = realtimePool(t, req, poolMax)
+	return e
+}
+
+// realtimePool wraps base in the production realtime pool so tests run in Exec mode.
+func realtimePool(t testing.TB, base domain.RequestDB, n int) domain.RequestDB {
+	t.Helper()
+	rt, err := postgres.NewRealtime(context.Background(), base, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rt.Close() })
+	return rt
 }
 
 func itSetupWith(t testing.TB, owner domain.OwnerDB, req domain.RequestDB, policies ...domain.RealtimePolicy) *itEnv {
@@ -54,7 +68,7 @@ func itSetupWith(t testing.TB, owner domain.OwnerDB, req domain.RequestDB, polic
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &itEnv{t: t, owner: owner, req: req, km: km, sender: &fakeSender{}}
+	return &itEnv{t: t, owner: owner, req: realtimePool(t, req, 4), km: km, sender: &fakeSender{}}
 }
 
 func (e *itEnv) engine(gw string, cfg *domain.Config) *Engine {

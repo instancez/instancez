@@ -71,7 +71,7 @@ func dSetup(t testing.TB, cfg *domain.Config) *dEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := &dEnv{itEnv: &itEnv{t: t, owner: owner, req: req, km: km, sender: &fakeSender{}}}
+	d := &dEnv{itEnv: &itEnv{t: t, owner: owner, req: realtimePool(t, req, 4), km: km, sender: &fakeSender{}}}
 	d.cfg.Store(cfg)
 	return d
 }
@@ -619,5 +619,53 @@ func TestQuerySessionsGuards(t *testing.T) {
 	}
 	if _, err := b.QuerySessions(ctx, []domain.SessionStmt{{Session: stmt.Session, SQL: `SELECT pg_sleep(2)`}}, 50*time.Millisecond); err == nil {
 		t.Fatal("statement timeout must apply")
+	}
+}
+
+func TestDispatchRLSRecheckPKTypes(t *testing.T) {
+	pk := func(name, typ string) domain.Field { return domain.Field{Name: name, Type: typ, PrimaryKey: true} }
+	owner := domain.Field{Name: "owner", Type: "uuid"}
+	rls := []domain.RLSPolicy{{Operations: []string{"select"}, Using: "owner = auth.uid()"}}
+	rt := &domain.TableRealtime{}
+	cases := []struct {
+		table  string
+		fields []domain.Field
+		insert string
+	}{
+		{"k_uuid", []domain.Field{pk("id", "uuid"), owner}, `INSERT INTO k_uuid VALUES ('11111111-1111-1111-1111-111111111111', '%s')`},
+		{"k_bigint", []domain.Field{pk("id", "bigint"), owner}, `INSERT INTO k_bigint VALUES (9007199254740993, '%s')`},
+		{"k_text", []domain.Field{pk("id", "text"), owner}, `INSERT INTO k_text VALUES ('it''s', '%s')`},
+		{"k_comp", []domain.Field{pk("a", "int"), pk("b", "text"), owner}, `INSERT INTO k_comp VALUES (7, 'x', '%s')`},
+	}
+	tables := map[string]domain.Table{}
+	for _, c := range cases {
+		tables[c.table] = domain.Table{Realtime: rt, RLS: rls, Fields: c.fields}
+	}
+	d := dSetup(t, &domain.Config{Version: 1, Auth: &domain.Auth{}, Realtime: &domain.Realtime{}, Tables: tables})
+	m := realtime.NewMetrics()
+	eng := New(Deps{
+		DB: d.req, Keys: d.km, Config: d.cfg.Load, Metrics: m,
+		Local: realtime.GatewayRef{ID: "gw1"}, LocalSender: d.sender, Remote: d.sender,
+	})
+	for _, c := range cases {
+		d.join(eng, "ca_"+c.table, d.tokenFor(userA), testPK, tbl(c.table, nil))
+		d.join(eng, "cb_"+c.table, d.tokenFor(userB), testPK, tbl(c.table, nil))
+	}
+	for _, c := range cases {
+		t.Run(c.table, func(t *testing.T) {
+			d.reset()
+			d.dispatch(eng, fmt.Sprintf(c.insert, userA))
+			if got := d.conns(); got != "ca_"+c.table {
+				t.Fatalf("only the owner may receive the row, got %q", got)
+			}
+		})
+	}
+	var sb strings.Builder
+	m.WriteProm(&sb)
+	if strings.Contains(sb.String(), `rls_checks_total{result="error"}`) {
+		t.Fatalf("rls checks errored:\n%s", sb.String())
+	}
+	if !strings.Contains(sb.String(), `rls_checks_total{result="allow"} 4`) {
+		t.Fatalf("want 4 allowed checks:\n%s", sb.String())
 	}
 }

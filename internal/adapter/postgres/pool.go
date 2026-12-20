@@ -59,14 +59,20 @@ func NewRealtime(ctx context.Context, base domain.RequestDB, maxConns int) (doma
 	if maxConns < 1 {
 		return domain.RequestDB{}, fmt.Errorf("realtime pool: max conns must be >= 1, got %d", maxConns)
 	}
-	cfg := b.pool.Config()
-	cfg.MaxConns = int32(maxConns)
-	cfg.MinConns = 0
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	pool, err := pgxpool.NewWithConfig(ctx, realtimePoolConfig(b.pool.Config(), maxConns))
 	if err != nil {
 		return domain.RequestDB{}, &domain.DatabaseError{Op: "connect", Err: err}
 	}
 	return domain.RequestDB{Database: &DB{pool: pool, roles: b.roles}}, nil
+}
+
+// realtimePoolConfig copies base with Exec mode: Parse/Bind/Execute/Sync in one flight, unnamed statement, pooler-safe.
+func realtimePoolConfig(base *pgxpool.Config, maxConns int) *pgxpool.Config {
+	cfg := base.Copy()
+	cfg.MaxConns = int32(maxConns)
+	cfg.MinConns = 0
+	cfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
+	return cfg
 }
 
 // New creates a new DB from a Postgres connection URL and pool config.
