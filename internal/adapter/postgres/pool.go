@@ -506,7 +506,7 @@ func sessionParams(session domain.Session) (role, userID, isAuthed string) {
 	return role, userID, isAuthed
 }
 
-// quote emits an E'' literal so it reads the same whatever standard_conforming_strings is.
+// quote emits an escape-string literal so it reads the same whatever standard_conforming_strings is.
 func quote(s string) string {
 	return "E'" + strings.NewReplacer(`\`, `\\`, "'", "''").Replace(s) + "'"
 }
