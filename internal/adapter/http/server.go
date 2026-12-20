@@ -237,10 +237,12 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	}
 	s.leaseMu.Unlock()
 	s.realtime.drain(ctx)
-	if s.httpServer == nil {
-		return nil
+	var err error
+	if s.httpServer != nil {
+		err = s.httpServer.Shutdown(ctx)
 	}
-	return s.httpServer.Shutdown(ctx)
+	s.realtime.closeDispatch(ctx)
+	return err
 }
 
 func (s *Server) handleLive(c *gin.Context) {

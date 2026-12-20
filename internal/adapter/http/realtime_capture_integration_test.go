@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,6 +20,8 @@ import (
 	instancezhttp "github.com/instancez/instancez/internal/adapter/http"
 	"github.com/instancez/instancez/internal/app"
 	"github.com/instancez/instancez/internal/domain"
+	"github.com/instancez/instancez/internal/realtime"
+	"github.com/instancez/instancez/internal/realtime/engine"
 	"github.com/instancez/instancez/internal/testutil/dbboot"
 )
 
@@ -67,6 +70,12 @@ type capEnv struct {
 
 func newCapEnv(t *testing.T, enabled bool) *capEnv {
 	t.Helper()
+	return newCapEnvWith(t, enabled, nil)
+}
+
+// newCapEnvWith lets a test put its own dispatcher in front of the recorder.
+func newCapEnvWith(t *testing.T, enabled bool, wrap func(domain.Dispatcher) domain.Dispatcher) *capEnv {
+	t.Helper()
 	owner, req := dbboot.StartContainer(t)
 	ctx := context.Background()
 	rt := &domain.TableRealtime{}
@@ -100,9 +109,13 @@ func newCapEnv(t *testing.T, enabled bool) *capEnv {
 	t.Setenv("INSTANCEZ_PUBLISHABLE_KEY", "inz_publishable_"+key)
 	t.Setenv("INSTANCEZ_SECRET_KEY", "inz_secret_"+key)
 	disp := &recDispatcher{}
+	var front domain.Dispatcher = disp
+	if wrap != nil {
+		front = wrap(disp)
+	}
 	srv := instancezhttp.NewServer(instancezhttp.ServerDeps{
 		Config: cfg, DB: req, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), DevMode: true, JWTKeys: keys,
-		Realtime: &instancezhttp.RealtimeDeps{Enabled: enabled, Dispatcher: disp},
+		Realtime: &instancezhttp.RealtimeDeps{Enabled: enabled, Dispatcher: front},
 	})
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
@@ -313,5 +326,25 @@ func TestRPCCaptureOnlyWhenConfigNeedsIt(t *testing.T) {
 			assert.Equal(t, int64(1), db.begins.Load())
 			assert.Equal(t, tc.wantDrains, db.drains.Load())
 		})
+	}
+}
+
+func TestRealtimeAsyncDispatchOrderOverHTTP(t *testing.T) {
+	var async *engine.AsyncDispatcher
+	e := newCapEnvWith(t, true, func(next domain.Dispatcher) domain.Dispatcher {
+		async = engine.NewAsyncDispatcher(next, nil, 4, 4096, 5*time.Second, slog.New(slog.NewTextHandler(io.Discard, nil)), realtime.NewMetrics())
+		return async
+	})
+	for i := range 50 {
+		code, raw := e.do(t, "POST", "/rest/v1/items", fmt.Sprintf(`{"body":"n%d"}`, i))
+		require.Equal(t, 201, code, raw)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, async.Close(ctx))
+	got := e.disp.all()
+	require.Len(t, got, 50)
+	for i, c := range got {
+		assert.JSONEq(t, fmt.Sprintf(`"n%d"`, i), string(mustField(t, c.New, "body")), "row %d out of order", i)
 	}
 }

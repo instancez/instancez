@@ -30,14 +30,16 @@ const (
 
 // RealtimeDeps is the serve-side realtime wiring: the engine, plus an in-process hub unless a remote gateway is declared.
 type RealtimeDeps struct {
-	Engine         *engine.Engine
-	Hub            *gateway.Hub // nil when INSTANCEZ_REALTIME_GATEWAY_URL is set
-	Secret         string
-	PreviousSecret string
-	Enabled        bool
-	Dispatcher     domain.Dispatcher
-	sweeper        func(context.Context)
-	restRate       restLimiter
+	Engine          *engine.Engine
+	Hub             *gateway.Hub // nil when INSTANCEZ_REALTIME_GATEWAY_URL is set
+	Secret          string
+	PreviousSecret  string
+	Enabled         bool
+	Dispatcher      domain.Dispatcher
+	async           *engine.AsyncDispatcher // nil in sync mode
+	dispatchTimeout time.Duration
+	sweeper         func(context.Context)
+	restRate        restLimiter
 }
 
 func (r *RealtimeDeps) maybeSweep(ctx context.Context) {
@@ -58,6 +60,8 @@ func NewRealtimeFromEnv(_ context.Context, getenv func(string) string, rs realti
 		Enabled:        true,
 		Secret:         getenv("INSTANCEZ_REALTIME_GATEWAY_SECRET"),
 		PreviousSecret: getenv("INSTANCEZ_REALTIME_GATEWAY_SECRET_PREVIOUS"),
+
+		dispatchTimeout: rs.DispatchTimeout,
 	}
 	gatewayURL := strings.TrimSpace(getenv("INSTANCEZ_REALTIME_GATEWAY_URL"))
 	if gatewayURL != "" {
@@ -78,7 +82,7 @@ func NewRealtimeFromEnv(_ context.Context, getenv func(string) string, rs realti
 	if gatewayURL != "" {
 		logger.Info("realtime gateway is remote", "url", gatewayURL)
 		rd.Engine = engine.New(deps)
-		rd.Dispatcher = rd.Engine
+		rd.startDispatch(rs, logger)
 		return rd, nil
 	}
 	port := 0
@@ -96,9 +100,30 @@ func NewRealtimeFromEnv(_ context.Context, getenv func(string) string, rs realti
 	})
 	deps.Local, deps.LocalSender = ref, rd.Hub
 	rd.Engine = engine.New(deps)
-	rd.Dispatcher = rd.Engine
+	rd.startDispatch(rs, logger)
 	up.eng = rd.Engine
 	return rd, nil
+}
+
+// startDispatch sets the dispatcher: the engine itself in sync mode, else a sharded async queue in front of it.
+func (r *RealtimeDeps) startDispatch(rs realtime.Settings, logger *slog.Logger) {
+	r.Dispatcher = r.Engine
+	if !rs.DispatchAsync {
+		return
+	}
+	workers := max(1, min(4, rs.DBPoolMax/2))
+	r.async = engine.NewAsyncDispatcher(r.Engine, r.maybeSweep, workers, rs.DispatchQueue, rs.DispatchTimeout, logger, realtime.Default)
+	r.Dispatcher = r.async
+}
+
+// closeDispatch drains queued dispatches within ctx.
+func (r *RealtimeDeps) closeDispatch(ctx context.Context) {
+	if r == nil || r.async == nil {
+		return
+	}
+	if err := r.async.Close(ctx); err != nil {
+		slog.Warn("realtime dispatch queue did not drain before shutdown", "err", err)
+	}
 }
 
 // localUpstream hands the in-process hub's forwards straight to the engine.

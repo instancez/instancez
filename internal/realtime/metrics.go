@@ -40,6 +40,8 @@ var realtimeDefs = []metricDef{
 	{"instancez_realtime_channels", "Joined channels", gauge, []string{"type"}, [][]string{{"public", "private"}}},
 	{"instancez_realtime_connections", "Open realtime connections", gauge, nil, nil},
 	{"instancez_realtime_disconnects_total", "Realtime disconnects", counter, []string{"reason"}, [][]string{{"client_close", "heartbeat_timeout", "idle", "limit", "server_close", "drain", "error"}}},
+	{"instancez_realtime_dispatch_dropped_total", "Change dispatches dropped because the queue stayed full", counter, nil, nil},
+	{"instancez_realtime_dispatch_queued", "Change dispatches waiting for a worker", gauge, nil, nil},
 	{"instancez_realtime_dispatch_duration_seconds", "Change dispatch duration", summary, nil, nil},
 	{"instancez_realtime_drain_errors_total", "Capture drains that failed after the write committed", counter, nil, nil},
 	{"instancez_realtime_forward_duration_seconds", "Gateway forward duration", summary, []string{"result"}, [][]string{{"ok", "error", "timeout"}}},

@@ -64,6 +64,8 @@ Spans carry the topic as `messaging.destination.name` where one applies. Heartbe
 | `instancez_realtime_broadcasts_total` | counter | `path` (`fast`, `serve`, `rest`, `db`) |
 | `instancez_realtime_changes_total` | counter | `table`, `type` |
 | `instancez_realtime_dispatch_duration_seconds` | summary | |
+| `instancez_realtime_dispatch_dropped_total` | counter | |
+| `instancez_realtime_dispatch_queued` | gauge | |
 | `instancez_realtime_forward_duration_seconds` | summary | `result` |
 | `instancez_realtime_rls_checks_total` | counter | `result` |
 | `instancez_realtime_rate_limited_total` | counter | `kind` |

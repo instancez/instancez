@@ -143,6 +143,9 @@ Read by `inz serve` and `inz dev`. See [Realtime](/build/realtime/) for how the 
 | `INSTANCEZ_REALTIME_CAP_MAX_PAYLOAD` | unset | Ceiling on `realtime.limits.max_payload`, in bytes. |
 | `INSTANCEZ_REALTIME_CAP_CHANNELS_PER_CONNECTION` | unset | Ceiling on `realtime.limits.channels_per_connection`. |
 | `INSTANCEZ_REALTIME_DB_POOL_MAX` | `8` | Most database connections realtime holds per serve replica, on its own pool. Minimum 1. The pool opens on first use. |
+| `INSTANCEZ_REALTIME_DISPATCH_MODE` | `async` (`sync` on Lambda) | `async` delivers changes after the HTTP response. `sync` delivers before it. Lowercase only. |
+| `INSTANCEZ_REALTIME_DISPATCH_QUEUE` | `4096` | Most change batches waiting for delivery per replica. Minimum 1. |
+| `INSTANCEZ_REALTIME_DISPATCH_TIMEOUT` | `3s` | How long a write waits for a full queue, and how long one delivery may run, before it is dropped. Minimum `100ms`. |
 
 A cap lowers a YAML limit that is higher. `0` or unset means no cap. A value that is not a non-negative integer stops startup.
 

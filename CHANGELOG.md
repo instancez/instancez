@@ -15,6 +15,8 @@ All notable changes to instancez are recorded here. The format follows [Keep a C
 - `inz vet` realtime rules: `realtime-no-pk`, `realtime-rls-disabled`, `realtime-old-full-rls` and `realtime-policy-always-true`.
 - `inz doctor` checks the realtime setup, including that a gateway URL comes with a gateway secret.
 - Realtime uses its own database pool (`INSTANCEZ_REALTIME_DB_POOL_MAX`, default 8, opened on first use), so realtime load no longer starves REST and vice versa.
+- Realtime dispatches changes after the HTTP response by default (`INSTANCEZ_REALTIME_DISPATCH_MODE`, sync on Lambda), keeping per-table order; `INSTANCEZ_REALTIME_DISPATCH_QUEUE` and `INSTANCEZ_REALTIME_DISPATCH_TIMEOUT` bound it.
+- Metric `instancez_realtime_dispatch_dropped_total` counts dropped dispatches and `instancez_realtime_dispatch_queued` gauges the queue.
 - Metric `instancez_realtime_drain_errors_total` counts realtime capture drains that failed and were skipped.
 
 ### Changed

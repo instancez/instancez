@@ -6,13 +6,21 @@ import (
 	"time"
 )
 
-const defaultDBPoolMax = 8
+const (
+	defaultDBPoolMax       = 8
+	defaultDispatchQueue   = 4096
+	defaultDispatchTimeout = 3 * time.Second
+)
 
 // Settings are the operator knobs read from INSTANCEZ_REALTIME_* env.
 type Settings struct {
 	Enabled   bool
 	Caps      Caps
 	DBPoolMax int
+
+	DispatchAsync   bool
+	DispatchQueue   int
+	DispatchTimeout time.Duration
 }
 
 func SettingsFromEnv(getenv func(string) string) (Settings, error) {
@@ -31,7 +39,29 @@ func SettingsFromEnv(getenv func(string) string) (Settings, error) {
 	if s.DBPoolMax, err = envInt(getenv, "INSTANCEZ_REALTIME_DB_POOL_MAX", defaultDBPoolMax, 1); err != nil {
 		return Settings{}, err
 	}
+	if s.DispatchAsync, err = dispatchAsync(getenv); err != nil {
+		return Settings{}, err
+	}
+	if s.DispatchQueue, err = envInt(getenv, "INSTANCEZ_REALTIME_DISPATCH_QUEUE", defaultDispatchQueue, 1); err != nil {
+		return Settings{}, err
+	}
+	if s.DispatchTimeout, err = envDur(getenv, "INSTANCEZ_REALTIME_DISPATCH_TIMEOUT", defaultDispatchTimeout, 100*time.Millisecond); err != nil {
+		return Settings{}, err
+	}
 	return s, nil
+}
+
+func dispatchAsync(getenv func(string) string) (bool, error) {
+	switch v := getenv("INSTANCEZ_REALTIME_DISPATCH_MODE"); v {
+	case "":
+		return getenv("AWS_LAMBDA_FUNCTION_NAME") == "", nil
+	case "async":
+		return true, nil
+	case "sync":
+		return false, nil
+	default:
+		return false, fmt.Errorf("INSTANCEZ_REALTIME_DISPATCH_MODE: want async or sync, got %q", v)
+	}
 }
 
 func envInt(getenv func(string) string, name string, def, min int) (int, error) {

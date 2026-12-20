@@ -67,3 +67,51 @@ func TestEnvDur(t *testing.T) {
 		}
 	}
 }
+
+func TestSettingsDispatchDefaults(t *testing.T) {
+	s, err := SettingsFromEnv(env(nil))
+	if err != nil || !s.DispatchAsync || s.DispatchQueue != 4096 || s.DispatchTimeout != 3*time.Second {
+		t.Fatalf("%+v %v", s, err)
+	}
+}
+
+func TestSettingsDispatchMode(t *testing.T) {
+	lambda := "AWS_LAMBDA_FUNCTION_NAME"
+	cases := []struct {
+		name string
+		env  map[string]string
+		want bool
+	}{
+		{"lambda defaults to sync", map[string]string{lambda: "fn"}, false},
+		{"lambda with async", map[string]string{lambda: "fn", "INSTANCEZ_REALTIME_DISPATCH_MODE": "async"}, true},
+		{"explicit sync", map[string]string{"INSTANCEZ_REALTIME_DISPATCH_MODE": "sync"}, false},
+	}
+	for _, tc := range cases {
+		s, err := SettingsFromEnv(env(tc.env))
+		if err != nil || s.DispatchAsync != tc.want {
+			t.Errorf("%s: %+v %v", tc.name, s, err)
+		}
+	}
+	for _, bad := range []string{"SYNC", "Async", "fast", " "} {
+		if _, err := SettingsFromEnv(env(map[string]string{"INSTANCEZ_REALTIME_DISPATCH_MODE": bad})); err == nil {
+			t.Errorf("mode %q accepted", bad)
+		}
+	}
+}
+
+func TestSettingsDispatchQueueAndTimeout(t *testing.T) {
+	s, err := SettingsFromEnv(env(map[string]string{"INSTANCEZ_REALTIME_DISPATCH_QUEUE": "1", "INSTANCEZ_REALTIME_DISPATCH_TIMEOUT": "100ms"}))
+	if err != nil || s.DispatchQueue != 1 || s.DispatchTimeout != 100*time.Millisecond {
+		t.Fatalf("%+v %v", s, err)
+	}
+	for k, vs := range map[string][]string{
+		"INSTANCEZ_REALTIME_DISPATCH_QUEUE":   {"0", "-1", "x"},
+		"INSTANCEZ_REALTIME_DISPATCH_TIMEOUT": {"50ms", "0s", "-1s", "3"},
+	} {
+		for _, v := range vs {
+			if _, err := SettingsFromEnv(env(map[string]string{k: v})); err == nil || !strings.Contains(err.Error(), k) {
+				t.Errorf("%s=%q: %v", k, v, err)
+			}
+		}
+	}
+}

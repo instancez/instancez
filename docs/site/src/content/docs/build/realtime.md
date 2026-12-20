@@ -104,7 +104,16 @@ channel.on('system', {}, (msg) => {
 
 Only writes made through `inz serve` or `inz dev` emit events: the REST API, `rpc`, code functions and `realtime.send` from SQL they run. An `rpc` call is captured only when some table has `realtime` on or the rpc body contains `realtime.`. An rpc that reaches `realtime.send` only through another function or a trigger, with no realtime table, stores the message but does not push it. A `GET` rpc is never captured. Writes that skip it, such as `psql` or another tool connected to the database, emit nothing. TRUNCATE emits nothing.
 
-Events from separate transactions are not guaranteed to arrive in commit order. Events from one transaction arrive in write order.
+Events from one transaction arrive in write order. Events from separate transactions on the same table arrive in commit-enqueue order (see Dispatch). Across tables there is no order.
+
+### Dispatch
+
+By default `inz serve` delivers changes after the HTTP response, so a write does not wait for subscribers. Jobs are sharded across up to 4 workers by table (or by topic for broadcasts), so each table's transactions are delivered in the order they were enqueued.
+
+- **Full queue:** a write waits up to `INSTANCEZ_REALTIME_DISPATCH_TIMEOUT` for room, then its changes are dropped and `instancez_realtime_dispatch_dropped_total` counts it. A warning logs at most once a minute.
+- **Memory:** at most `INSTANCEZ_REALTIME_DISPATCH_QUEUE` x `max_changes_per_tx` captured rows wait in memory.
+- **Shutdown:** queued deliveries drain before the process exits, within the shutdown deadline.
+- **Lambda:** dispatch is synchronous, because the process freezes after the response. Set `INSTANCEZ_REALTIME_DISPATCH_MODE=sync` anywhere else to get the same.
 
 A table with `realtime` on adds a row-level UPDATE trigger. Expect about 10 to 12 percent extra time on very large bulk updates. Tables without `realtime` pay nothing.
 
