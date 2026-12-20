@@ -284,7 +284,7 @@ func (e *Engine) joinTx(ctx context.Context, tx domain.Tx, ev realtime.Event, su
 		PresenceEnabled: p.Config.Presence.Enabled, PresenceKey: presenceKey(p.Config.Presence.Key),
 		CanRead: caps.Read, CanWrite: caps.Write, CanPersist: caps.Persist,
 		CanPresenceRead: caps.PresenceRead, CanPresenceWrite: caps.PresenceWrite,
-		Host: sub.Host, LeaseSecs: leaseMS / 1000, MaxChannels: lim.ChannelsPerConnection,
+		Host: sub.Host, LeaseSecs: int(e.d.LeaseTTL.Seconds()), MaxChannels: lim.ChannelsPerConnection,
 		WantState: wantState, Bindings: bp.json(),
 	})
 	if err != nil {

@@ -282,7 +282,7 @@ func runGateway(ctx context.Context, cfg gatewayConfig, ln net.Listener, sigs <-
 	srv := &http.Server{Handler: hub.Handler(cfg.master, cfg.previous), ReadHeaderTimeout: 10 * time.Second}
 	leaseCtx, stopLeases := context.WithCancel(ctx)
 	defer stopLeases()
-	go hub.RunLeases(leaseCtx, 20*time.Second)
+	go hub.RunLeases(leaseCtx, 10*time.Second)
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()

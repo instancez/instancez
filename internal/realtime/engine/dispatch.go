@@ -20,7 +20,6 @@ import (
 )
 
 const (
-	bindingCacheTTL = 5 * time.Second
 	maxBindingCache = 4096
 )
 
@@ -406,7 +405,7 @@ func (e *Engine) loadBindings(ctx context.Context, lt *lazyTx, metas map[tableKe
 	for _, tk := range tables {
 		sig := genSig(gens, tk)
 		sigs[tk] = sig
-		if en := d.bindings[bindKey{host, tk}]; useCache && sig != "" && en != nil && en.sig == sig && now.Sub(en.at) < bindingCacheTTL {
+		if en := d.bindings[bindKey{host, tk}]; useCache && sig != "" && en != nil && en.sig == sig && now.Sub(en.at) < e.d.BindingCacheTTL {
 			out[tk] = en.subs
 			continue
 		}

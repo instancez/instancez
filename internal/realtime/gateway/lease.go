@@ -21,10 +21,19 @@ func (h *Hub) RunLeases(ctx context.Context, every time.Duration) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-h.after(every):
+		case <-h.after(h.renewEvery(every)):
 		}
 		h.leaseCycle(ctx)
 	}
+}
+
+// renewEvery follows the interval the upstream's lease implies, never above every nor below 1s.
+func (h *Hub) renewEvery(every time.Duration) time.Duration {
+	ms := h.renew.Load()
+	if ms <= 0 {
+		return every
+	}
+	return min(every, max(time.Duration(ms)*time.Millisecond, time.Second))
 }
 
 func (h *Hub) leaseOnce(ctx context.Context) { h.leaseCycle(ctx).Wait() }
@@ -64,6 +73,9 @@ func (h *Hub) leaseHost(ctx context.Context, host string) {
 	if err != nil {
 		log.Warn("lease failed", "reason", "upstream_error")
 		return
+	}
+	if resp.LeaseMS > 0 {
+		h.renew.Store(int64(resp.LeaseMS / 3))
 	}
 	for _, m := range resp.Missing {
 		c, _ := h.lookup(host, m[0])

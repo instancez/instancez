@@ -9,7 +9,6 @@ import (
 )
 
 const (
-	sweepEvery    = 30 * time.Second
 	sweepBudget   = 2 * time.Second
 	maintainEvery = time.Hour
 	// reapMaxTopics bounds advisory locks held by one reap transaction.
@@ -34,9 +33,9 @@ func (e *Engine) due(last *time.Time, every time.Duration) bool {
 	return true
 }
 
-// MaybeSweep sweeps dead gateways' rows at most every 30 s per process, inside the caller's request.
+// MaybeSweep sweeps dead gateways' rows at most every SweepEvery per process, inside the caller's request.
 func (e *Engine) MaybeSweep(ctx context.Context) {
-	if e.due(&e.lastSweep, sweepEvery) {
+	if e.due(&e.lastSweep, e.d.SweepEvery) {
 		e.sweep(ctx, "")
 	}
 }

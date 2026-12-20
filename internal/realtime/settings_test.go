@@ -115,3 +115,33 @@ func TestSettingsDispatchQueueAndTimeout(t *testing.T) {
 		}
 	}
 }
+
+func TestSettingsLeaseSweepCacheDefaults(t *testing.T) {
+	s, err := SettingsFromEnv(func(string) string { return "" })
+	if err != nil || s.LeaseTTL != 30*time.Second || s.SweepEvery != 15*time.Second || s.BindingCacheTTL != 5*time.Second {
+		t.Fatalf("%+v %v", s, err)
+	}
+}
+
+func TestSettingsLeaseSweepCacheBounds(t *testing.T) {
+	cases := []struct {
+		name, val string
+		ok        bool
+	}{
+		{"INSTANCEZ_REALTIME_LEASE_TTL", "14s", false},
+		{"INSTANCEZ_REALTIME_LEASE_TTL", "15s", true},
+		{"INSTANCEZ_REALTIME_LEASE_TTL", "90", false},
+		{"INSTANCEZ_REALTIME_SWEEP_INTERVAL", "0s", false},
+		{"INSTANCEZ_REALTIME_SWEEP_INTERVAL", "-5s", false},
+		{"INSTANCEZ_REALTIME_SWEEP_INTERVAL", "1s", true},
+		{"INSTANCEZ_REALTIME_BINDING_CACHE_TTL", "0", false},
+		{"INSTANCEZ_REALTIME_BINDING_CACHE_TTL", "0s", false},
+		{"INSTANCEZ_REALTIME_BINDING_CACHE_TTL", "1ms", true},
+	}
+	for _, c := range cases {
+		_, err := SettingsFromEnv(env(map[string]string{c.name: c.val}))
+		if c.ok != (err == nil) || (err != nil && !strings.Contains(err.Error(), c.name)) {
+			t.Errorf("%s=%q: %v", c.name, c.val, err)
+		}
+	}
+}

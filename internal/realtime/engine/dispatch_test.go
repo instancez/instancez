@@ -586,6 +586,28 @@ func TestDispatchBindingCache(t *testing.T) {
 	}
 }
 
+func TestBindingCacheTTLHonoured(t *testing.T) {
+	f := newDfix(t, bnd2{conn: "c1", topic: "realtime:a", id: 1, table: "plain"})
+	f.e.d.BindingCacheTTL = time.Second
+	row := cap2(1, 'I', "plain", msgRow(1), "")
+	gens := []domain.Gen{{Schema: "public", Table: "plain", Gen: 2}}
+	start := time.Now()
+	at := start
+	f.e.d.Now = func() time.Time { return at }
+	dispatch := func() { f.e.Dispatch(WithHost(context.Background(), "h"), []domain.Captured{row}, gens) }
+	dispatch()
+	at = start.Add(500 * time.Millisecond)
+	dispatch()
+	if f.bindCall != 1 {
+		t.Fatalf("500ms is inside the 1s ttl, binding queries = %d", f.bindCall)
+	}
+	at = start.Add(1500 * time.Millisecond)
+	dispatch()
+	if f.bindCall != 2 {
+		t.Fatalf("1.5s is past the ttl, binding queries = %d", f.bindCall)
+	}
+}
+
 func TestDispatchBindingQueryFailureIsSwallowed(t *testing.T) {
 	f := newDfix(t, bnd2{conn: "c1", topic: "realtime:a", id: 1, table: "plain"})
 	f.db.handler = func(sql string, _ []any) ([]map[string]any, error) { return nil, errors.New("db down") }

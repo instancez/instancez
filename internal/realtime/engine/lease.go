@@ -10,8 +10,6 @@ import (
 	"github.com/instancez/instancez/internal/realtime"
 )
 
-const leaseMS = 60000
-
 // Lease renews a gateway's lease, reconciles rows both ways and returns fanout corrections.
 func (e *Engine) Lease(ctx context.Context, r realtime.LeaseReq) (realtime.LeaseResp, error) {
 	if err := realtime.CheckVersion(r.V); err != nil {
@@ -27,7 +25,7 @@ func (e *Engine) Lease(ctx context.Context, r realtime.LeaseReq) (realtime.Lease
 func (e *Engine) lease(ctx context.Context, r realtime.LeaseReq) (int, realtime.LeaseResp, error) {
 	gw := r.Gateway
 	swept := 0
-	if _, err := e.execCount(ctx, sqlUpsertGateway, gw.ID, gw.Boot, gw.URL); err != nil {
+	if _, err := e.execCount(ctx, sqlUpsertGateway, gw.ID, gw.Boot, gw.URL, e.d.LeaseTTL.Seconds()); err != nil {
 		return swept, realtime.LeaseResp{}, err
 	}
 	e.noteBoot(ctx, gw)
@@ -44,7 +42,7 @@ func (e *Engine) lease(ctx context.Context, r realtime.LeaseReq) (int, realtime.
 	if err != nil {
 		return swept, realtime.LeaseResp{}, err
 	}
-	resp := realtime.LeaseResp{V: realtime.ContractVersion, LeaseMS: leaseMS}
+	resp := realtime.LeaseResp{V: realtime.ContractVersion, LeaseMS: int(e.d.LeaseTTL.Milliseconds())}
 	missing, err := e.query(ctx, sqlMissingRows, gw.ID, gw.Boot, conns, topics, joinRefs)
 	if err != nil {
 		return swept, realtime.LeaseResp{}, err

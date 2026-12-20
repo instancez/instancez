@@ -24,7 +24,6 @@ import (
 
 const (
 	maxRealtimeBody  = 16 << 20
-	leaseEvery       = 20 * time.Second
 	noSecretLogEvery = int64(time.Minute)
 )
 
@@ -38,6 +37,7 @@ type RealtimeDeps struct {
 	Dispatcher      domain.Dispatcher
 	async           *engine.AsyncDispatcher // nil in sync mode
 	DispatchTimeout time.Duration
+	leaseEvery      time.Duration
 	onHubDrain      func()
 	sweeper         func(context.Context)
 	restRate        restLimiter
@@ -63,6 +63,7 @@ func NewRealtimeFromEnv(_ context.Context, getenv func(string) string, rs realti
 		PreviousSecret: getenv("INSTANCEZ_REALTIME_GATEWAY_SECRET_PREVIOUS"),
 
 		DispatchTimeout: rs.DispatchTimeout,
+		leaseEvery:      rs.LeaseTTL / 3,
 	}
 	gatewayURL := strings.TrimSpace(getenv("INSTANCEZ_REALTIME_GATEWAY_URL"))
 	if gatewayURL != "" {
@@ -78,7 +79,8 @@ func NewRealtimeFromEnv(_ context.Context, getenv func(string) string, rs realti
 	}
 	deps := engine.Deps{
 		DB: db, Keys: keys, Config: cfg, Caps: rs.Caps, Logger: logger, Metrics: realtime.Default,
-		Remote: remoteSender(rd.Secret, logger),
+		Remote:   remoteSender(rd.Secret, logger),
+		LeaseTTL: rs.LeaseTTL, SweepEvery: rs.SweepEvery, BindingCacheTTL: rs.BindingCacheTTL,
 	}
 	if gatewayURL != "" {
 		logger.Info("realtime gateway is remote", "url", gatewayURL)
@@ -166,7 +168,7 @@ func (r *RealtimeDeps) startLeases() (stop func()) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { defer close(done); r.Hub.RunLeases(ctx, leaseEvery) }()
+	go func() { defer close(done); r.Hub.RunLeases(ctx, r.leaseEvery) }()
 	return func() { cancel(); <-done }
 }
 

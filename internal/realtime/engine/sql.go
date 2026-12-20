@@ -21,7 +21,7 @@ WHERE conn_id = $1 AND topic = $2 AND join_ref = $13`
 
 	// ponytail: a clock stepping back across a restart is ignored until the old lease expires (60 s), then self-heals.
 	sqlUpsertGateway = `INSERT INTO realtime.gateways (id, boot, url, lease_expires)
-VALUES ($1, $2, $3, now() + interval '60 seconds')
+VALUES ($1, $2, $3, now() + make_interval(secs => $4))
 ON CONFLICT (id) DO UPDATE SET boot = EXCLUDED.boot, url = EXCLUDED.url,
   lease_expires = greatest(realtime.gateways.lease_expires, EXCLUDED.lease_expires)
 WHERE realtime.gateways.boot COLLATE "C" <= EXCLUDED.boot COLLATE "C" OR realtime.gateways.lease_expires < now()`

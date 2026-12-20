@@ -10,6 +10,9 @@ const (
 	defaultDBPoolMax       = 8
 	defaultDispatchQueue   = 4096
 	defaultDispatchTimeout = 3 * time.Second
+	defaultLeaseTTL        = 30 * time.Second
+	defaultSweepEvery      = 15 * time.Second
+	defaultBindingCacheTTL = 5 * time.Second
 )
 
 // Settings are the operator knobs read from INSTANCEZ_REALTIME_* env.
@@ -21,6 +24,10 @@ type Settings struct {
 	DispatchAsync   bool
 	DispatchQueue   int
 	DispatchTimeout time.Duration
+
+	LeaseTTL        time.Duration
+	SweepEvery      time.Duration
+	BindingCacheTTL time.Duration
 }
 
 func SettingsFromEnv(getenv func(string) string) (Settings, error) {
@@ -46,6 +53,15 @@ func SettingsFromEnv(getenv func(string) string) (Settings, error) {
 		return Settings{}, err
 	}
 	if s.DispatchTimeout, err = envDur(getenv, "INSTANCEZ_REALTIME_DISPATCH_TIMEOUT", defaultDispatchTimeout, 100*time.Millisecond); err != nil {
+		return Settings{}, err
+	}
+	if s.LeaseTTL, err = envDur(getenv, "INSTANCEZ_REALTIME_LEASE_TTL", defaultLeaseTTL, 15*time.Second); err != nil {
+		return Settings{}, err
+	}
+	if s.SweepEvery, err = envDur(getenv, "INSTANCEZ_REALTIME_SWEEP_INTERVAL", defaultSweepEvery, time.Second); err != nil {
+		return Settings{}, err
+	}
+	if s.BindingCacheTTL, err = envDur(getenv, "INSTANCEZ_REALTIME_BINDING_CACHE_TTL", defaultBindingCacheTTL, time.Millisecond); err != nil {
 		return Settings{}, err
 	}
 	return s, nil

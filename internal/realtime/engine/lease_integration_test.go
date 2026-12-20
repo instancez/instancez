@@ -60,18 +60,40 @@ func TestLeaseRenewsAndReturnsMissing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.V != 1 || resp.LeaseMS != 60000 {
+	if resp.V != 1 || resp.LeaseMS != 30000 {
 		t.Fatalf("resp %+v", resp)
 	}
 	if len(resp.Missing) != 1 || resp.Missing[0] != [3]string{"ghost", "realtime:x", "1"} {
 		t.Fatalf("missing %v", resp.Missing)
 	}
-	if n := env.count(`SELECT count(*) AS n FROM realtime.gateways WHERE lease_expires > now() + interval '50 seconds'`); n != 1 {
+	if n := env.count(`SELECT count(*) AS n FROM realtime.gateways WHERE lease_expires > now() + interval '25 seconds'`); n != 1 {
 		t.Fatal("lease not renewed")
 	}
 	if got := env.conns(); !slices.Equal(got, []string{"c1"}) {
 		t.Fatalf("rows %v", got)
 	}
+}
+
+func TestLeaseTTLApplied(t *testing.T) {
+	env := itSetup(t)
+	eng := New(Deps{
+		DB: env.req, Keys: env.km, Config: func() *domain.Config { return &domain.Config{Version: 1} },
+		Local: realtime.GatewayRef{ID: "gw1"}, LocalSender: env.sender, Remote: env.sender, LeaseTTL: 20 * time.Second,
+	})
+	resp, err := eng.Lease(context.Background(), leaseReq("gw1", "b1"))
+	if err != nil || resp.LeaseMS != 20000 {
+		t.Fatalf("resp %+v err %v", resp, err)
+	}
+	within := func(what string) {
+		t.Helper()
+		if n := env.count(`SELECT count(*) AS n FROM realtime.gateways WHERE id = 'gw1' AND lease_expires BETWEEN now() + interval '19 seconds' AND now() + interval '21 seconds'`); n != 1 {
+			t.Fatalf("%s: lease_expires not about 20s out", what)
+		}
+	}
+	within("lease")
+	env.exec(`DELETE FROM realtime.gateways`)
+	mustEvent(t, eng, "gw1", "c1", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
+	within("join")
 }
 
 func TestLeaseRejectsOtherContractVersion(t *testing.T) {

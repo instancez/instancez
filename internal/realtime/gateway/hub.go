@@ -52,7 +52,8 @@ type Hub struct {
 	sleep   func(context.Context, time.Duration) error
 	epoch   time.Time
 
-	leasing  sync.Map // host -> struct{} while its lease call is in flight
+	renew    atomic.Int64 // learned lease renew interval in ms, 0 until a lease succeeds
+	leasing  sync.Map     // host -> struct{} while its lease call is in flight
 	leaseSem chan struct{}
 
 	draining atomic.Bool

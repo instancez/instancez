@@ -478,7 +478,7 @@ func TestLeaseMissingSendsPhxError(t *testing.T) {
 	c.join("realtime:kept", "2")
 	conn := e.onlyConn("a.example.com")
 	lu.reply = func(realtime.LeaseReq) (realtime.LeaseResp, error) {
-		return realtime.LeaseResp{V: 1, LeaseMS: 60000, Missing: [][3]string{{conn.ID(), "realtime:gone", "1"}, {"ghost", "realtime:x", "1"}, {conn.ID(), "realtime:never-joined", "1"}, {conn.ID(), "realtime:kept", "stale"}}}, nil
+		return realtime.LeaseResp{V: 1, LeaseMS: 30000, Missing: [][3]string{{conn.ID(), "realtime:gone", "1"}, {"ghost", "realtime:x", "1"}, {conn.ID(), "realtime:never-joined", "1"}, {conn.ID(), "realtime:kept", "stale"}}}, nil
 	}
 	e.hub.leaseOnce(context.Background())
 
@@ -582,6 +582,36 @@ func TestRunLeasesTicks(t *testing.T) {
 	case <-done:
 	case <-time.After(3 * time.Second):
 		t.Fatal("RunLeases ignored cancel")
+	}
+}
+
+func TestRunLeasesFollowsServeLease(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		leaseMS int
+		want    time.Duration
+	}{
+		{"learned", 3000, time.Second},
+		{"none learned", 0, 20 * time.Second},
+		{"clamped to 1s", 600, time.Second},
+		{"above every", 90000, 20 * time.Second},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			lu := withLeases(e)
+			lu.reply = func(realtime.LeaseReq) (realtime.LeaseResp, error) {
+				return realtime.LeaseResp{V: 1, LeaseMS: c.leaseMS}, nil
+			}
+			e.dial("a.example.com")
+			eventually(t, "connected", func() bool { return len(e.hub.Hosts()) == 1 })
+			if got := e.hub.renewEvery(20 * time.Second); got != 20*time.Second {
+				t.Fatalf("before any lease the wait is %v, want every", got)
+			}
+			e.hub.leaseOnce(context.Background())
+			if got := e.hub.renewEvery(20 * time.Second); got != c.want {
+				t.Fatalf("wait after a lease %v, want %v", got, c.want)
+			}
+		})
 	}
 }
 

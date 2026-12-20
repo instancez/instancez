@@ -97,7 +97,7 @@ export const cases = [
   },
 
   {
-    name: 'presence: kill -9 gateway A, its members leave for B clients within 80 s plus slack',
+    name: 'presence: kill -9 gateway A, its members leave for B clients within 40 s plus slack',
     stack: { serves: 2, gateways: 2 },
     async run(stack) {
       const t = 'pres-kill'
@@ -108,9 +108,9 @@ export const cases = [
       assertEq((await presenceRows(stack)).length, 5)
       await stack.kill('gw0')
       const killedAt = Date.now()
-      await waitFor(() => onB.every((m) => leaveKeys(m).filter((k) => k.startsWith('a')).length >= 3), () => `B leaves ${onB.map(leaveKeys)}`, 82000 + slackMs)
+      await waitFor(() => onB.every((m) => leaveKeys(m).filter((k) => k.startsWith('a')).length >= 3), () => `B leaves ${onB.map(leaveKeys)}`, 40000 + slackMs)
       const took = (Date.now() - killedAt) / 1000
-      assert(took <= 82, `leaves took ${took}s`)
+      assert(took <= 42, `leaves took ${took}s`)
       for (const m of onB) {
         await m.waitKeys(['b1', 'b2'], 3000)
         assertEq(leaveKeys(m).filter((k) => k.startsWith('a')).join(), 'a1,a2,a3', 'one leave per dead member')
@@ -248,9 +248,9 @@ export const cases = [
       const at = Date.now()
       await sleep(3000)
       assertEq(watcher.leave.length, 0, 'leave must not arrive while the disconnect is lost')
-      await watcher.waitKeys([], 56000)
+      await watcher.waitKeys([], 46000)
       const took = (watcher.leave[0].at - at) / 1000
-      assert(took <= 55, `reconciled after ${took}s`)
+      assert(took <= 45, `reconciled after ${took}s`)
       assertEq((await presenceRows(stack)).length, 0)
       console.log(`       leave reconciled ${took.toFixed(1)}s after disconnect`)
     },

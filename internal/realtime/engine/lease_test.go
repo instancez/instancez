@@ -31,19 +31,27 @@ func TestMaintainHourlyOnly(t *testing.T) {
 	}
 }
 
-func TestMaybeSweepThrottledTo30s(t *testing.T) {
+func TestMaybeSweepHonoursInterval(t *testing.T) {
 	f, now := clockFix(t)
+	f.e.d.SweepEvery = 10 * time.Second
 	ctx := context.Background()
 	f.e.MaybeSweep(ctx)
-	*now = now.Add(29 * time.Second)
+	*now = now.Add(10*time.Second - time.Millisecond)
 	f.e.MaybeSweep(ctx)
-	if n := f.db.ran(sqlExpireGateways); n != 1 {
-		t.Fatalf("swept %d times inside 30s", n)
+	if n := f.db.ran(sqlDeadRows); n != 1 {
+		t.Fatalf("swept %d times at +9.999s", n)
 	}
-	*now = now.Add(2 * time.Second)
+	*now = now.Add(time.Millisecond)
 	f.e.MaybeSweep(ctx)
-	if n := f.db.ran(sqlExpireGateways); n != 2 {
-		t.Fatalf("swept %d times, want 2", n)
+	if n := f.db.ran(sqlDeadRows); n != 2 {
+		t.Fatalf("swept %d times at +10s, want 2", n)
+	}
+}
+
+func TestNewDefaultsLeaseSweepAndCache(t *testing.T) {
+	e := newFix(t).e
+	if e.d.LeaseTTL != 30*time.Second || e.d.SweepEvery != 15*time.Second || e.d.BindingCacheTTL != 5*time.Second {
+		t.Fatalf("defaults %v %v %v", e.d.LeaseTTL, e.d.SweepEvery, e.d.BindingCacheTTL)
 	}
 }
 

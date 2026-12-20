@@ -146,6 +146,9 @@ Read by `inz serve` and `inz dev`. See [Realtime](/build/realtime/) for how the 
 | `INSTANCEZ_REALTIME_DISPATCH_MODE` | `async` (`sync` on Lambda) | `async` delivers changes after the HTTP response. `sync` delivers before it. Lowercase only. |
 | `INSTANCEZ_REALTIME_DISPATCH_QUEUE` | `4096` | Most change batches waiting for delivery per replica. Minimum 1. |
 | `INSTANCEZ_REALTIME_DISPATCH_TIMEOUT` | `3s` | How long a write waits for a full queue, and how long one delivery may run, before it is dropped. Minimum `100ms`. |
+| `INSTANCEZ_REALTIME_LEASE_TTL` | `30s` | How long a gateway's lease lasts. Gateways renew every third of it. Sockets on a crashed gateway leave presence after about this plus one sweep. Minimum `15s`. |
+| `INSTANCEZ_REALTIME_SWEEP_INTERVAL` | `15s` | Most often a replica sweeps rows left by dead gateways. Minimum `1s`. |
+| `INSTANCEZ_REALTIME_BINDING_CACHE_TTL` | `5s` | How long a replica caches a table's change subscriptions between writes. Minimum `1ms`. |
 
 A cap lowers a YAML limit that is higher. `0` or unset means no cap. A value that is not a non-negative integer stops startup.
 

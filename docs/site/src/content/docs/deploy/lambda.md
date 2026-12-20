@@ -83,6 +83,8 @@ Lambda cannot hold WebSockets. Run [`inz gateway`](/build/realtime/#deploying-wi
 | `INSTANCEZ_REALTIME_GATEWAY_URL` | The gateway's public URL. Required when realtime is used. |
 | `INSTANCEZ_REALTIME_GATEWAY_SECRET` | Output of `inz gateway secret --host <host>`. |
 
+Lease calls invoke the function every `INSTANCEZ_REALTIME_LEASE_TTL / 3` (10s by default) per project with open sockets. Set `INSTANCEZ_REALTIME_LEASE_TTL=60s` to halve that.
+
 Realtime dispatch is synchronous on Lambda (`INSTANCEZ_REALTIME_DISPATCH_MODE=sync` by default), because the process freezes after the response.
 
 Each forwarded frame that needs serve is one invocation. Heartbeats and fast-path broadcasts cost none. API Gateway WebSockets cannot host the gateway.

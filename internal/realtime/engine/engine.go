@@ -30,6 +30,10 @@ type Deps struct {
 	Logger      *slog.Logger
 	Metrics     *realtime.Metrics
 	Now         func() time.Time
+
+	LeaseTTL        time.Duration
+	SweepEvery      time.Duration
+	BindingCacheTTL time.Duration
 }
 
 type Engine struct {
@@ -54,6 +58,15 @@ func New(d Deps) *Engine {
 	}
 	if d.Now == nil {
 		d.Now = time.Now
+	}
+	if d.LeaseTTL <= 0 {
+		d.LeaseTTL = 30 * time.Second
+	}
+	if d.SweepEvery <= 0 {
+		d.SweepEvery = 15 * time.Second
+	}
+	if d.BindingCacheTTL <= 0 {
+		d.BindingCacheTTL = 5 * time.Second
 	}
 	e := &Engine{d: d, handlers: map[string]FrameHandler{}, boots: map[string]string{}}
 	RegisterBroadcast(e)
