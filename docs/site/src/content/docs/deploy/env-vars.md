@@ -153,7 +153,7 @@ Read by `inz serve` and `inz dev`. See [Realtime](/build/realtime/) for how the 
 
 A cap lowers a YAML limit that is higher. `0` or unset means no cap. A value that is not a non-negative integer stops startup.
 
-All `INSTANCEZ_REALTIME_*` values are validated at startup, even when `INSTANCEZ_REALTIME_ENABLED=false`.
+The realtime tuning and cap variables and the `INSTANCEZ_GATEWAY_*` socket knobs are validated at startup, even when `INSTANCEZ_REALTIME_ENABLED=false`. `INSTANCEZ_REALTIME_GATEWAY_URL` and the gateway secret are only checked when realtime is enabled.
 
 ### Connection math
 

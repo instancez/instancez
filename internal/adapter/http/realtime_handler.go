@@ -52,6 +52,14 @@ func (r *RealtimeDeps) maybeSweep(ctx context.Context) {
 	}
 }
 
+// leaseInterval renews at a third of the TTL, falling back to the default when it is unset.
+func leaseInterval(ttl time.Duration) time.Duration {
+	if ttl <= 0 {
+		ttl = realtime.DefaultLeaseTTL
+	}
+	return ttl / 3
+}
+
 // NewRealtimeFromEnv reads the INSTANCEZ_REALTIME_* env and builds the engine and, when no remote gateway is declared, the in-process hub.
 func NewRealtimeFromEnv(_ context.Context, getenv func(string) string, rs realtime.Settings, db domain.RequestDB, keys *app.JWTKeyManager, cfg func() *domain.Config, logger *slog.Logger) (*RealtimeDeps, error) {
 	if !rs.Enabled {
@@ -63,7 +71,7 @@ func NewRealtimeFromEnv(_ context.Context, getenv func(string) string, rs realti
 		PreviousSecret: getenv("INSTANCEZ_REALTIME_GATEWAY_SECRET_PREVIOUS"),
 
 		DispatchTimeout: rs.DispatchTimeout,
-		leaseEvery:      rs.LeaseTTL / 3,
+		leaseEvery:      leaseInterval(rs.LeaseTTL),
 	}
 	gatewayURL := strings.TrimSpace(getenv("INSTANCEZ_REALTIME_GATEWAY_URL"))
 	if gatewayURL != "" {

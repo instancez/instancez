@@ -96,7 +96,7 @@ func (a *AsyncDispatcher) enqueue(ctx context.Context, rows []domain.Captured, g
 	return true
 }
 
-// Close stops intake (releasing blocked enqueuers, which drop), lets the workers drain the queues, and waits for them or ctx.
+// Close stops intake (releasing blocked enqueuers, which dispatch inline), lets the workers drain the queues, and waits for them or ctx.
 func (a *AsyncDispatcher) Close(ctx context.Context) error {
 	a.quitOn.Do(func() { close(a.quit) })
 	a.mu.Lock()
@@ -135,6 +135,7 @@ func (a *AsyncDispatcher) work(ch <-chan asyncJob) {
 		parts, held = a.coalesce(ch, first)
 		job := mergeJobs(parts)
 		if !a.run(func(ctx context.Context) { a.next.Dispatch(ctx, job.rows, job.gens) }, job.ctx) && len(parts) > 1 {
+			// a re-run can redeliver rows sent before a late panic
 			for _, p := range parts {
 				a.run(func(ctx context.Context) { a.next.Dispatch(ctx, p.rows, p.gens) }, p.ctx)
 			}

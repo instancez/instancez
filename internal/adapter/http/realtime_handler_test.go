@@ -468,3 +468,15 @@ func newRTFromEnv(getenv func(string) string, db domain.RequestDB, keys *app.JWT
 	}
 	return NewRealtimeFromEnv(context.Background(), getenv, rs, db, keys, cfg, logger)
 }
+
+func TestLeaseIntervalFallsBackOnZeroTTL(t *testing.T) {
+	if got := leaseInterval(0); got != realtime.DefaultLeaseTTL/3 {
+		t.Fatalf("zero ttl gave %v", got)
+	}
+	if got := leaseInterval(-time.Second); got != realtime.DefaultLeaseTTL/3 {
+		t.Fatalf("negative ttl gave %v", got)
+	}
+	if got := leaseInterval(30 * time.Second); got != 10*time.Second {
+		t.Fatalf("30s ttl gave %v", got)
+	}
+}

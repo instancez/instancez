@@ -219,11 +219,11 @@ func (e *Engine) runDispatch(ctx context.Context, rows []domain.Captured, gens [
 // MaxChangesPerTx is the current per-transaction capture limit.
 func (e *Engine) MaxChangesPerTx() int {
 	if e.d.Config == nil {
-		return 1000
+		return 0
 	}
 	cfg := e.d.Config()
 	if cfg == nil {
-		return 1000
+		return 0
 	}
 	return cfg.Realtime.EffectiveLimits().MaxChangesPerTx
 }
