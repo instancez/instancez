@@ -110,18 +110,14 @@ func warnNoDrainer() {
 	}
 }
 
-// afterCommit dispatches the drained rows, then runs the throttled sweep unless async workers do; it never fails the write.
+// afterCommit dispatches the drained rows, then runs the throttled sweep unless async workers do it after a job; it never fails the write.
 func afterCommit(c *gin.Context, rows []domain.Captured, gens []domain.Gen) {
 	v, _ := c.Get(realtimeDepsKey)
 	rd, _ := v.(*RealtimeDeps)
 	if rd == nil {
 		return
 	}
-	budget := rd.dispatchTimeout
-	if budget <= 0 {
-		budget = dispatchBudget
-	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), budget)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), rd.DispatchTimeout)
 	defer cancel()
 	if host, err := realtime.NormalizeServeHost(c.Request.Host); err == nil {
 		ctx = engine.WithHost(ctx, host)
@@ -134,7 +130,7 @@ func afterCommit(c *gin.Context, rows []domain.Captured, gens []domain.Gen) {
 	if len(rows) > 0 && rd.Dispatcher != nil {
 		rd.Dispatcher.Dispatch(ctx, rows, gens)
 	}
-	if rd.async == nil {
+	if rd.async == nil || len(rows) == 0 {
 		rd.maybeSweep(ctx)
 	}
 }

@@ -38,7 +38,7 @@ func newTestAsync(next domain.Dispatcher, after func(context.Context), workers, 
 func TestAfterCommitAsyncDoesNotWait(t *testing.T) {
 	slow := &slowDispatcher{block: make(chan struct{})}
 	var sweeps atomic.Int32
-	rd := &RealtimeDeps{Enabled: true, sweeper: func(context.Context) { sweeps.Add(1) }}
+	rd := &RealtimeDeps{Enabled: true, DispatchTimeout: time.Second, sweeper: func(context.Context) { sweeps.Add(1) }}
 	rd.async = newTestAsync(slow, rd.maybeSweep, 2, 8)
 	rd.Dispatcher = rd.async
 	t.Cleanup(func() {
@@ -68,7 +68,7 @@ func TestAfterCommitAsyncDoesNotWait(t *testing.T) {
 func TestAfterCommitAsyncSweepRunsInWorker(t *testing.T) {
 	slow := &slowDispatcher{}
 	swept := make(chan struct{}, 1)
-	rd := &RealtimeDeps{Enabled: true, sweeper: func(context.Context) { swept <- struct{}{} }}
+	rd := &RealtimeDeps{Enabled: true, DispatchTimeout: time.Second, sweeper: func(context.Context) { swept <- struct{}{} }}
 	rd.async = newTestAsync(slow, rd.maybeSweep, 1, 4)
 	rd.Dispatcher = rd.async
 	t.Cleanup(func() { rd.closeDispatch(context.Background()) })
@@ -83,7 +83,7 @@ func TestAfterCommitAsyncSweepRunsInWorker(t *testing.T) {
 
 func TestAfterCommitUsesConfiguredTimeout(t *testing.T) {
 	slow := &slowDispatcher{}
-	rd := &RealtimeDeps{Enabled: true, Dispatcher: slow, dispatchTimeout: 700 * time.Millisecond}
+	rd := &RealtimeDeps{Enabled: true, Dispatcher: slow, DispatchTimeout: 700 * time.Millisecond}
 	commitCase(t, rd, &fakeTx{log: new([]string), rows: []domain.Captured{{Seq: 1}}}, true, "")
 	if b := time.Duration(slow.budget.Load()); b <= 0 || b > 700*time.Millisecond {
 		t.Fatalf("budget %v", b)
@@ -133,5 +133,37 @@ func TestStartDispatchModes(t *testing.T) {
 				t.Fatalf("async=%v", rd.async != nil)
 			}
 		})
+	}
+}
+
+func TestShutdownDrainsQueueBeforeHub(t *testing.T) {
+	slow := &slowDispatcher{delay: 50 * time.Millisecond}
+	rd := &RealtimeDeps{Enabled: true}
+	rd.async = newTestAsync(slow, nil, 1, 16)
+	rd.Dispatcher = rd.async
+	var deliveredAtHubDrain int32 = -1
+	rd.onHubDrain = func() { deliveredAtHubDrain = slow.deliver.Load() }
+	for i := range 4 {
+		rd.Dispatcher.Dispatch(context.Background(), []domain.Captured{{Seq: int64(i), Kind: 'I', Table: "t"}}, nil)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := (&Server{realtime: rd}).Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if deliveredAtHubDrain != 4 {
+		t.Fatalf("hub drained after %d of 4 deliveries", deliveredAtHubDrain)
+	}
+}
+
+func TestEmptyCommitStillSweepsInAsyncMode(t *testing.T) {
+	var sweeps atomic.Int32
+	rd := &RealtimeDeps{Enabled: true, DispatchTimeout: time.Second, sweeper: func(context.Context) { sweeps.Add(1) }}
+	rd.async = newTestAsync(&slowDispatcher{}, rd.maybeSweep, 1, 4)
+	rd.Dispatcher = rd.async
+	t.Cleanup(func() { rd.closeDispatch(context.Background()) })
+	commitCase(t, rd, &fakeTx{log: new([]string)}, true, "")
+	if sweeps.Load() != 1 {
+		t.Fatalf("sweeps=%d", sweeps.Load())
 	}
 }

@@ -124,6 +124,9 @@ func TestAsyncDispatchFullBlocksThenDrops(t *testing.T) {
 	if !strings.Contains(metricsText(m), "instancez_realtime_dispatch_dropped_total 1") {
 		t.Fatalf("no drop counted:\n%s", metricsText(m))
 	}
+	if !strings.Contains(metricsText(m), "instancez_realtime_dispatch_queued 1") {
+		t.Fatalf("drop must leave queued at 1:\n%s", metricsText(m))
+	}
 	close(r.block)
 	closeOK(t, a)
 	if got := r.seen["public.a"]; len(got) != 2 || got[0] != 1 || got[1] != 2 {
@@ -295,5 +298,34 @@ func TestShardOf(t *testing.T) {
 	}
 	if shardOf([]domain.Captured{{Kind: 'B', New: []byte("not json")}}, 4) != shardOf([]domain.Captured{{Kind: 'B'}}, 4) {
 		t.Fatal("unparseable broadcast rows share one key")
+	}
+}
+
+func TestShardOfMultiTableJobsKeyOnFirstTable(t *testing.T) {
+	two := func(first, second string) []domain.Captured {
+		return []domain.Captured{asyncRow(first, 1)[0], asyncRow(second, 2)[0]}
+	}
+	n := 64
+	if shardOf(two("a", "b"), n) != shardOf(two("a", "c"), n) || shardOf(two("a", "b"), n) != shardOf(asyncRow("a", 3), n) {
+		t.Fatal("jobs with the same first table must share a shard")
+	}
+	if shardOf(two("b", "a"), n) != shardOf(asyncRow("b", 3), n) {
+		t.Fatal("a multi-table job shards by its first table")
+	}
+}
+
+func TestAsyncDispatchSameFirstTableKeepsOrder(t *testing.T) {
+	r := newAsyncRec()
+	a, _ := newAsync(t, r, nil, 4, 4096, time.Second)
+	for i := int64(1); i <= 100; i++ {
+		rows := []domain.Captured{asyncRow("a", i)[0], asyncRow(fmt.Sprintf("x%d", i%5), i)[0]}
+		a.Dispatch(context.Background(), rows, nil)
+	}
+	closeOK(t, a)
+	got := r.seen["public.a"]
+	for i := 1; i < len(got); i++ {
+		if got[i] <= got[i-1] {
+			t.Fatalf("out of order: %v", got)
+		}
 	}
 }

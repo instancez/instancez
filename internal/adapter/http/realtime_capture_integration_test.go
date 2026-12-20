@@ -115,7 +115,7 @@ func newCapEnvWith(t *testing.T, enabled bool, wrap func(domain.Dispatcher) doma
 	}
 	srv := instancezhttp.NewServer(instancezhttp.ServerDeps{
 		Config: cfg, DB: req, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), DevMode: true, JWTKeys: keys,
-		Realtime: &instancezhttp.RealtimeDeps{Enabled: enabled, Dispatcher: front},
+		Realtime: &instancezhttp.RealtimeDeps{Enabled: enabled, DispatchTimeout: 3 * time.Second, Dispatcher: front},
 	})
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
@@ -295,7 +295,7 @@ func rpcCountServer(t *testing.T, cfg *domain.Config) (*httptest.Server, *counti
 	db := &countingDB{Database: req.Database}
 	srv := instancezhttp.NewServer(instancezhttp.ServerDeps{
 		Config: cfg, DB: domain.RequestDB{Database: db}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), DevMode: true, JWTKeys: keys,
-		Realtime: &instancezhttp.RealtimeDeps{Enabled: true, Dispatcher: &recDispatcher{}},
+		Realtime: &instancezhttp.RealtimeDeps{Enabled: true, DispatchTimeout: 3 * time.Second, Dispatcher: &recDispatcher{}},
 	})
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -89,7 +90,7 @@ func TestRealtimeCommit(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var log []string
-			rd := &RealtimeDeps{Enabled: true, Dispatcher: &spyDispatcher{log: &log, panic: tc.panicD}}
+			rd := &RealtimeDeps{Enabled: true, DispatchTimeout: time.Second, Dispatcher: &spyDispatcher{log: &log, panic: tc.panicD}}
 			ok, code := commitCase(t, rd, tc.tx(&log), tc.capture, tc.prefer)
 			if ok != tc.wantOK || code != tc.wantCode {
 				t.Fatalf("ok=%v code=%d, want %v %d", ok, code, tc.wantOK, tc.wantCode)
@@ -108,7 +109,7 @@ func TestRealtimeCommit(t *testing.T) {
 
 func TestRealtimeCommitDrainsAndCommitsOnce(t *testing.T) {
 	var log []string
-	rd := &RealtimeDeps{Enabled: true, Dispatcher: &spyDispatcher{log: &log}}
+	rd := &RealtimeDeps{Enabled: true, DispatchTimeout: time.Second, Dispatcher: &spyDispatcher{log: &log}}
 	if ok, _ := commitCase(t, rd, &fakeTx{log: &log, rows: []domain.Captured{{Seq: 1}}}, true, ""); !ok {
 		t.Fatal("commit failed")
 	}
@@ -203,7 +204,7 @@ func TestAfterCommitOrderAndSweepWithoutRows(t *testing.T) {
 			w := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(w)
 			c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
-			rd := &RealtimeDeps{Enabled: true, sweeper: func(context.Context) { log = append(log, "sweep") }}
+			rd := &RealtimeDeps{Enabled: true, DispatchTimeout: time.Second, sweeper: func(context.Context) { log = append(log, "sweep") }}
 			rd.Dispatcher = &writtenCheckDispatcher{log: &log, c: c, t: t}
 			c.Set(realtimeDepsKey, rd)
 			ctx := domain.WithRealtimeCapture(context.Background(), 10)

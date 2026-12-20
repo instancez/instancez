@@ -65,10 +65,17 @@ func (a *AsyncDispatcher) Dispatch(ctx context.Context, rows []domain.Captured, 
 		return
 	}
 	job := asyncJob{ctx: context.WithoutCancel(ctx), rows: rows, gens: gens}
+	shard := a.shards[shardOf(rows, len(a.shards))]
+	a.metrics.Gauge("instancez_realtime_dispatch_queued", 1)
 	select {
-	case a.shards[shardOf(rows, len(a.shards))] <- job:
-		a.metrics.Gauge("instancez_realtime_dispatch_queued", 1)
+	case shard <- job:
+		return
+	default:
+	}
+	select {
+	case shard <- job:
 	case <-ctx.Done():
+		a.metrics.Gauge("instancez_realtime_dispatch_queued", -1)
 		a.metrics.Inc("instancez_realtime_dispatch_dropped_total")
 		a.warnDropped(len(rows))
 	}

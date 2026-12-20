@@ -104,11 +104,11 @@ channel.on('system', {}, (msg) => {
 
 Only writes made through `inz serve` or `inz dev` emit events: the REST API, `rpc`, code functions and `realtime.send` from SQL they run. An `rpc` call is captured only when some table has `realtime` on or the rpc body contains `realtime.`. An rpc that reaches `realtime.send` only through another function or a trigger, with no realtime table, stores the message but does not push it. A `GET` rpc is never captured. Writes that skip it, such as `psql` or another tool connected to the database, emit nothing. TRUNCATE emits nothing.
 
-Events from one transaction arrive in write order. Events from separate transactions on the same table arrive in commit-enqueue order (see Dispatch). Across tables there is no order.
+Events from one transaction arrive in write order. Transactions whose first change is on the same table arrive in commit-enqueue order, and so do broadcast-only transactions to the same first topic (see Dispatch). A transaction that touches several tables or topics is ordered only by its first one, so its later changes can interleave with other transactions. Otherwise there is no order.
 
 ### Dispatch
 
-By default `inz serve` delivers changes after the HTTP response, so a write does not wait for subscribers. Jobs are sharded across up to 4 workers by table (or by topic for broadcasts), so each table's transactions are delivered in the order they were enqueued.
+By default `inz serve` delivers changes after the HTTP response, so a write does not wait for subscribers. Jobs are sharded across up to 4 workers by the first change in the transaction: its table, or its first topic for a broadcast-only transaction. Jobs with the same first key are delivered in the order they were enqueued. REST `/api/broadcast` skips the queue and sends immediately.
 
 - **Full queue:** a write waits up to `INSTANCEZ_REALTIME_DISPATCH_TIMEOUT` for room, then its changes are dropped and `instancez_realtime_dispatch_dropped_total` counts it. A warning logs at most once a minute.
 - **Memory:** at most `INSTANCEZ_REALTIME_DISPATCH_QUEUE` x `max_changes_per_tx` captured rows wait in memory.

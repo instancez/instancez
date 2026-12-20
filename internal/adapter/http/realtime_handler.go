@@ -37,7 +37,8 @@ type RealtimeDeps struct {
 	Enabled         bool
 	Dispatcher      domain.Dispatcher
 	async           *engine.AsyncDispatcher // nil in sync mode
-	dispatchTimeout time.Duration
+	DispatchTimeout time.Duration
+	onHubDrain      func()
 	sweeper         func(context.Context)
 	restRate        restLimiter
 }
@@ -61,7 +62,7 @@ func NewRealtimeFromEnv(_ context.Context, getenv func(string) string, rs realti
 		Secret:         getenv("INSTANCEZ_REALTIME_GATEWAY_SECRET"),
 		PreviousSecret: getenv("INSTANCEZ_REALTIME_GATEWAY_SECRET_PREVIOUS"),
 
-		dispatchTimeout: rs.DispatchTimeout,
+		DispatchTimeout: rs.DispatchTimeout,
 	}
 	gatewayURL := strings.TrimSpace(getenv("INSTANCEZ_REALTIME_GATEWAY_URL"))
 	if gatewayURL != "" {
@@ -171,6 +172,9 @@ func (r *RealtimeDeps) startLeases() (stop func()) {
 
 // drain closes the hub's sockets with 1001, spread over half the remaining shutdown budget.
 func (r *RealtimeDeps) drain(ctx context.Context) {
+	if r != nil && r.onHubDrain != nil {
+		r.onHubDrain()
+	}
 	if r == nil || r.Hub == nil {
 		return
 	}
