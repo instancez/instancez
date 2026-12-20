@@ -291,8 +291,93 @@ BEGIN
   END LOOP;
   PERFORM set_config('realtime.probe_write', 'off', true);
 END $$;`,
+		realtimeJoinFunction,
 	}
 }
+
+// realtimeJoinFunction runs a whole channel join under the topic locks; plpgsql takes a fresh snapshot per statement, so reads see the previous lock holder's commit.
+const realtimeJoinFunction = `CREATE OR REPLACE FUNCTION realtime._join(p jsonb) RETURNS jsonb
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+DECLARE
+  v_conn text := p->>'conn_id';
+  v_topic text := p->>'topic';
+  v_private boolean := (p->>'private')::boolean;
+  v_max int := coalesce((p->>'max_channels')::int, 0);
+  v_pres jsonb; v_old jsonb; v_old_ref text; v_old_private boolean;
+  v_prev jsonb; v_cur jsonb; v_state jsonb;
+  v_schemas text[]; v_tables text[];
+BEGIN
+  -- the cap counts other topics of this connection
+  IF v_max > 0 AND (SELECT count(*) FROM realtime.subscriptions WHERE conn_id = v_conn AND topic <> v_topic) >= v_max THEN
+    RETURN '{"limit":true}';
+  END IF;
+
+  -- same keys and hash order as the Go-side topic lock
+  PERFORM pg_advisory_xact_lock(h)
+  FROM (SELECT DISTINCT hashtextextended(k, 0) AS h FROM unnest(ARRAY['false:' || v_topic, 'true:' || v_topic]) AS k) s ORDER BY h;
+
+  SELECT coalesce(jsonb_agg(to_jsonb(r)), '[]') INTO v_prev FROM (
+    SELECT DISTINCT s.topic, s.private, s.gateway_id, s.host, g.url
+    FROM realtime.subscriptions s
+    JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
+    WHERE s.topic = v_topic AND s.private = v_private) r;
+
+  WITH d AS (DELETE FROM realtime.bindings WHERE conn_id = v_conn AND topic = v_topic RETURNING schema_name, table_name)
+  SELECT coalesce(array_agg(schema_name), '{}'), coalesce(array_agg(table_name), '{}') INTO v_schemas, v_tables FROM d;
+  DELETE FROM realtime.presence WHERE conn_id = v_conn AND topic = v_topic
+  RETURNING jsonb_build_object('key', key, 'phx_ref', phx_ref, 'meta', meta) INTO v_pres;
+  DELETE FROM realtime.subscriptions WHERE conn_id = v_conn AND topic = v_topic
+  RETURNING join_ref, private INTO v_old_ref, v_old_private;
+  IF FOUND THEN
+    v_old := jsonb_build_object('join_ref', v_old_ref, 'private', v_old_private, 'presence', v_pres);
+  END IF;
+
+  INSERT INTO realtime.subscriptions
+    (conn_id, topic, private, join_ref, gateway_id, boot, vsn, role, user_id, email, claims, token_exp,
+     self, ack, presence_enabled, presence_key, can_read, can_write, can_persist, can_presence_read, can_presence_write, host)
+  VALUES (v_conn, v_topic, v_private, p->>'join_ref', p->>'gateway_id', p->>'boot', p->>'vsn', p->>'role',
+     NULLIF(p->>'user_id', '')::uuid, NULLIF(p->>'email', ''), coalesce(p->'claims', '{}'), to_timestamp(NULLIF((p->>'token_exp')::bigint, 0)),
+     (p->>'self')::boolean, (p->>'ack')::boolean, (p->>'presence_enabled')::boolean, NULLIF(p->>'presence_key', ''),
+     (p->>'can_read')::boolean, (p->>'can_write')::boolean, (p->>'can_persist')::boolean,
+     (p->>'can_presence_read')::boolean, (p->>'can_presence_write')::boolean, p->>'host');
+
+  INSERT INTO realtime.gateways (id, boot, url, lease_expires)
+  VALUES (p->>'gateway_id', p->>'boot', p->>'url', now() + make_interval(secs => (p->>'lease_secs')::double precision))
+  ON CONFLICT (id) DO UPDATE SET boot = EXCLUDED.boot, url = EXCLUDED.url,
+    lease_expires = greatest(realtime.gateways.lease_expires, EXCLUDED.lease_expires)
+  WHERE realtime.gateways.boot COLLATE "C" <= EXCLUDED.boot COLLATE "C" OR realtime.gateways.lease_expires < now();
+
+  SELECT coalesce(jsonb_agg(to_jsonb(r)), '[]') INTO v_cur FROM (
+    SELECT DISTINCT s.topic, s.private, s.gateway_id, s.host, g.url
+    FROM realtime.subscriptions s
+    JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
+    WHERE s.topic = v_topic AND s.private = v_private) r;
+
+  -- one ordered gen bump over the new and the replaced bindings
+  IF jsonb_array_length(p->'bindings') > 0 OR cardinality(v_schemas) > 0 THEN
+    WITH ins AS (
+      INSERT INTO realtime.bindings (conn_id, topic, ord, id, event, schema_name, table_name, filter, columns)
+      SELECT v_conn, v_topic, (b->>'ord')::smallint, (b->>'id')::int, b->>'event', b->>'schema_name', b->>'table_name',
+             NULLIF(b->>'filter', ''),
+             CASE WHEN jsonb_typeof(b->'columns') = 'array' THEN ARRAY(SELECT jsonb_array_elements_text(b->'columns')) END
+      FROM jsonb_array_elements(p->'bindings') b
+      RETURNING schema_name, table_name)
+    INSERT INTO realtime.binding_gen (schema_name, table_name)
+    SELECT s, t FROM (SELECT schema_name AS s, table_name AS t FROM ins UNION SELECT * FROM unnest(v_schemas, v_tables)) u ORDER BY s, t
+    ON CONFLICT (schema_name, table_name) DO UPDATE SET gen = realtime.binding_gen.gen + 1;
+  END IF;
+
+  IF (p->>'want_state')::boolean THEN
+    SELECT coalesce(jsonb_agg(jsonb_build_object('key', pr.key, 'phx_ref', pr.phx_ref, 'meta', pr.meta) ORDER BY pr.key, pr.updated_at), '[]')
+    INTO v_state
+    FROM realtime.presence pr
+    JOIN realtime.subscriptions s ON s.conn_id = pr.conn_id AND s.topic = pr.topic
+    JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
+    WHERE pr.topic = v_topic AND pr.private = v_private AND (s.token_exp IS NULL OR s.token_exp > now());
+  END IF;
+
+  RETURN jsonb_build_object('prev', v_prev, 'cur', v_cur, 'old', v_old, 'state', v_state);
+END $$;`
 
 // generateRealtimeFunctionGrants limits the SECURITY DEFINER helpers; call after generateRealtimeFunctions.
 func generateRealtimeFunctionGrants(roles domain.Roles) []string {
@@ -303,6 +388,8 @@ func generateRealtimeFunctionGrants(roles domain.Roles) []string {
 		`REVOKE ALL ON FUNCTION realtime._ensure_partition(timestamp), realtime._probe(text, text[]), realtime._send(jsonb, bytea, text, text, boolean) FROM PUBLIC;`,
 		fmt.Sprintf(`GRANT EXECUTE ON FUNCTION realtime._ensure_partition(timestamp), realtime._probe(text, text[]), realtime._send(jsonb, bytea, text, text, boolean) TO %s;`, apiRoles),
 		fmt.Sprintf(`GRANT EXECUTE ON FUNCTION realtime.topic(), realtime.authorize(text, text[], text[]) TO %s;`, apiRoles),
+		`REVOKE ALL ON FUNCTION realtime._join(jsonb) FROM PUBLIC;`,
+		fmt.Sprintf(`GRANT EXECUTE ON FUNCTION realtime._join(jsonb) TO %s;`, roles.Service),
 		`REVOKE ALL ON FUNCTION realtime._subscribed(text, text), realtime._ensure_buffer(), realtime.capture(), realtime.capture_update(), realtime.capture_prime(), realtime.capture_messages(), realtime.drain(), realtime.drain_gens() FROM PUBLIC;`,
 		fmt.Sprintf(`GRANT EXECUTE ON FUNCTION realtime.drain(), realtime.drain_gens() TO %s;`, apiRoles),
 	}

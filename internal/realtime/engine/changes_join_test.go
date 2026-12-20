@@ -48,9 +48,9 @@ func (f *fix) stored() []map[string]any {
 	var rows []map[string]any
 	f.db.mu.Lock()
 	defer f.db.mu.Unlock()
-	for _, a := range f.insertArgs {
+	for _, a := range f.joins {
 		var r []map[string]any
-		if err := json.Unmarshal([]byte(a[2].(string)), &r); err != nil {
+		if err := json.Unmarshal(a.Bindings, &r); err != nil {
 			f.t.Fatal(err)
 		}
 		rows = append(rows, r...)
@@ -289,9 +289,6 @@ func TestBindingsAllOrNothing(t *testing.T) {
 	if pgSystem(t, res)["status"] != "error" || len(f.stored()) != 0 {
 		t.Fatalf("one bad binding must store none: %v", f.stored())
 	}
-	if f.db.ran(sqlInsertBindings) != 0 {
-		t.Fatal("insert ran")
-	}
 }
 
 func TestBindingsOneStatementForManyBindings(t *testing.T) {
@@ -301,8 +298,8 @@ func TestBindingsOneStatementForManyBindings(t *testing.T) {
 		bs[i] = bnd{"event": "*", "schema": "public", "table": "todos", "filter": fmt.Sprintf("id=eq.%d", i)}
 	}
 	res := f.joinBindings(false, bs...)
-	if pgSystem(t, res)["status"] != "ok" || f.db.ran(sqlInsertBindings) != 1 || len(f.stored()) != 100 {
-		t.Fatalf("ran=%d stored=%d", f.db.ran(sqlInsertBindings), len(f.stored()))
+	if pgSystem(t, res)["status"] != "ok" || len(f.stored()) != 100 {
+		t.Fatalf("stored=%d", len(f.stored()))
 	}
 }
 
@@ -320,7 +317,7 @@ func TestBindingsAbsentOrEmptyIsNoop(t *testing.T) {
 	f := newFix(t)
 	res := f.event(joinEv(testPK, "realtime:room", map[string]any{"config": map[string]any{}}))
 	_, resp := replyOf(t, res)
-	if _, has := resp["postgres_changes"]; has || pgSystem(t, res) != nil || f.db.ran(sqlInsertBindings) != 0 {
+	if _, has := resp["postgres_changes"]; has || pgSystem(t, res) != nil || len(f.stored()) != 0 {
 		t.Fatalf("no bindings must change nothing: %v", resp)
 	}
 	f = newFix(t)
@@ -352,8 +349,8 @@ func TestWaitInvalidBindingJoinError(t *testing.T) {
 	if slices.Contains(events(res), "phx_close") || len(res.Channels) != 0 || pgSystem(t, res) != nil {
 		t.Fatalf("retryable fail must not close or join: %v", events(res))
 	}
-	if f.db.rollbacks != 1 || len(f.stored()) != 0 {
-		t.Fatalf("rollbacks=%d", f.db.rollbacks)
+	if f.db.begins != 0 || len(f.stored()) != 0 {
+		t.Fatalf("a failing wait must not open a tx: begins=%d", f.db.begins)
 	}
 }
 
@@ -372,7 +369,7 @@ func TestWaitValidBindingOk(t *testing.T) {
 
 func TestBindingStoreFailurePropagates(t *testing.T) {
 	f := newFix(t)
-	f.failExec[sqlInsertBindings] = fmt.Errorf("db down")
+	f.failExec[sqlJoin] = fmt.Errorf("db down")
 	f.cfg = bindingsCfg()
 	_, err := f.e.Event(t.Context(), joinEv(testPK, "realtime:room", map[string]any{"config": map[string]any{"postgres_changes": []bnd{ins("*", "public", "todos")}}}))
 	if err == nil || f.db.rollbacks != 1 {

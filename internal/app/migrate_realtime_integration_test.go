@@ -4,6 +4,7 @@ package app_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -473,5 +474,83 @@ func TestProbeAndEnsurePartitionRejectDirectAPICalls(t *testing.T) {
 		if _, err := tx.Exec(ctx, q); err != nil {
 			t.Errorf("%s must keep working through its definer helpers: %v", name, err)
 		}
+	}
+}
+
+func TestRealtimeInternalFunctionsNotCallableByUsers(t *testing.T) {
+	owner, _ := rtSetup(t, rtConfig())
+	for role, want := range map[string]bool{"anon": false, "authenticated": false, "service_role": true} {
+		row, err := owner.QueryRow(context.Background(), `SELECT has_function_privilege($1, 'realtime._join(jsonb)', 'EXECUTE') AS ok`, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row["ok"] != want {
+			t.Errorf("%s may execute realtime._join: %v, want %v", role, row["ok"], want)
+		}
+	}
+}
+
+func rtJoinArgs(conn, topic string, extra map[string]any) string {
+	m := map[string]any{
+		"conn_id": conn, "topic": topic, "private": false, "join_ref": "1", "gateway_id": "gw", "boot": "b", "url": "http://gw",
+		"vsn": "2.0.0", "role": "anon", "user_id": nil, "email": nil, "claims": map[string]any{}, "token_exp": 0,
+		"self": false, "ack": false, "presence_enabled": false, "presence_key": "", "can_read": true, "can_write": true,
+		"can_persist": false, "can_presence_read": true, "can_presence_write": true, "host": "", "lease_secs": 60,
+		"max_channels": 0, "want_state": false, "bindings": []any{},
+	}
+	for k, v := range extra {
+		m[k] = v
+	}
+	b, _ := json.Marshal(m)
+	return string(b)
+}
+
+func TestRealtimeJoinFunctionEdgeInputs(t *testing.T) {
+	owner, req := rtSetup(t, rtConfig())
+	ctx := context.Background()
+	join := func(conn, topic string, extra map[string]any) string {
+		t.Helper()
+		tx := rtBegin(t, req, rtService)
+		row, err := tx.QueryRow(ctx, `SELECT realtime._join($1::jsonb)::text AS r`, rtJoinArgs(conn, topic, extra))
+		if err != nil {
+			t.Fatalf("_join: %v", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprint(row["r"])
+	}
+	// max_channels 0 is unlimited, null identity and empty claims store as NULL and {}.
+	for i := range 5 {
+		if got := join("c", fmt.Sprintf("room%d", i), nil); strings.Contains(got, `"limit"`) {
+			t.Fatalf("max_channels=0 must not limit: %s", got)
+		}
+	}
+	row, err := owner.QueryRow(ctx, `SELECT user_id IS NULL AND email IS NULL AND token_exp IS NULL AND claims = '{}' AS ok, (SELECT count(*) FROM realtime.subscriptions) AS n FROM realtime.subscriptions LIMIT 1`)
+	if err != nil || row["ok"] != true || row["n"] != int64(5) {
+		t.Fatalf("row %v err %v", row, err)
+	}
+	if got := join("c", "extra", map[string]any{"max_channels": 5}); got != `{"limit": true}` {
+		t.Fatalf("sixth topic over a cap of 5: %s", got)
+	}
+	if got := join("c", "room0", map[string]any{"max_channels": 5, "join_ref": "2"}); !strings.Contains(got, `"old": {"private": false, "join_ref": "1"`) {
+		t.Fatalf("rejoin of an existing topic is not capped and reports the old row: %s", got)
+	}
+	if n, _ := owner.QueryRow(ctx, `SELECT count(*) AS n FROM realtime.bindings`); n["n"] != int64(0) {
+		t.Fatalf("empty bindings stored rows: %v", n)
+	}
+	if n, _ := owner.QueryRow(ctx, `SELECT count(*) AS n FROM realtime.binding_gen`); n["n"] != int64(0) {
+		t.Fatalf("empty bindings must not bump gens: %v", n)
+	}
+}
+
+func TestRealtimeJoinFunctionIdempotentAcrossReboots(t *testing.T) {
+	owner, req := rtSetup(t, rtConfig())
+	if err := app.NewMigrator(owner).Apply(context.Background(), rtConfig()); err != nil {
+		t.Fatalf("second apply: %v", err)
+	}
+	tx := rtBegin(t, req, rtService)
+	if _, err := tx.QueryRow(context.Background(), `SELECT realtime._join($1::jsonb)::text AS r`, rtJoinArgs("c", "room", nil)); err != nil {
+		t.Fatalf("_join after reapply: %v", err)
 	}
 }

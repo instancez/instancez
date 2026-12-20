@@ -64,9 +64,6 @@ func replayInt(raw json.RawMessage, def int64) (n int64, set bool, err error) {
 	return n, true, nil
 }
 
-// RegisterReplay installs the broadcast replay join hook.
-func RegisterReplay(e *Engine) { e.OnJoin(e.joinReplay) }
-
 func (e *Engine) joinReplay(ctx context.Context, tx domain.Tx, j *Join) error {
 	if r := bytes.TrimSpace(j.Cfg.Broadcast.Replay); len(r) == 0 || string(r) == "null" {
 		return nil

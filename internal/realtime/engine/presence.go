@@ -179,11 +179,8 @@ func parseMetaFields(raw json.RawMessage) (json.RawMessage, error) {
 	return json.Marshal(m)
 }
 
-// RegisterPresence installs the presence frame handler, state on join and leave diffs.
-func RegisterPresence(e *Engine) {
-	e.OnJoin(e.joinPresence)
-	e.OnLeave(e.leavePresence)
-}
+// RegisterPresence installs the presence leave diffs.
+func RegisterPresence(e *Engine) { e.OnLeave(e.leavePresence) }
 
 func presenceRows(rows []map[string]any) []PresenceRow {
 	out := make([]PresenceRow, len(rows))
@@ -196,18 +193,6 @@ func presenceRows(rows []map[string]any) []PresenceRow {
 func presenceState(ctx context.Context, tx domain.Tx, topic string, private bool) ([]PresenceRow, error) {
 	rows, err := tx.Query(ctx, sqlPresenceState, topic, private)
 	return presenceRows(rows), err
-}
-
-func (e *Engine) joinPresence(ctx context.Context, tx domain.Tx, j *Join) error {
-	if !j.Cfg.Presence.Enabled || !j.PresenceRead {
-		return nil
-	}
-	rows, err := presenceState(ctx, tx, j.Sub.Topic, j.Sub.Private)
-	if err != nil {
-		return err
-	}
-	j.After = append(j.After, realtime.Outbound{Event: "presence_state", Data: encodeState(rows)})
-	return nil
 }
 
 func replyIfRef(c chanID, status string, response any) []realtime.Outbound {

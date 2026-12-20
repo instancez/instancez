@@ -3,7 +3,7 @@ package engine
 const (
 	sqlLockTopics = `SELECT pg_advisory_xact_lock(h) FROM (SELECT DISTINCT hashtextextended(k, 0) AS h FROM unnest($1::text[]) AS k) s ORDER BY h`
 
-	sqlCountOthers = `SELECT count(*)::int AS n FROM realtime.subscriptions WHERE conn_id = $1 AND topic <> $2`
+	sqlJoin = `SELECT realtime._join($1::jsonb)::text AS r`
 
 	sqlConnTopics = `SELECT topic, private FROM realtime.subscriptions WHERE conn_id = $1`
 
@@ -13,12 +13,6 @@ const (
   COALESCE(user_id::text, '') AS user_id, COALESCE(email, '') AS email, claims::text AS claims,
   extract(epoch FROM token_exp)::bigint AS token_exp, self, ack, presence_enabled, can_write, can_persist
 FROM realtime.subscriptions WHERE conn_id = $1 AND topic = $2`
-
-	sqlInsertSub = `INSERT INTO realtime.subscriptions
-  (conn_id, topic, private, join_ref, gateway_id, boot, vsn, role, user_id, email, claims, token_exp,
-   self, ack, presence_enabled, presence_key, can_read, can_write, can_persist, can_presence_read, can_presence_write, host)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, '')::uuid, NULLIF($10, ''), $11::jsonb, to_timestamp(NULLIF($12::bigint, 0)),
-   $13, $14, $15, NULLIF($16, ''), $17, $18, $19, $20, $21, $22)`
 
 	sqlUpdateIdentity = `UPDATE realtime.subscriptions SET role = $3, user_id = NULLIF($4, '')::uuid, email = NULLIF($5, ''),
   claims = $6::jsonb, token_exp = to_timestamp(NULLIF($7::bigint, 0)),

@@ -443,18 +443,10 @@ func TestGrantFromAuthorize(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFix(t)
 			f.authRead, f.authWrite = []any{true}, c.write
-			var args []any
-			base := f.db.handler
-			f.db.handler = func(sql string, a []any) ([]map[string]any, error) {
-				if sql == sqlInsertSub {
-					args = a
-				}
-				return base(sql, a)
-			}
 			res := f.event(joinEv(testPK, "realtime:room", map[string]any{"access_token": f.userToken(testUA, time.Hour), "config": map[string]any{"private": true}}))
 			g := opsOf(res, "set")[0].Grant
-			if g.Write != c.wantWrite || args[17] != c.wantWrite || args[18] != c.wantPersist {
-				t.Fatalf("grant.Write=%v can_write=%v can_persist=%v", g.Write, args[17], args[18])
+			if g.Write != c.wantWrite || f.joins[0].CanWrite != c.wantWrite || f.joins[0].CanPersist != c.wantPersist {
+				t.Fatalf("grant.Write=%v can_write=%v can_persist=%v", g.Write, f.joins[0].CanWrite, f.joins[0].CanPersist)
 			}
 		})
 	}

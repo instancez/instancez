@@ -34,7 +34,6 @@ type Deps struct {
 
 type Engine struct {
 	d          Deps
-	joinHooks  []JoinHook
 	leaveHooks []LeaveHook
 	handlers   map[string]FrameHandler
 
@@ -57,15 +56,12 @@ func New(d Deps) *Engine {
 		d.Now = time.Now
 	}
 	e := &Engine{d: d, handlers: map[string]FrameHandler{}, boots: map[string]string{}}
-	RegisterChanges(e)
 	RegisterBroadcast(e)
-	RegisterReplay(e)
 	RegisterPresence(e)
 	return e
 }
 
-// OnJoin, OnLeave and Handle must be called before the first Event.
-func (e *Engine) OnJoin(h JoinHook)   { e.joinHooks = append(e.joinHooks, h) }
+// OnLeave and Handle must be called before the first Event.
 func (e *Engine) OnLeave(h LeaveHook) { e.leaveHooks = append(e.leaveHooks, h) }
 
 func (e *Engine) Handle(event string, h FrameHandler) { e.handlers[event] = h }

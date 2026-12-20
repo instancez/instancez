@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
@@ -14,20 +13,6 @@ import (
 )
 
 const maxBindingsPerChannel = 100
-
-const sqlInsertBindings = `WITH ins AS (
-  INSERT INTO realtime.bindings (conn_id, topic, ord, id, event, schema_name, table_name, filter, columns)
-  SELECT $1, $2, (b->>'ord')::smallint, (b->>'id')::int, b->>'event', b->>'schema_name', b->>'table_name',
-         NULLIF(b->>'filter', ''),
-         CASE WHEN jsonb_typeof(b->'columns') = 'array' THEN ARRAY(SELECT jsonb_array_elements_text(b->'columns')) END
-  FROM jsonb_array_elements($3::jsonb) b
-  RETURNING schema_name, table_name)
-INSERT INTO realtime.binding_gen (schema_name, table_name)
-SELECT s, t FROM (SELECT schema_name AS s, table_name AS t FROM ins UNION SELECT * FROM unnest($4::text[], $5::text[])) u ORDER BY s, t
-ON CONFLICT (schema_name, table_name) DO UPDATE SET gen = realtime.binding_gen.gen + 1`
-
-// RegisterChanges installs the postgres_changes join hook.
-func RegisterChanges(e *Engine) { e.OnJoin(e.joinChanges) }
 
 // BindingID is stable per binding and always in 1..2^27-1, so clients can test it for truthiness.
 func BindingID(event, schema, table, filter string, sel []string) int {
@@ -74,34 +59,46 @@ func (b bindingIn) echo(id int) map[string]any {
 	return m
 }
 
-func (e *Engine) joinChanges(ctx context.Context, tx domain.Tx, j *Join) error {
-	raw := j.Cfg.PostgresChanges
+// bindingsPlan is the validated postgres_changes config; only a valid one is stored.
+type bindingsPlan struct {
+	echo []map[string]any
+	rows []bindingRow
+	msg  string
+	has  bool
+}
+
+// planBindings validates before the join tx; a failing config with wait fails the join.
+func (e *Engine) planBindings(cfg JoinConfig) (bindingsPlan, error) {
+	raw := cfg.PostgresChanges
 	if len(raw) == 0 {
-		return nil
+		return bindingsPlan{}, nil
 	}
 	echo, rows, msg := e.validateBindings(raw)
-	if msg != "" {
-		if j.Cfg.PostgresChangesOptions.Wait {
-			j.Fail = &JoinFail{Reason: "RealtimeDisabledForConfiguration: " + msg}
-			return nil
+	if msg != "" && cfg.PostgresChangesOptions.Wait {
+		return bindingsPlan{}, &joinFailure{reason: "RealtimeDisabledForConfiguration: " + msg, metric: "invalid"}
+	}
+	return bindingsPlan{echo: echo, rows: rows, msg: msg, has: true}, nil
+}
+
+func (b bindingsPlan) json() json.RawMessage {
+	if len(b.rows) == 0 {
+		return json.RawMessage("[]")
+	}
+	return mustJSON(b.rows)
+}
+
+func (b bindingsPlan) apply(j *Join) {
+	switch {
+	case !b.has:
+	case b.msg != "":
+		if b.echo != nil {
+			j.Reply["postgres_changes"] = b.echo
 		}
-		if echo != nil {
-			j.Reply["postgres_changes"] = echo
-		}
-		j.After = append(j.After, postgresSystem(j.Sub, "error", msg))
-		return nil
+		j.After = append(j.After, postgresSystem(j.Sub, "error", b.msg))
+	default:
+		j.Reply["postgres_changes"] = b.echo
+		j.After = append(j.After, postgresSystem(j.Sub, "ok", "Subscribed to PostgreSQL"))
 	}
-	body, err := json.Marshal(rows)
-	if err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, sqlInsertBindings, j.Sub.Conn, j.Sub.Topic, string(body), j.staleSchemas, j.staleTables); err != nil {
-		return err
-	}
-	j.staleSchemas, j.staleTables = nil, nil
-	j.Reply["postgres_changes"] = echo
-	j.After = append(j.After, postgresSystem(j.Sub, "ok", "Subscribed to PostgreSQL"))
-	return nil
 }
 
 func postgresSystem(s Sub, status, message string) realtime.Outbound {

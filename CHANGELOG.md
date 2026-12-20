@@ -26,6 +26,7 @@ All notable changes to instancez are recorded here. The format follows [Keep a C
 - Size values such as storage `max_size` now accept a `B` suffix. `max_size: "10B"` means 10 bytes.
 - `inz serve` no longer logs the single-replica warning. Several replicas work; with in-process gateways set the same `INSTANCEZ_REALTIME_GATEWAY_SECRET` on each.
 - Every database transaction starts in one round trip instead of two, and writes to realtime tables commit and hand off their changes in one round trip.
+- Realtime channel joins take one database statement instead of about ten.
 
 ## [0.0.20] - 2026-11-25
 

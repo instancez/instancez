@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -49,10 +50,6 @@ type Join struct {
 	Reply map[string]any
 	After []realtime.Outbound
 	Fail  *JoinFail
-
-	PresenceRead bool
-
-	staleSchemas, staleTables []string // bindings the rejoin replaced; their gens bump with the new ones
 }
 
 type JoinFail struct {
@@ -61,7 +58,6 @@ type JoinFail struct {
 }
 
 type (
-	JoinHook     func(ctx context.Context, tx domain.Tx, j *Join) error
 	FrameHandler func(ctx context.Context, s Sub, f realtime.Frame) (realtime.Result, error)
 	LeaveHook    func(ctx context.Context, tx domain.Tx, deleted []DeletedSub) []realtime.Outbound
 )
@@ -75,8 +71,9 @@ type DeletedSub struct {
 }
 
 type PresenceRow struct {
-	Key, PhxRef string
-	Meta        json.RawMessage
+	Key    string          `json:"key"`
+	PhxRef string          `json:"phx_ref"`
+	Meta   json.RawMessage `json:"meta"`
 }
 
 type joinPayload struct {
@@ -180,18 +177,6 @@ func (e *Engine) doJoin(ctx context.Context, ev realtime.Event, c chanID) (realt
 	p.Config.Presence.Key = mustJSON(key)
 
 	lim := e.limits()
-	rows, err := e.query(ctx, sqlCountOthers, sub.Conn, sub.Topic)
-	if err != nil {
-		return realtime.Result{}, err
-	}
-	var others int64
-	if len(rows) > 0 {
-		others, _ = integer(rows[0]["n"])
-	}
-	if lim.ChannelsPerConnection > 0 && int(others) >= lim.ChannelsPerConnection {
-		e.d.Metrics.Inc("instancez_realtime_rate_limited_total", "channels")
-		return realtime.Result{}, &joinFailure{reason: "ChannelRateLimitReached: Too many channels", metric: "limit"}
-	}
 	caps := publicCaps
 	if sub.Private {
 		if caps, err = e.authorizeChannel(ctx, sub, p.Config.Presence.Enabled); err != nil {
@@ -206,11 +191,14 @@ func (e *Engine) doJoin(ctx context.Context, ev realtime.Event, c chanID) (realt
 		}
 	}
 
+	bp, err := e.planBindings(p.Config)
+	if err != nil {
+		return realtime.Result{}, err
+	}
 	var out joinOutcome
-	locks := []TopicKey{{f.Topic, false}, {f.Topic, true}}
-	err = e.WithTopicLock(ctx, locks, func(tx domain.Tx) error {
+	err = e.withTx(ctx, serviceSession, func(tx domain.Tx) error {
 		var ierr error
-		out, ierr = e.joinTx(ctx, tx, ev, sub, p, id, caps, lim)
+		out, ierr = e.joinTx(ctx, tx, ev, sub, p, id, caps, lim, bp)
 		return ierr
 	})
 	if err != nil {
@@ -238,69 +226,132 @@ func (e *Engine) doJoin(ctx context.Context, ev realtime.Event, c chanID) (realt
 
 func (c chanID) noRef() chanID { c.ref = ""; return c }
 
-func (e *Engine) joinTx(ctx context.Context, tx domain.Tx, ev realtime.Event, sub Sub, p joinPayload, id identity, caps channelCaps, lim realtime.Limits) (joinOutcome, error) {
+// joinArgs is the realtime._join argument; the function owns the locking, writes and reads.
+type joinArgs struct {
+	ConnID           string          `json:"conn_id"`
+	Topic            string          `json:"topic"`
+	Private          bool            `json:"private"`
+	JoinRef          string          `json:"join_ref"`
+	GatewayID        string          `json:"gateway_id"`
+	Boot             string          `json:"boot"`
+	URL              string          `json:"url"`
+	Vsn              string          `json:"vsn"`
+	Role             string          `json:"role"`
+	UserID           string          `json:"user_id"`
+	Email            string          `json:"email"`
+	Claims           json.RawMessage `json:"claims"`
+	TokenExp         int64           `json:"token_exp"`
+	Self             bool            `json:"self"`
+	Ack              bool            `json:"ack"`
+	PresenceEnabled  bool            `json:"presence_enabled"`
+	PresenceKey      string          `json:"presence_key"`
+	CanRead          bool            `json:"can_read"`
+	CanWrite         bool            `json:"can_write"`
+	CanPersist       bool            `json:"can_persist"`
+	CanPresenceRead  bool            `json:"can_presence_read"`
+	CanPresenceWrite bool            `json:"can_presence_write"`
+	Host             string          `json:"host"`
+	LeaseSecs        int             `json:"lease_secs"`
+	MaxChannels      int             `json:"max_channels"`
+	WantState        bool            `json:"want_state"`
+	Bindings         json.RawMessage `json:"bindings"`
+}
+
+type joinRow struct {
+	Limit bool `json:"limit"`
+	Old   *struct {
+		JoinRef  string       `json:"join_ref"`
+		Private  bool         `json:"private"`
+		Presence *PresenceRow `json:"presence"`
+	} `json:"old"`
+	Prev  []liveRow     `json:"prev"`
+	Cur   []liveRow     `json:"cur"`
+	State []PresenceRow `json:"state"`
+}
+
+func (e *Engine) joinTx(ctx context.Context, tx domain.Tx, ev realtime.Event, sub Sub, p joinPayload, id identity, caps channelCaps, lim realtime.Limits, bp bindingsPlan) (joinOutcome, error) {
 	var out joinOutcome
 	c := chanOf(ev)
-	var err error
-
 	key := TopicKey{sub.Topic, sub.Private}
-	prev, err := liveGateways(ctx, tx, []TopicKey{key})
-	if err != nil {
-		return out, err
-	}
-	deleted, staleSchemas, staleTables, err := e.deletePairsDeferGens(ctx, tx, []string{sub.Conn}, []string{sub.Topic})
-	if err != nil {
-		return out, err
-	}
-	if len(deleted) > 0 {
-		out.dup, out.oldJoinRef = true, deleted[0].JoinRef
-		out.leaveOut = e.runLeaveHooks(ctx, tx, deleted)
-	}
+	wantState := p.Config.Presence.Enabled && caps.PresenceRead
 
-	if _, err := tx.Exec(ctx, sqlInsertSub,
-		sub.Conn, sub.Topic, sub.Private, sub.JoinRef, sub.GatewayID, sub.Boot, ev.Vsn, sub.Session.Role,
-		sub.Session.UserID, sub.Session.Email, claimsJSON(sub.Claims), id.exp,
-		p.Config.Broadcast.Self, p.Config.Broadcast.Ack, p.Config.Presence.Enabled, presenceKey(p.Config.Presence.Key),
-		caps.Read, caps.Write, caps.Persist, caps.PresenceRead, caps.PresenceWrite, sub.Host); err != nil {
-		return out, err
-	}
-	if _, err := tx.Exec(ctx, sqlUpsertGateway, ev.Gateway.ID, ev.Gateway.Boot, ev.Gateway.URL); err != nil {
-		return out, err
-	}
-	cur, err := liveGateways(ctx, tx, []TopicKey{key})
+	args, err := json.Marshal(joinArgs{
+		ConnID: sub.Conn, Topic: sub.Topic, Private: sub.Private, JoinRef: sub.JoinRef,
+		GatewayID: sub.GatewayID, Boot: sub.Boot, URL: ev.Gateway.URL, Vsn: ev.Vsn,
+		Role: sub.Session.Role, UserID: sub.Session.UserID, Email: sub.Session.Email,
+		Claims: json.RawMessage(claimsJSON(sub.Claims)), TokenExp: id.exp,
+		Self: p.Config.Broadcast.Self, Ack: p.Config.Broadcast.Ack,
+		PresenceEnabled: p.Config.Presence.Enabled, PresenceKey: presenceKey(p.Config.Presence.Key),
+		CanRead: caps.Read, CanWrite: caps.Write, CanPersist: caps.Persist,
+		CanPresenceRead: caps.PresenceRead, CanPresenceWrite: caps.PresenceWrite,
+		Host: sub.Host, LeaseSecs: leaseMS / 1000, MaxChannels: lim.ChannelsPerConnection,
+		WantState: wantState, Bindings: bp.json(),
+	})
 	if err != nil {
 		return out, err
 	}
-	out.changes = diffFanout(prev, cur, []TopicKey{key})
+	rows, err := tx.Query(ctx, sqlJoin, string(args))
+	if err != nil {
+		return out, err
+	}
+	if len(rows) == 0 {
+		return out, errors.New("realtime._join returned no row")
+	}
+	var r joinRow
+	if err := json.Unmarshal([]byte(str(rows[0]["r"])), &r); err != nil {
+		return out, fmt.Errorf("realtime._join result: %w", err)
+	}
+	if r.Limit {
+		e.d.Metrics.Inc("instancez_realtime_rate_limited_total", "channels")
+		return out, &joinFailure{reason: "ChannelRateLimitReached: Too many channels", metric: "limit"}
+	}
+	cur := groupGateways(r.Cur)
+	out.changes = diffFanout(groupGateways(r.Prev), cur, []TopicKey{key})
+	if r.Old != nil {
+		out.dup, out.oldJoinRef = true, r.Old.JoinRef
+		if r.Old.Presence != nil {
+			deleted := []DeletedSub{{Topic: sub.Topic, Private: r.Old.Private, Conn: sub.Conn, JoinRef: r.Old.JoinRef, Presence: r.Old.Presence}}
+			out.leaveOut = withoutConn(e.runLeaveHooks(ctx, tx, deleted), sub.Conn, sub.Topic)
+		}
+	}
 
 	j := &Join{
-		Sub: sub, Cfg: p.Config, Reply: map[string]any{}, PresenceRead: caps.PresenceRead,
+		Sub: sub, Cfg: p.Config, Reply: map[string]any{},
 		Grant: &realtime.Grant{
 			Private: sub.Private, Read: caps.Read, Write: caps.Write, Presence: p.Config.Presence.Enabled,
 			Self: p.Config.Broadcast.Self, Ack: p.Config.Broadcast.Ack, Exp: id.exp, Vsn: ev.Vsn,
 			Fanout: fanoutMode(len(cur[key])), Limits: lim,
 		},
 	}
-	j.staleSchemas, j.staleTables = staleSchemas, staleTables
-	for _, h := range e.joinHooks {
-		if err := h(ctx, tx, j); err != nil {
-			return out, err
-		}
-		if j.Fail != nil {
-			return out, &joinFailure{reason: j.Fail.Reason, permanent: j.Fail.Permanent, metric: "invalid"}
-		}
+	bp.apply(j)
+	if wantState {
+		j.After = append(j.After, realtime.Outbound{Event: "presence_state", Data: encodeState(r.State)})
 	}
 	if p.Config.Broadcast.ReplicationReady {
 		j.After = append(j.After, systemMsg(c, "ok", "Replication connection established"))
 	}
-	sort.SliceStable(j.After, func(a, b int) bool { return afterRank(j.After[a]) < afterRank(j.After[b]) })
-	if len(j.staleSchemas) > 0 {
-		if _, err := tx.Exec(ctx, sqlBumpGens, j.staleSchemas, j.staleTables); err != nil {
-			return out, err
-		}
+	if err := e.joinReplay(ctx, tx, j); err != nil {
+		return out, err
 	}
+	if j.Fail != nil {
+		return out, &joinFailure{reason: j.Fail.Reason, permanent: j.Fail.Permanent, metric: "invalid"}
+	}
+	sort.SliceStable(j.After, func(a, b int) bool { return afterRank(j.After[a]) < afterRank(j.After[b]) })
 	out.join = j
 	return out, nil
+}
+
+// withoutConn drops the rejoining conn from leave recipients; the function already wrote its new row.
+func withoutConn(msgs []realtime.Outbound, conn, topic string) []realtime.Outbound {
+	var out []realtime.Outbound
+	for _, m := range msgs {
+		had := len(m.To)
+		m.To = slices.DeleteFunc(slices.Clone(m.To), func(r realtime.Recipient) bool { return r.Conn == conn && r.Topic == topic })
+		if had == 0 || len(m.To) > 0 {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 func claimsJSON(c map[string]any) string {

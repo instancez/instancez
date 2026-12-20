@@ -427,20 +427,17 @@ func TestLeaveWithNoRecipientsSendsNothing(t *testing.T) {
 
 func TestJoinWithPresenceEnabledSendsStateFirst(t *testing.T) {
 	f := newFix(t)
-	prev := f.db.handler
-	f.db.handler = func(sql string, args []any) ([]map[string]any, error) {
-		if sql == sqlPresenceState {
-			return []map[string]any{{"key": "ada", "phx_ref": "r1", "meta": `{"n":1}`}}, nil
-		}
-		return prev(sql, args)
-	}
+	f.joinState = []map[string]any{{"key": "ada", "phx_ref": "r1", "meta": json.RawMessage(`{"n":1}`)}}
 	cfg := map[string]any{"presence": map[string]any{"enabled": true}}
-	got := events(f.event(joinEv(testPK, "realtime:r", map[string]any{"config": cfg})))
-	if len(got) != 2 || got[0] != "phx_reply" || got[1] != "presence_state" {
+	res := f.event(joinEv(testPK, "realtime:r", map[string]any{"config": cfg}))
+	if got := events(res); len(got) != 2 || got[0] != "phx_reply" || got[1] != "presence_state" || !f.joins[0].WantState {
 		t.Fatalf("events %v", got)
 	}
+	if want := `{"ada":{"metas":[{"phx_ref":"r1","n":1}]}}`; string(res.Messages[1].Data) != want {
+		t.Fatalf("state %s, want %s", res.Messages[1].Data, want)
+	}
 	f = newFix(t)
-	if got := events(f.event(joinEv(testPK, "realtime:r", map[string]any{}))); len(got) != 1 || f.db.ran(sqlPresenceState) != 0 {
+	if got := events(f.event(joinEv(testPK, "realtime:r", map[string]any{}))); len(got) != 1 || f.joins[0].WantState {
 		t.Fatalf("presence disabled: events %v", got)
 	}
 }
@@ -456,7 +453,7 @@ func TestJoinInvalidPresenceKeyFailsPermanently(t *testing.T) {
 		res := f.event(joinEv(testPK, "realtime:r", cfg))
 		status, resp := replyOf(t, res)
 		got := events(res)
-		if status != "error" || resp["reason"] != want || got[len(got)-1] != "phx_close" || f.db.ran(sqlInsertSub) != 0 {
+		if status != "error" || resp["reason"] != want || got[len(got)-1] != "phx_close" || len(f.joins) != 0 {
 			t.Errorf("%s: %s %v %v", raw, status, resp, got)
 		}
 	}
@@ -470,21 +467,13 @@ func TestJoinStoresResolvedPresenceKey(t *testing.T) {
 	}{{`"ada"`, false, "ada"}, {`42`, false, "42"}, {`null`, true, ""}, {`""`, true, ""}}
 	for _, c := range cases {
 		f := newFix(t)
-		var captured []any
-		prev := f.db.handler
-		f.db.handler = func(sql string, args []any) ([]map[string]any, error) {
-			if sql == sqlInsertSub {
-				captured = args
-			}
-			return prev(sql, args)
-		}
 		var cfg map[string]any
 		_ = json.Unmarshal([]byte(`{"config":{"presence":{"key":`+c.raw+`}}}`), &cfg)
 		f.event(joinEv(testPK, "realtime:r", cfg))
-		if len(captured) < 16 {
-			t.Fatalf("%s: insert args %v", c.raw, captured)
+		if len(f.joins) != 1 {
+			t.Fatalf("%s: joins %v", c.raw, f.joins)
 		}
-		got, _ := captured[15].(string)
+		got := f.joins[0].PresenceKey
 		if c.wantUUID {
 			if _, err := uuid.Parse(got); err != nil {
 				t.Errorf("%s: key %q is not a uuid", c.raw, got)
@@ -522,7 +511,7 @@ func TestJoinBadPresenceKeyIgnoredWhenPresenceDisabled(t *testing.T) {
 	f := newFix(t)
 	var cfg map[string]any
 	_ = json.Unmarshal([]byte(`{"config":{"presence":{"key":{"a":1}}}}`), &cfg)
-	if status, _ := replyOf(t, f.event(joinEv(testPK, "realtime:r", cfg))); status != "ok" || f.db.ran(sqlInsertSub) != 1 {
+	if status, _ := replyOf(t, f.event(joinEv(testPK, "realtime:r", cfg))); status != "ok" || len(f.joins) != 1 {
 		t.Fatalf("join must succeed, status=%s", status)
 	}
 }

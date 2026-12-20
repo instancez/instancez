@@ -24,6 +24,7 @@ type countDB struct {
 	domain.Database
 	mu     sync.Mutex
 	sqls   []string
+	begins int
 	before func(sql string)
 	after  func(sql string)
 }
@@ -34,6 +35,9 @@ type countTx struct {
 }
 
 func (c *countDB) Begin(ctx context.Context) (domain.Tx, error) {
+	c.mu.Lock()
+	c.begins++
+	c.mu.Unlock()
 	tx, err := c.Database.Begin(ctx)
 	return &countTx{Tx: tx, c: c}, err
 }
@@ -46,7 +50,7 @@ func (c *countDB) note(sql string) {
 
 func (c *countDB) reset() {
 	c.mu.Lock()
-	c.sqls = nil
+	c.sqls, c.begins = nil, 0
 	c.mu.Unlock()
 }
 
@@ -435,7 +439,7 @@ func TestRegressionJoinTrackRaceNoGap(t *testing.T) {
 		}
 	}
 	cdb.after = func(sql string) {
-		if sql != sqlPresenceState || !armed.Load() {
+		if sql != sqlJoin || !armed.Load() {
 			return
 		}
 		close(paused)

@@ -82,17 +82,33 @@ func liveGateways(ctx context.Context, tx domain.Tx, keys []TopicKey) (map[Topic
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[TopicKey][]gateway, len(keys))
+	live := make([]liveRow, len(rows))
+	for i, r := range rows {
+		live[i] = liveRow{Topic: str(r["topic"]), Private: boolean(r["private"]), GatewayID: str(r["gateway_id"]), Host: str(r["host"]), URL: str(r["url"])}
+	}
+	return groupGateways(live), nil
+}
+
+// liveRow is one (topic, gateway, host) row of sqlLiveGateways.
+type liveRow struct {
+	Topic     string `json:"topic"`
+	Private   bool   `json:"private"`
+	GatewayID string `json:"gateway_id"`
+	Host      string `json:"host"`
+	URL       string `json:"url"`
+}
+
+func groupGateways(rows []liveRow) map[TopicKey][]gateway {
+	out := map[TopicKey][]gateway{}
 	for _, r := range rows {
-		k := TopicKey{Topic: str(r["topic"]), Private: boolean(r["private"])}
-		id, host := str(r["gateway_id"]), str(r["host"])
-		if i := slices.IndexFunc(out[k], func(g gateway) bool { return g.ID == id }); i >= 0 {
-			out[k][i].Hosts = append(out[k][i].Hosts, host)
+		k := TopicKey{Topic: r.Topic, Private: r.Private}
+		if i := slices.IndexFunc(out[k], func(g gateway) bool { return g.ID == r.GatewayID }); i >= 0 {
+			out[k][i].Hosts = append(out[k][i].Hosts, r.Host)
 			continue
 		}
-		out[k] = append(out[k], gateway{ID: id, URL: str(r["url"]), Hosts: []string{host}})
+		out[k] = append(out[k], gateway{ID: r.GatewayID, URL: r.URL, Hosts: []string{r.Host}})
 	}
-	return out, nil
+	return out
 }
 
 func fanoutMode(gateways int) string {
@@ -181,29 +197,20 @@ func sessionFor(role, userID, email string, claims map[string]any) domain.Sessio
 
 // deletePairs removes the (conns[i], topics[i]) rows, with their bindings and presence.
 func (e *Engine) deletePairs(ctx context.Context, tx domain.Tx, conns, topics []string) ([]DeletedSub, error) {
-	out, schemas, tables, err := e.deletePairsDeferGens(ctx, tx, conns, topics)
-	if err != nil || len(schemas) == 0 {
-		return out, err
-	}
-	_, err = tx.Exec(ctx, sqlBumpGens, schemas, tables)
-	return out, err
-}
-
-// deletePairsDeferGens is deletePairs that returns the dropped bindings' tables instead of bumping their gens.
-func (e *Engine) deletePairsDeferGens(ctx context.Context, tx domain.Tx, conns, topics []string) (deleted []DeletedSub, schemas, tables []string, err error) {
 	if len(conns) == 0 {
-		return nil, nil, nil, nil
+		return nil, nil
 	}
 	bound, err := tx.Query(ctx, sqlDeleteBindings, conns, topics)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
+	var schemas, tables []string
 	for _, b := range bound {
 		schemas, tables = append(schemas, str(b["schema_name"])), append(tables, str(b["table_name"]))
 	}
 	pres, err := tx.Query(ctx, sqlDeletePresence, conns, topics)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 	byPair := map[[2]string]*PresenceRow{}
 	for _, p := range pres {
@@ -211,14 +218,19 @@ func (e *Engine) deletePairsDeferGens(ctx context.Context, tx domain.Tx, conns, 
 	}
 	subs, err := tx.Query(ctx, sqlDeleteSubs, conns, topics)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 	out := make([]DeletedSub, 0, len(subs))
 	for _, s := range subs {
 		c, t := str(s["conn_id"]), str(s["topic"])
 		out = append(out, DeletedSub{Topic: t, Private: boolean(s["private"]), Conn: c, JoinRef: str(s["join_ref"]), Presence: byPair[[2]string{c, t}]})
 	}
-	return out, schemas, tables, nil
+	if len(schemas) > 0 {
+		if _, err := tx.Exec(ctx, sqlBumpGens, schemas, tables); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 func (e *Engine) runLeaveHooks(ctx context.Context, tx domain.Tx, deleted []DeletedSub) []realtime.Outbound {
