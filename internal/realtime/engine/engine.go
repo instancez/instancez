@@ -60,13 +60,13 @@ func New(d Deps) *Engine {
 		d.Now = time.Now
 	}
 	if d.LeaseTTL <= 0 {
-		d.LeaseTTL = 30 * time.Second
+		d.LeaseTTL = realtime.DefaultLeaseTTL
 	}
 	if d.SweepEvery <= 0 {
-		d.SweepEvery = 15 * time.Second
+		d.SweepEvery = realtime.DefaultSweepEvery
 	}
 	if d.BindingCacheTTL <= 0 {
-		d.BindingCacheTTL = 5 * time.Second
+		d.BindingCacheTTL = realtime.DefaultBindingCacheTTL
 	}
 	e := &Engine{d: d, handlers: map[string]FrameHandler{}, boots: map[string]string{}}
 	RegisterBroadcast(e)

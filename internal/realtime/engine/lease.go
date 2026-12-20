@@ -25,7 +25,7 @@ func (e *Engine) Lease(ctx context.Context, r realtime.LeaseReq) (realtime.Lease
 func (e *Engine) lease(ctx context.Context, r realtime.LeaseReq) (int, realtime.LeaseResp, error) {
 	gw := r.Gateway
 	swept := 0
-	if _, err := e.execCount(ctx, sqlUpsertGateway, gw.ID, gw.Boot, gw.URL, e.d.LeaseTTL.Seconds()); err != nil {
+	if _, err := e.execCount(ctx, sqlUpsertGateway, gw.ID, gw.Boot, gw.URL, e.d.LeaseTTL.Milliseconds()); err != nil {
 		return swept, realtime.LeaseResp{}, err
 	}
 	e.noteBoot(ctx, gw)

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -585,31 +586,61 @@ func TestRunLeasesTicks(t *testing.T) {
 	}
 }
 
+func calledFromRunLeases() bool {
+	pcs := make([]uintptr, 16)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+	for f, more := frames.Next(); ; f, more = frames.Next() {
+		if strings.HasSuffix(f.Function, ".RunLeases") {
+			return true
+		}
+		if !more {
+			return false
+		}
+	}
+}
+
 func TestRunLeasesFollowsServeLease(t *testing.T) {
 	for _, c := range []struct {
 		name    string
-		leaseMS int
+		leaseMS map[string]int
 		want    time.Duration
 	}{
-		{"learned", 3000, time.Second},
-		{"none learned", 0, 20 * time.Second},
-		{"clamped to 1s", 600, time.Second},
-		{"above every", 90000, 20 * time.Second},
+		{"learned", map[string]int{"a.example.com": 3000}, time.Second},
+		{"none learned", map[string]int{"a.example.com": 0}, 10 * time.Second},
+		{"longer than every", map[string]int{"a.example.com": 90000}, 30 * time.Second},
+		{"clamped to 1s", map[string]int{"a.example.com": 600}, time.Second},
+		{"smallest of two hosts", map[string]int{"a.example.com": 3000, "b.example.com": 90000}, time.Second},
+		{"smallest of two hosts, reversed", map[string]int{"a.example.com": 90000, "b.example.com": 3000}, time.Second},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newEnv(t)
 			lu := withLeases(e)
-			lu.reply = func(realtime.LeaseReq) (realtime.LeaseResp, error) {
-				return realtime.LeaseResp{V: 1, LeaseMS: c.leaseMS}, nil
+			lu.reply = func(r realtime.LeaseReq) (realtime.LeaseResp, error) {
+				return realtime.LeaseResp{V: 1, LeaseMS: c.leaseMS[r.Host]}, nil
 			}
-			e.dial("a.example.com")
-			eventually(t, "connected", func() bool { return len(e.hub.Hosts()) == 1 })
-			if got := e.hub.renewEvery(20 * time.Second); got != 20*time.Second {
-				t.Fatalf("before any lease the wait is %v, want every", got)
+			waits := make(chan time.Duration, 4)
+			e.hub.after = func(d time.Duration) <-chan time.Time {
+				if !calledFromRunLeases() {
+					return time.After(d)
+				}
+				waits <- d
+				return nil
 			}
+			for host := range c.leaseMS {
+				e.dial(host)
+			}
+			eventually(t, "connected", func() bool { return len(e.hub.Hosts()) == len(c.leaseMS) })
 			e.hub.leaseOnce(context.Background())
-			if got := e.hub.renewEvery(20 * time.Second); got != c.want {
-				t.Fatalf("wait after a lease %v, want %v", got, c.want)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go e.hub.RunLeases(ctx, 10*time.Second)
+			select {
+			case got := <-waits:
+				if got != c.want {
+					t.Fatalf("wait %v, want %v", got, c.want)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("RunLeases never waited")
 			}
 		})
 	}

@@ -1,6 +1,7 @@
 package http
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -63,7 +64,7 @@ func NewRealtimeFromEnv(_ context.Context, getenv func(string) string, rs realti
 		PreviousSecret: getenv("INSTANCEZ_REALTIME_GATEWAY_SECRET_PREVIOUS"),
 
 		DispatchTimeout: rs.DispatchTimeout,
-		leaseEvery:      rs.LeaseTTL / 3,
+		leaseEvery:      cmp.Or(rs.LeaseTTL, realtime.DefaultLeaseTTL) / 3,
 	}
 	gatewayURL := strings.TrimSpace(getenv("INSTANCEZ_REALTIME_GATEWAY_URL"))
 	if gatewayURL != "" {

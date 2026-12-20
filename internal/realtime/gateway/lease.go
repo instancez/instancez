@@ -27,13 +27,24 @@ func (h *Hub) RunLeases(ctx context.Context, every time.Duration) {
 	}
 }
 
-// renewEvery follows the interval the upstream's lease implies, never above every nor below 1s.
+// renewEvery is every until a lease teaches the hub an interval, then that interval, at least 1s.
 func (h *Hub) renewEvery(every time.Duration) time.Duration {
 	ms := h.renew.Load()
 	if ms <= 0 {
 		return every
 	}
-	return min(every, max(time.Duration(ms)*time.Millisecond, time.Second))
+	return max(time.Duration(ms)*time.Millisecond, time.Second)
+}
+
+// learnRenew keeps the smallest interval seen.
+// ponytail: hub-wide min; per-host intervals if TTLs diverge.
+func (h *Hub) learnRenew(ms int64) {
+	for {
+		cur := h.renew.Load()
+		if cur > 0 && cur <= ms || h.renew.CompareAndSwap(cur, ms) {
+			return
+		}
+	}
 }
 
 func (h *Hub) leaseOnce(ctx context.Context) { h.leaseCycle(ctx).Wait() }
@@ -75,7 +86,7 @@ func (h *Hub) leaseHost(ctx context.Context, host string) {
 		return
 	}
 	if resp.LeaseMS > 0 {
-		h.renew.Store(int64(resp.LeaseMS / 3))
+		h.learnRenew(int64(resp.LeaseMS / 3))
 	}
 	for _, m := range resp.Missing {
 		c, _ := h.lookup(host, m[0])

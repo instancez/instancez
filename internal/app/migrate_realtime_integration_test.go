@@ -498,7 +498,7 @@ func rtJoinArgs(conn, topic string, extra map[string]any) string {
 		"conn_id": conn, "topic": topic, "private": false, "join_ref": "1", "gateway_id": "gw", "boot": "b", "url": "http://gw",
 		"vsn": "2.0.0", "role": "anon", "user_id": nil, "email": nil, "claims": map[string]any{}, "token_exp": 0,
 		"self": false, "ack": false, "presence_enabled": false, "presence_key": "", "can_read": true, "can_write": true,
-		"can_persist": false, "can_presence_read": true, "can_presence_write": true, "host": "", "lease_secs": 60,
+		"can_persist": false, "can_presence_read": true, "can_presence_write": true, "host": "", "lease_ms": 60000,
 		"max_channels": 0, "want_state": false, "bindings": []any{},
 	}
 	for k, v := range extra {

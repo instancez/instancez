@@ -343,7 +343,7 @@ BEGIN
      (p->>'can_presence_read')::boolean, (p->>'can_presence_write')::boolean, p->>'host');
 
   INSERT INTO realtime.gateways (id, boot, url, lease_expires)
-  VALUES (p->>'gateway_id', p->>'boot', p->>'url', now() + make_interval(secs => (p->>'lease_secs')::double precision))
+  VALUES (p->>'gateway_id', p->>'boot', p->>'url', now() + (p->>'lease_ms')::bigint * interval '1 millisecond')
   ON CONFLICT (id) DO UPDATE SET boot = EXCLUDED.boot, url = EXCLUDED.url,
     lease_expires = greatest(realtime.gateways.lease_expires, EXCLUDED.lease_expires)
   WHERE realtime.gateways.boot COLLATE "C" <= EXCLUDED.boot COLLATE "C" OR realtime.gateways.lease_expires < now();

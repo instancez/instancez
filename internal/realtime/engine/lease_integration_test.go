@@ -96,6 +96,28 @@ func TestLeaseTTLApplied(t *testing.T) {
 	within("join")
 }
 
+func TestJoinAndLeaseAgreeOnFractionalTTL(t *testing.T) {
+	env := itSetup(t)
+	eng := New(Deps{
+		DB: env.req, Keys: env.km, Config: func() *domain.Config { return &domain.Config{Version: 1} },
+		Local: realtime.GatewayRef{ID: "gw1"}, LocalSender: env.sender, Remote: env.sender, LeaseTTL: 16500 * time.Millisecond,
+	})
+	// 16.5s minus up to 200ms of test latency; a truncated 16s would fall below the window.
+	check := func(what string) {
+		t.Helper()
+		if n := env.count(`SELECT count(*) AS n FROM realtime.gateways WHERE id = 'gw1' AND lease_expires BETWEEN now() + interval '16300 milliseconds' AND now() + interval '16500 milliseconds'`); n != 1 {
+			t.Fatalf("%s: lease_expires is not 16.5s out", what)
+		}
+	}
+	mustEvent(t, eng, "gw1", "c1", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
+	check("join")
+	env.exec(`DELETE FROM realtime.gateways`)
+	if _, err := eng.Lease(context.Background(), leaseReq("gw1", "b1")); err != nil {
+		t.Fatal(err)
+	}
+	check("lease")
+}
+
 func TestLeaseRejectsOtherContractVersion(t *testing.T) {
 	env := itSetup(t)
 	r := leaseReq("gw1", "b1")

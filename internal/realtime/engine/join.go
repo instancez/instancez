@@ -251,7 +251,7 @@ type joinArgs struct {
 	CanPresenceRead  bool            `json:"can_presence_read"`
 	CanPresenceWrite bool            `json:"can_presence_write"`
 	Host             string          `json:"host"`
-	LeaseSecs        int             `json:"lease_secs"`
+	LeaseMS          int64           `json:"lease_ms"`
 	MaxChannels      int             `json:"max_channels"`
 	WantState        bool            `json:"want_state"`
 	Bindings         json.RawMessage `json:"bindings"`
@@ -284,7 +284,7 @@ func (e *Engine) joinTx(ctx context.Context, tx domain.Tx, ev realtime.Event, su
 		PresenceEnabled: p.Config.Presence.Enabled, PresenceKey: presenceKey(p.Config.Presence.Key),
 		CanRead: caps.Read, CanWrite: caps.Write, CanPersist: caps.Persist,
 		CanPresenceRead: caps.PresenceRead, CanPresenceWrite: caps.PresenceWrite,
-		Host: sub.Host, LeaseSecs: int(e.d.LeaseTTL.Seconds()), MaxChannels: lim.ChannelsPerConnection,
+		Host: sub.Host, LeaseMS: e.d.LeaseTTL.Milliseconds(), MaxChannels: lim.ChannelsPerConnection,
 		WantState: wantState, Bindings: bp.json(),
 	})
 	if err != nil {

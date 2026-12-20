@@ -128,8 +128,8 @@ func TestSettingsLeaseSweepCacheBounds(t *testing.T) {
 		name, val string
 		ok        bool
 	}{
-		{"INSTANCEZ_REALTIME_LEASE_TTL", "14s", false},
-		{"INSTANCEZ_REALTIME_LEASE_TTL", "15s", true},
+		{"INSTANCEZ_REALTIME_LEASE_TTL", "15s", false},
+		{"INSTANCEZ_REALTIME_LEASE_TTL", "16s", true},
 		{"INSTANCEZ_REALTIME_LEASE_TTL", "90", false},
 		{"INSTANCEZ_REALTIME_SWEEP_INTERVAL", "0s", false},
 		{"INSTANCEZ_REALTIME_SWEEP_INTERVAL", "-5s", false},
