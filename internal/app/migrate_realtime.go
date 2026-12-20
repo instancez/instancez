@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/instancez/instancez/internal/domain"
+	"github.com/instancez/instancez/internal/realtime"
 )
 
 var realtimeStateTables = []string{"gateways", "subscriptions", "bindings", "binding_gen", "presence", "messages"}
@@ -292,13 +293,35 @@ BEGIN
   END LOOP;
   PERFORM set_config('realtime.probe_write', 'off', true);
 END $$;`,
+		realtimeLiveFunction,
+		realtimePresenceStateFunction,
 		realtimeJoinFunction,
 		realtimePresenceFunction,
 	}
 }
 
+// realtimeLiveFunction lists the live gateway targets of one channel.
+const realtimeLiveFunction = `CREATE OR REPLACE FUNCTION realtime._live(p_topic text, p_private boolean) RETURNS jsonb
+LANGUAGE sql SET search_path = pg_catalog AS $$
+  SELECT coalesce(jsonb_agg(to_jsonb(r)), '[]') FROM (
+    SELECT DISTINCT s.topic, s.private, s.gateway_id, s.host, g.url
+    FROM realtime.subscriptions s
+    JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
+    WHERE s.topic = p_topic AND s.private = p_private) r
+$$;`
+
+// realtimePresenceStateFunction lists the presence entries of one channel's live sockets.
+const realtimePresenceStateFunction = `CREATE OR REPLACE FUNCTION realtime._presence_state(p_topic text, p_private boolean) RETURNS jsonb
+LANGUAGE sql SET search_path = pg_catalog AS $$
+  SELECT coalesce(jsonb_agg(jsonb_build_object('key', pr.key, 'phx_ref', pr.phx_ref, 'meta', pr.meta) ORDER BY pr.key, pr.updated_at), '[]')
+  FROM realtime.presence pr
+  JOIN realtime.subscriptions s ON s.conn_id = pr.conn_id AND s.topic = pr.topic
+  JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
+  WHERE pr.topic = p_topic AND pr.private = p_private AND (s.token_exp IS NULL OR s.token_exp > now())
+$$;`
+
 // realtimeJoinFunction runs a channel join under the topic locks.
-const realtimeJoinFunction = `CREATE OR REPLACE FUNCTION realtime._join(p jsonb) RETURNS jsonb
+var realtimeJoinFunction = `CREATE OR REPLACE FUNCTION realtime._join(p jsonb) RETURNS jsonb
 LANGUAGE plpgsql SET search_path = pg_catalog AS $$
 DECLARE
   v_conn text := p->>'conn_id';
@@ -315,14 +338,9 @@ BEGIN
   END IF;
 
   -- same keys and hash order as the Go-side topic lock
-  PERFORM pg_advisory_xact_lock(h)
-  FROM (SELECT DISTINCT hashtextextended(k, 0) AS h FROM unnest(ARRAY['false:' || v_topic, 'true:' || v_topic]) AS k) s ORDER BY h;
+  ` + realtime.LockTopicPlpgsql + `
 
-  SELECT coalesce(jsonb_agg(to_jsonb(r)), '[]') INTO v_prev FROM (
-    SELECT DISTINCT s.topic, s.private, s.gateway_id, s.host, g.url
-    FROM realtime.subscriptions s
-    JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
-    WHERE s.topic = v_topic AND s.private = v_private) r;
+  v_prev := realtime._live(v_topic, v_private);
 
   WITH d AS (DELETE FROM realtime.bindings WHERE conn_id = v_conn AND topic = v_topic RETURNING schema_name, table_name)
   SELECT coalesce(array_agg(schema_name), '{}'), coalesce(array_agg(table_name), '{}') INTO v_schemas, v_tables FROM d;
@@ -349,11 +367,7 @@ BEGIN
     lease_expires = greatest(realtime.gateways.lease_expires, EXCLUDED.lease_expires)
   WHERE realtime.gateways.boot COLLATE "C" <= EXCLUDED.boot COLLATE "C" OR realtime.gateways.lease_expires < now();
 
-  SELECT coalesce(jsonb_agg(to_jsonb(r)), '[]') INTO v_cur FROM (
-    SELECT DISTINCT s.topic, s.private, s.gateway_id, s.host, g.url
-    FROM realtime.subscriptions s
-    JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
-    WHERE s.topic = v_topic AND s.private = v_private) r;
+  v_cur := realtime._live(v_topic, v_private);
 
   -- one ordered gen bump over the new and the replaced bindings
   IF jsonb_array_length(p->'bindings') > 0 OR cardinality(v_schemas) > 0 THEN
@@ -370,12 +384,7 @@ BEGIN
   END IF;
 
   IF (p->>'want_state')::boolean THEN
-    SELECT coalesce(jsonb_agg(jsonb_build_object('key', pr.key, 'phx_ref', pr.phx_ref, 'meta', pr.meta) ORDER BY pr.key, pr.updated_at), '[]')
-    INTO v_state
-    FROM realtime.presence pr
-    JOIN realtime.subscriptions s ON s.conn_id = pr.conn_id AND s.topic = pr.topic
-    JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
-    WHERE pr.topic = v_topic AND pr.private = v_private AND (s.token_exp IS NULL OR s.token_exp > now());
+    v_state := realtime._presence_state(v_topic, v_private);
   END IF;
 
   RETURN jsonb_build_object('prev', v_prev, 'cur', v_cur, 'old', v_old, 'state', v_state);
@@ -412,8 +421,7 @@ DECLARE
   v_out jsonb; v_state jsonb;
 BEGIN
   -- same keys and hash order as the Go-side topic lock
-  PERFORM pg_advisory_xact_lock(h)
-  FROM (SELECT DISTINCT hashtextextended(k, 0) AS h FROM unnest(ARRAY['false:' || v_topic, 'true:' || v_topic]) AS k) s ORDER BY h;
+  ` + realtime.LockTopicPlpgsql + `
 
   SELECT private, join_ref, gateway_id INTO v_private, v_join_ref, v_gateway
   FROM realtime.subscriptions WHERE conn_id = v_conn AND topic = v_topic;
@@ -450,12 +458,7 @@ BEGIN
 
   IF (p->>'want_state')::boolean AND coalesce((v_out->>'calls')::int, 0) BETWEEN 1 AND ` + maxCallsSQL + `
      AND NOT coalesce((v_out->>'was_enabled')::boolean, true) AND (v_out->>'tracker_in_targets')::boolean THEN
-    SELECT coalesce(jsonb_agg(jsonb_build_object('key', pr.key, 'phx_ref', pr.phx_ref, 'meta', pr.meta) ORDER BY pr.key, pr.updated_at), '[]')
-    INTO v_state
-    FROM realtime.presence pr
-    JOIN realtime.subscriptions s ON s.conn_id = pr.conn_id AND s.topic = pr.topic
-    JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
-    WHERE pr.topic = v_topic AND pr.private = v_private AND (s.token_exp IS NULL OR s.token_exp > now());
+    v_state := realtime._presence_state(v_topic, v_private);
   END IF;
 
   RETURN v_out || jsonb_build_object('matched', true, 'gateway_id', v_gateway, 'private', v_private, 'state', v_state);
@@ -470,8 +473,8 @@ func generateRealtimeFunctionGrants(roles domain.Roles) []string {
 		`REVOKE ALL ON FUNCTION realtime._ensure_partition(timestamp), realtime._probe(text, text[]), realtime._send(jsonb, bytea, text, text, boolean) FROM PUBLIC;`,
 		fmt.Sprintf(`GRANT EXECUTE ON FUNCTION realtime._ensure_partition(timestamp), realtime._probe(text, text[]), realtime._send(jsonb, bytea, text, text, boolean) TO %s;`, apiRoles),
 		fmt.Sprintf(`GRANT EXECUTE ON FUNCTION realtime.topic(), realtime.authorize(text, text[], text[]) TO %s;`, apiRoles),
-		`REVOKE ALL ON FUNCTION realtime._join(jsonb), realtime._presence(jsonb) FROM PUBLIC;`,
-		fmt.Sprintf(`GRANT EXECUTE ON FUNCTION realtime._join(jsonb), realtime._presence(jsonb) TO %s;`, roles.Service),
+		`REVOKE ALL ON FUNCTION realtime._join(jsonb), realtime._presence(jsonb), realtime._live(text, boolean), realtime._presence_state(text, boolean) FROM PUBLIC;`,
+		fmt.Sprintf(`GRANT EXECUTE ON FUNCTION realtime._join(jsonb), realtime._presence(jsonb), realtime._live(text, boolean), realtime._presence_state(text, boolean) TO %s;`, roles.Service),
 		`REVOKE ALL ON FUNCTION realtime._subscribed(text, text), realtime._ensure_buffer(), realtime.capture(), realtime.capture_update(), realtime.capture_prime(), realtime.capture_messages(), realtime.drain(), realtime.drain_gens() FROM PUBLIC;`,
 		fmt.Sprintf(`GRANT EXECUTE ON FUNCTION realtime.drain(), realtime.drain_gens() TO %s;`, apiRoles),
 	}

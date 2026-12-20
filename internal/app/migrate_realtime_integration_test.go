@@ -480,7 +480,7 @@ func TestProbeAndEnsurePartitionRejectDirectAPICalls(t *testing.T) {
 
 func TestRealtimeInternalFunctionsNotCallableByUsers(t *testing.T) {
 	owner, _ := rtSetup(t, rtConfig())
-	for _, fn := range []string{"realtime._join(jsonb)", "realtime._presence(jsonb)"} {
+	for _, fn := range []string{"realtime._join(jsonb)", "realtime._presence(jsonb)", "realtime._live(text, boolean)", "realtime._presence_state(text, boolean)"} {
 		for role, want := range map[string]bool{"anon": false, "authenticated": false, "service_role": true} {
 			row, err := owner.QueryRow(context.Background(), `SELECT has_function_privilege($1, $2, 'EXECUTE') AS ok`, role, fn)
 			if err != nil {

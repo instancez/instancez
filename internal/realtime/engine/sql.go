@@ -1,8 +1,10 @@
 package engine
 
-const (
-	sqlLockTopics = `SELECT pg_advisory_xact_lock(h) FROM (SELECT DISTINCT hashtextextended(k, 0) AS h FROM unnest($1::text[]) AS k) s ORDER BY h`
+import "github.com/instancez/instancez/internal/realtime"
 
+var sqlLockTopics = realtime.LockTopicsSQL
+
+const (
 	sqlJoin = `SELECT realtime._join($1::jsonb)::text AS r`
 
 	sqlConnTopics = `SELECT topic, private FROM realtime.subscriptions WHERE conn_id = $1`
