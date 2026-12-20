@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -294,7 +296,7 @@ func TestDispatchTooManyChanges(t *testing.T) {
 	)
 	over := cap2(1, 'I', "messages", msgRow(1), "")
 	over.Total = 5000
-	marker := domain.Captured{Seq: 2, Kind: 'X', Schema: "public", Table: "plain", Total: 1001}
+	marker := domain.Captured{Seq: 2, Kind: 'X', Schema: "public", Table: "plain", Total: 5000}
 	f.run(over, marker)
 	s := f.sent()
 	if len(s) != 2 {
@@ -323,6 +325,25 @@ func TestDispatchTooManyChanges(t *testing.T) {
 		if !strings.Contains(prom.String(), want) {
 			t.Errorf("missing metric %s", want)
 		}
+	}
+}
+
+func TestDispatchTooManyChangesCountsPerTable(t *testing.T) {
+	f := newDfix(t,
+		bnd2{conn: "c1", topic: "realtime:a", id: 1},
+		bnd2{conn: "c2", topic: "realtime:b", id: 1, table: "plain"},
+	)
+	a := cap2(1, 'I', "messages", msgRow(1), "")
+	a.Total = 5000
+	b := cap2(2, 'I', "plain", msgRow(2), "")
+	b.Total = 1001
+	f.run(a, b)
+	got := map[string]string{}
+	for _, m := range f.sent() {
+		got[m.to[0].Conn], _ = m.data["message"].(string)
+	}
+	if !strings.Contains(got["c1"], "TooManyChanges: 5000 changes") || !strings.Contains(got["c2"], "more than 1000 changes") {
+		t.Fatalf("each table needs its own count: %v", got)
 	}
 }
 
@@ -759,5 +780,51 @@ func TestDispatchHoldsNoTxWhileSending(t *testing.T) {
 	}
 	if open != 0 {
 		t.Fatalf("%d tx still open during the HTTP fan-out", open)
+	}
+}
+
+type gateDisp struct {
+	next            domain.Dispatcher
+	started, unlock chan struct{}
+	once            sync.Once
+}
+
+func (g *gateDisp) Dispatch(ctx context.Context, rows []domain.Captured, gens []domain.Gen) {
+	g.once.Do(func() { close(g.started); <-g.unlock })
+	g.next.Dispatch(ctx, rows, gens)
+}
+
+func TestAsyncCoalescingKeepsWireOrderAcrossTxs(t *testing.T) {
+	f := newDfix(t, bnd2{conn: "c1", topic: "realtime:a", id: 1})
+	base := f.db.handler
+	f.db.handler = func(sql string, args []any) ([]map[string]any, error) {
+		if sql == sqlRecipients {
+			return []map[string]any{{"topic": "realtime:room", "private": false, "conn_id": "c1", "join_ref": "j-c1", "gateway_id": "gw1", "url": "http://gw1"}}, nil
+		}
+		return base(sql, args)
+	}
+	gate := &gateDisp{next: f.e, started: make(chan struct{}), unlock: make(chan struct{})}
+	a := NewAsyncDispatcher(gate, nil, 1, 16, 500, f.e.MaxChangesPerTx, time.Second, slog.New(slog.NewTextHandler(io.Discard, nil)), realtime.NewMetrics())
+	ctx := WithHost(context.Background(), "h")
+	a.Dispatch(ctx, []domain.Captured{cap2(1, 'I', "plain", msgRow(9), "")}, gens("plain"))
+	<-gate.started
+	over := cap2(3, 'I', "messages", msgRow(3), "")
+	over.Total = 5000
+	bc := domain.Captured{Seq: 4, Kind: 'B', Schema: "realtime", Table: "messages", New: json.RawMessage(`{"id":"i1","topic":"room","event":"bc","private":false,"payload":1,"binary_payload":null}`)}
+	a.Dispatch(ctx, []domain.Captured{cap2(2, 'I', "messages", msgRow(2), "")}, gens("messages"))
+	a.Dispatch(ctx, []domain.Captured{over}, gens("messages"))
+	a.Dispatch(ctx, []domain.Captured{bc}, nil)
+	close(gate.unlock)
+	cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := a.Close(cctx); err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	for _, m := range f.sent() {
+		order = append(order, m.event)
+	}
+	if got := strings.Join(order, ","); got != "postgres_changes,system,broadcast" {
+		t.Fatalf("local events %s", got)
 	}
 }

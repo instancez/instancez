@@ -33,7 +33,7 @@ func (s *slowDispatcher) Dispatch(ctx context.Context, _ []domain.Captured, _ []
 }
 
 func newTestAsync(next domain.Dispatcher, after func(context.Context), workers, queue int) *engine.AsyncDispatcher {
-	return engine.NewAsyncDispatcher(next, after, workers, queue, 1, 5*time.Second, slog.New(slog.NewTextHandler(io.Discard, nil)), realtime.NewMetrics())
+	return engine.NewAsyncDispatcher(next, after, workers, queue, 1, nil, 5*time.Second, slog.New(slog.NewTextHandler(io.Discard, nil)), realtime.NewMetrics())
 }
 
 func TestAfterCommitAsyncDoesNotWait(t *testing.T) {

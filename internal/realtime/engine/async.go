@@ -28,6 +28,7 @@ type AsyncDispatcher struct {
 	after   func(context.Context)
 	timeout time.Duration
 	batch   int
+	limit   func() int
 	logger  *slog.Logger
 	metrics *realtime.Metrics
 
@@ -42,11 +43,11 @@ type AsyncDispatcher struct {
 	lastDropLog atomic.Int64
 }
 
-func NewAsyncDispatcher(next domain.Dispatcher, after func(context.Context), workers, queue, batch int, timeout time.Duration, logger *slog.Logger, metrics *realtime.Metrics) *AsyncDispatcher {
+func NewAsyncDispatcher(next domain.Dispatcher, after func(context.Context), workers, queue, batch int, limit func() int, timeout time.Duration, logger *slog.Logger, metrics *realtime.Metrics) *AsyncDispatcher {
 	workers = max(1, workers)
 	perShard := max(1, (queue+workers-1)/workers)
 	a := &AsyncDispatcher{
-		next: next, after: after, timeout: timeout, batch: max(1, batch), logger: logger, metrics: metrics,
+		next: next, after: after, timeout: timeout, batch: max(1, batch), limit: limit, logger: logger, metrics: metrics,
 		shards: make([]chan asyncJob, workers), done: make(chan struct{}), quit: make(chan struct{}),
 	}
 	for i := range a.shards {
@@ -130,38 +131,58 @@ func (a *AsyncDispatcher) work(ch <-chan asyncJob) {
 			a.metrics.Gauge("instancez_realtime_dispatch_queued", -1)
 			first = j
 		}
-		var job asyncJob
-		job, held = a.coalesce(ch, first)
-		a.run(func(ctx context.Context) { a.next.Dispatch(ctx, job.rows, job.gens) }, job.ctx)
+		var parts []asyncJob
+		parts, held = a.coalesce(ch, first)
+		job := mergeJobs(parts)
+		if !a.run(func(ctx context.Context) { a.next.Dispatch(ctx, job.rows, job.gens) }, job.ctx) && len(parts) > 1 {
+			for _, p := range parts {
+				a.run(func(ctx context.Context) { a.next.Dispatch(ctx, p.rows, p.gens) }, p.ctx)
+			}
+		}
 		if a.after != nil {
 			a.run(a.after, job.ctx)
 		}
 	}
 }
 
-// coalesce folds already-queued jobs into first in order; a job that would pass the row cap is returned to head the next batch.
-func (a *AsyncDispatcher) coalesce(ch <-chan asyncJob, first asyncJob) (asyncJob, *asyncJob) {
+// coalesce folds already-queued jobs into first in order; a job that passes the row cap or must run alone is returned to head the next batch.
+// ponytail: a policy error or timeout drops the merged batch fail-closed; set INSTANCEZ_REALTIME_DISPATCH_BATCH=1 to isolate.
+func (a *AsyncDispatcher) coalesce(ch <-chan asyncJob, first asyncJob) ([]asyncJob, *asyncJob) {
 	parts := []asyncJob{first}
+	if a.solo(first.rows) {
+		return parts, nil
+	}
 	rows := len(first.rows)
-	var held *asyncJob
-	for held == nil {
+	for {
 		select {
 		case j, ok := <-ch:
 			if !ok {
-				return mergeJobs(parts), nil
+				return parts, nil
 			}
 			a.metrics.Gauge("instancez_realtime_dispatch_queued", -1)
-			if rows+len(j.rows) > a.batch {
-				held = &j
-				break
+			if rows+len(j.rows) > a.batch || a.solo(j.rows) {
+				return parts, &j
 			}
 			rows += len(j.rows)
 			parts = append(parts, j)
 		default:
-			return mergeJobs(parts), nil
+			return parts, nil
 		}
 	}
-	return mergeJobs(parts), held
+}
+
+// solo reports jobs that keep their own dispatch so broadcasts and too-many pushes cannot overtake other changes.
+func (a *AsyncDispatcher) solo(rows []domain.Captured) bool {
+	limit := 0
+	if a.limit != nil {
+		limit = a.limit()
+	}
+	for _, r := range rows {
+		if r.Kind == 'B' || r.Kind == 'X' || (limit > 0 && r.Total > limit) {
+			return true
+		}
+	}
+	return false
 }
 
 func mergeJobs(parts []asyncJob) asyncJob {
@@ -180,15 +201,18 @@ func mergeJobs(parts []asyncJob) asyncJob {
 	return out
 }
 
-func (a *AsyncDispatcher) run(fn func(context.Context), parent context.Context) {
+// run reports false when fn panicked.
+func (a *AsyncDispatcher) run(fn func(context.Context), parent context.Context) (ok bool) {
 	ctx, cancel := context.WithTimeout(parent, a.timeout)
 	defer cancel()
 	defer func() {
 		if r := recover(); r != nil {
 			a.logger.Error("realtime dispatch panic", "panic", r)
+			ok = false
 		}
 	}()
 	fn(ctx)
+	return true
 }
 
 func (a *AsyncDispatcher) warnDropped(rows int) {

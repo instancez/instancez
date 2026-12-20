@@ -71,7 +71,7 @@ func newAsync(t *testing.T, next domain.Dispatcher, after func(context.Context),
 func newAsyncBatch(t *testing.T, next domain.Dispatcher, after func(context.Context), workers, queue, batch int, to time.Duration) (*AsyncDispatcher, *realtime.Metrics) {
 	t.Helper()
 	m := realtime.NewMetrics()
-	a := NewAsyncDispatcher(next, after, workers, queue, batch, to, slog.New(slog.NewTextHandler(io.Discard, nil)), m)
+	a := NewAsyncDispatcher(next, after, workers, queue, batch, func() int { return 1000 }, to, slog.New(slog.NewTextHandler(io.Discard, nil)), m)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -252,6 +252,24 @@ func TestAsyncDispatchQueueSmallerThanWorkers(t *testing.T) {
 
 func TestAsyncDispatchRecoversPanic(t *testing.T) {
 	r := newAsyncRec()
+	r.panicOn = 2
+	r.block = make(chan struct{})
+	r.started = make(chan struct{}, 1)
+	a, _ := newAsync(t, r, nil, 1, 8, time.Second)
+	a.Dispatch(context.Background(), asyncRow("a", 1), nil)
+	<-r.started
+	for i := int64(2); i <= 5; i++ {
+		a.Dispatch(context.Background(), asyncRow("a", i), nil)
+	}
+	close(r.block)
+	closeOK(t, a)
+	if got := fmt.Sprint(r.seen["public.a"]); got != "[1 3 4 5]" {
+		t.Fatalf("delivered %v: only the panicking job may be lost", got)
+	}
+}
+
+func TestAsyncDispatchPanicInSingleJobIsContained(t *testing.T) {
+	r := newAsyncRec()
 	r.panicOn = 1
 	a, _ := newAsyncBatch(t, r, nil, 1, 4, 1, time.Second)
 	a.Dispatch(context.Background(), asyncRow("a", 1), nil)
@@ -259,6 +277,25 @@ func TestAsyncDispatchRecoversPanic(t *testing.T) {
 	closeOK(t, a)
 	if got := r.seen["public.a"]; len(got) != 1 || got[0] != 2 {
 		t.Fatalf("delivered %v", got)
+	}
+}
+
+func TestAsyncDispatchBoundariesRunAlone(t *testing.T) {
+	a, r, m := blockedAsync(t, nil, 500)
+	over := asyncRow("a", 4)
+	over[0].Total = 1001
+	bc := []domain.Captured{{Kind: 'B', Seq: 5, Table: "a", New: []byte(`{"topic":"x"}`)}}
+	marker := []domain.Captured{{Kind: 'X', Seq: 7, Table: "a", Total: 1001}}
+	for _, rows := range [][]domain.Captured{asyncRow("a", 2), asyncRow("a", 3), over, bc, asyncRow("a", 6), marker, asyncRow("a", 8)} {
+		a.Dispatch(context.Background(), rows, nil)
+	}
+	close(r.block)
+	closeOK(t, a)
+	if got := fmt.Sprint(r.calls); got != "[[1] [2 3] [4] [5] [6] [7] [8]]" {
+		t.Fatalf("calls %v", got)
+	}
+	if !strings.Contains(metricsText(m), "instancez_realtime_dispatch_queued 0") {
+		t.Fatalf("gauge unbalanced:\n%s", metricsText(m))
 	}
 }
 
@@ -346,7 +383,7 @@ func TestCloseReleasesBlockedEnqueuerAndHonoursCtx(t *testing.T) {
 	block, inline := make(chan struct{}), make(chan struct{})
 	defer close(block)
 	calls := new(atomic.Int32)
-	a := NewAsyncDispatcher(blockingDispatcher{block, inline, calls}, nil, 1, 1, 500, time.Second, slog.New(slog.NewTextHandler(io.Discard, nil)), realtime.NewMetrics())
+	a := NewAsyncDispatcher(blockingDispatcher{block, inline, calls}, nil, 1, 1, 500, nil, time.Second, slog.New(slog.NewTextHandler(io.Discard, nil)), realtime.NewMetrics())
 	row := []domain.Captured{{Seq: 1, Kind: 'I', Table: "t"}}
 	a.Dispatch(context.Background(), row, nil)
 	for calls.Load() == 0 {

@@ -153,7 +153,7 @@ func (e *Engine) runDispatch(ctx context.Context, rows []domain.Captured, gens [
 		tables    []tableKey
 		sent      []domain.Captured
 		overTabs  []tableKey
-		overTotal int
+		overTotal = map[tableKey]int{}
 	)
 	addTable := func(list *[]tableKey, tk tableKey) {
 		if _, ok := metas[tk]; ok && !slices.Contains(*list, tk) {
@@ -168,8 +168,8 @@ func (e *Engine) runDispatch(ctx context.Context, rows []domain.Captured, gens [
 			continue
 		case 'X':
 			addTable(&overTabs, tk)
+			overTotal[tk] = max(overTotal[tk], r.Total)
 		case 'I', 'U', 'D':
-			overTotal = max(overTotal, r.Total)
 			if r.TS.IsZero() {
 				r.TS = now
 			}
@@ -178,6 +178,7 @@ func (e *Engine) runDispatch(ctx context.Context, rows []domain.Captured, gens [
 				e.d.Metrics.Inc("instancez_realtime_changes_total", meta.Table, typ)
 				if r.Total > limit {
 					addTable(&overTabs, tk)
+					overTotal[tk] = max(overTotal[tk], r.Total)
 				} else {
 					changes = append(changes, change{c: r, tk: tk, meta: meta, typ: typ, rls: meta.RLS && r.Kind != 'D' && len(meta.PK) > 0})
 				}
@@ -208,22 +209,38 @@ func (e *Engine) runDispatch(ctx context.Context, rows []domain.Captured, gens [
 		}
 	}
 	lt.reset()
+	err = e.send(ctx, matches)
 	if len(overTabs) > 0 {
 		e.sendTooMany(ctx, overTabs, subs, limit, metas, overTotal)
 	}
-	return e.send(ctx, matches)
+	return err
+}
+
+// MaxChangesPerTx is the current per-transaction capture limit.
+func (e *Engine) MaxChangesPerTx() int {
+	if e.d.Config == nil {
+		return 1000
+	}
+	cfg := e.d.Config()
+	if cfg == nil {
+		return 1000
+	}
+	return cfg.Realtime.EffectiveLimits().MaxChangesPerTx
 }
 
 func needsRLS(ch *change, s *boundSub) bool {
 	return ch.rls && s.sess.Role != domain.JWTRoleService
 }
 
-func (e *Engine) sendTooMany(ctx context.Context, tables []tableKey, subs map[tableKey][]*boundSub, limit int, metas map[tableKey]TableMeta, total int) {
+func (e *Engine) sendTooMany(ctx context.Context, tables []tableKey, subs map[tableKey][]*boundSub, limit int, metas map[tableKey]TableMeta, totals map[tableKey]int) {
 	chans := map[string]*boundSub{}
+	chanTotal := map[string]int{}
 	for _, tk := range tables {
 		e.d.Metrics.Inc("instancez_realtime_changes_total", metas[tk].Table, "too_many")
 		for _, s := range subs[tk] {
-			chans[s.channel()] = s
+			if _, seen := chans[s.channel()]; !seen {
+				chans[s.channel()], chanTotal[s.channel()] = s, totals[tk]
+			}
 		}
 	}
 	keys := make([]string, 0, len(chans))
@@ -231,14 +248,14 @@ func (e *Engine) sendTooMany(ctx context.Context, tables []tableKey, subs map[ta
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
-	count := "more than " + strconv.Itoa(limit)
-	if total > limit+1 {
-		count = strconv.Itoa(total)
-	}
-	msg := fmt.Sprintf("TooManyChanges: %s changes in one transaction exceed max_changes_per_tx (%d); refetch", count, limit)
 	var out []RoutedMsg
 	for _, k := range keys {
 		s := chans[k]
+		count := "more than " + strconv.Itoa(limit)
+		if t := chanTotal[k]; t > limit+1 {
+			count = strconv.Itoa(t)
+		}
+		msg := fmt.Sprintf("TooManyChanges: %s changes in one transaction exceed max_changes_per_tx (%d); refetch", count, limit)
 		out = append(out, RoutedMsg{Event: "system", To: []Target{s.target(nil)}, Data: mustJSON(map[string]any{
 			"extension": "postgres_changes", "status": "error", "message": msg, "channel": subTopic(s.topic),
 		})})
