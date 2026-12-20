@@ -34,6 +34,8 @@ type AsyncDispatcher struct {
 	shards []chan asyncJob
 	wg     sync.WaitGroup
 	done   chan struct{}
+	quit   chan struct{}
+	quitOn sync.Once
 
 	lastDropLog atomic.Int64
 }
@@ -43,7 +45,7 @@ func NewAsyncDispatcher(next domain.Dispatcher, after func(context.Context), wor
 	perShard := max(1, (queue+workers-1)/workers)
 	a := &AsyncDispatcher{
 		next: next, after: after, timeout: timeout, logger: logger, metrics: metrics,
-		shards: make([]chan asyncJob, workers), done: make(chan struct{}),
+		shards: make([]chan asyncJob, workers), done: make(chan struct{}), quit: make(chan struct{}),
 	}
 	for i := range a.shards {
 		a.shards[i] = make(chan asyncJob, perShard)
@@ -75,14 +77,21 @@ func (a *AsyncDispatcher) Dispatch(ctx context.Context, rows []domain.Captured, 
 	select {
 	case shard <- job:
 	case <-ctx.Done():
-		a.metrics.Gauge("instancez_realtime_dispatch_queued", -1)
-		a.metrics.Inc("instancez_realtime_dispatch_dropped_total")
-		a.warnDropped(len(rows))
+		a.dropJob(len(rows))
+	case <-a.quit:
+		a.dropJob(len(rows))
 	}
 }
 
-// Close stops intake, lets the workers drain the queues, and waits for them or ctx.
+func (a *AsyncDispatcher) dropJob(rows int) {
+	a.metrics.Gauge("instancez_realtime_dispatch_queued", -1)
+	a.metrics.Inc("instancez_realtime_dispatch_dropped_total")
+	a.warnDropped(rows)
+}
+
+// Close stops intake (releasing blocked enqueuers, which drop), lets the workers drain the queues, and waits for them or ctx.
 func (a *AsyncDispatcher) Close(ctx context.Context) error {
+	a.quitOn.Do(func() { close(a.quit) })
 	a.mu.Lock()
 	if !a.closed {
 		a.closed = true

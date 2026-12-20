@@ -120,10 +120,15 @@ func (r *RealtimeDeps) startDispatch(rs realtime.Settings, logger *slog.Logger) 
 	r.Dispatcher = r.async
 }
 
-// closeDispatch drains queued dispatches within ctx.
+// closeDispatch drains queued dispatches within half the remaining budget.
 func (r *RealtimeDeps) closeDispatch(ctx context.Context) {
 	if r == nil || r.async == nil {
 		return
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Until(dl)/2)
+		defer cancel()
 	}
 	if err := r.async.Close(ctx); err != nil {
 		slog.Warn("realtime dispatch queue did not drain before shutdown", "err", err)

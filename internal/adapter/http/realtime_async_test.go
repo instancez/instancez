@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	nethttp "net/http"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -165,5 +166,28 @@ func TestEmptyCommitStillSweepsInAsyncMode(t *testing.T) {
 	commitCase(t, rd, &fakeTx{log: new([]string)}, true, "")
 	if sweeps.Load() != 1 {
 		t.Fatalf("sweeps=%d", sweeps.Load())
+	}
+}
+
+func TestShutdownWithStuckQueueLeavesHTTPBudget(t *testing.T) {
+	slow := &slowDispatcher{block: make(chan struct{})}
+	defer close(slow.block)
+	rd := &RealtimeDeps{Enabled: true}
+	rd.async = newTestAsync(slow, nil, 1, 1)
+	rd.Dispatcher = rd.async
+	row := []domain.Captured{{Seq: 1, Kind: 'I', Table: "t"}}
+	rd.Dispatcher.Dispatch(context.Background(), row, nil)
+	rd.Dispatcher.Dispatch(context.Background(), row, nil)
+	go rd.Dispatcher.Dispatch(context.Background(), row, nil) // blocks on the full shard
+	time.Sleep(50 * time.Millisecond)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	start := time.Now()
+	if err := (&Server{realtime: rd, httpServer: &nethttp.Server{}}).Shutdown(ctx); err != nil {
+		t.Fatalf("shutdown: %v", err)
+	}
+	if took := time.Since(start); took > 1500*time.Millisecond {
+		t.Fatalf("shutdown took %s, dispatch drain must stop at half the budget", took)
 	}
 }

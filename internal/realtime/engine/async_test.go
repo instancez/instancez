@@ -329,3 +329,30 @@ func TestAsyncDispatchSameFirstTableKeepsOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestCloseReleasesBlockedEnqueuerAndHonoursCtx(t *testing.T) {
+	block := make(chan struct{})
+	defer close(block)
+	a := NewAsyncDispatcher(blockingDispatcher{block}, nil, 1, 1, time.Second, slog.New(slog.NewTextHandler(io.Discard, nil)), realtime.NewMetrics())
+	row := []domain.Captured{{Seq: 1, Kind: 'I', Table: "t"}}
+	a.Dispatch(context.Background(), row, nil)
+	a.Dispatch(context.Background(), row, nil)
+	returned := make(chan struct{})
+	go func() { a.Dispatch(context.Background(), row, nil); close(returned) }()
+	time.Sleep(50 * time.Millisecond)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	if err := a.Close(ctx); err != context.DeadlineExceeded {
+		t.Fatalf("Close = %v, want deadline exceeded", err)
+	}
+	select {
+	case <-returned:
+	case <-time.After(time.Second):
+		t.Fatal("blocked enqueuer was not released by Close")
+	}
+}
+
+type blockingDispatcher struct{ block chan struct{} }
+
+func (b blockingDispatcher) Dispatch(context.Context, []domain.Captured, []domain.Gen) { <-b.block }
