@@ -284,6 +284,18 @@ Route `/realtime/v1/websocket` on your public host to the gateway and everything
 
 Fast-path broadcasts stay inside the gateway. Joins, presence and stored messages call serve. `inz doctor` reports a missing secret when several in-process gateways are live. See [Kubernetes](/deploy/kubernetes/#realtime-gateway) for the Helm chart.
 
+## Postgres requirements
+
+`realtime.gateways`, `realtime.subscriptions`, `realtime.bindings` and `realtime.presence` are UNLOGGED tables. `realtime.binding_gen` and `realtime.messages` are logged. There is no version floor beyond the documented Postgres 14 (`ALTER TABLE ... SET UNLOGGED` exists since 9.5).
+
+UNLOGGED tables are not written to the WAL, so they are not replicated:
+
+- They cannot be read on a hot standby, and logical replication skips them. Point serve at the primary.
+- They come back empty after a crash, an HA failover or promotion, a Neon compute restart (including scale to zero), a Cloud SQL HA failover and a backup restore.
+- After that, clients rejoin through lease reconciliation, within one lease renew (`INSTANCEZ_REALTIME_LEASE_TTL` divided by 3).
+- CockroachDB ignores UNLOGGED and keeps the tables durable. That works, without the WAL saving.
+- `pg_dump --no-unlogged-table-data` skips their rows. Nothing in them needs a backup.
+
 ## Troubleshooting
 
 - **A Node.js client never reconnects after an outage.** On some Node 22 releases (seen on 22.23.5), the built-in `WebSocket` reports `error` but never `close` when the upgrade fails, so supabase-js never schedules a reconnect. Upgrade to Node 22.24 or later.
