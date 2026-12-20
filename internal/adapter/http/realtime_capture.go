@@ -20,8 +20,7 @@ import (
 
 const (
 	realtimeDepsKey = "realtime_deps"
-	dispatchBudget  = 3 * time.Second
-	noDrainerLogGap = int64(time.Minute)
+	noDrainerLogGap = time.Minute
 )
 
 var lastNoDrainerLog atomic.Int64
@@ -104,13 +103,12 @@ func realtimeCommit(c *gin.Context, ctx context.Context, tx domain.Tx, prefer st
 }
 
 func warnNoDrainer() {
-	now := time.Now().UnixNano()
-	if last := lastNoDrainerLog.Load(); now-last >= noDrainerLogGap && lastNoDrainerLog.CompareAndSwap(last, now) {
+	if realtime.LogEvery(&lastNoDrainerLog, noDrainerLogGap) {
 		slog.Warn("realtime capture is on but the transaction cannot drain; changes are not dispatched")
 	}
 }
 
-// afterCommit dispatches the drained rows, then runs the throttled sweep unless async workers do it after a job; it never fails the write.
+// afterCommit dispatches drained rows without ever failing the write.
 func afterCommit(c *gin.Context, rows []domain.Captured, gens []domain.Gen) {
 	v, _ := c.Get(realtimeDepsKey)
 	rd, _ := v.(*RealtimeDeps)

@@ -1,7 +1,6 @@
 package http
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,7 +24,7 @@ import (
 
 const (
 	maxRealtimeBody  = 16 << 20
-	noSecretLogEvery = int64(time.Minute)
+	noSecretLogEvery = time.Minute
 )
 
 // RealtimeDeps is the serve-side realtime wiring: the engine, plus an in-process hub unless a remote gateway is declared.
@@ -64,7 +63,7 @@ func NewRealtimeFromEnv(_ context.Context, getenv func(string) string, rs realti
 		PreviousSecret: getenv("INSTANCEZ_REALTIME_GATEWAY_SECRET_PREVIOUS"),
 
 		DispatchTimeout: rs.DispatchTimeout,
-		leaseEvery:      cmp.Or(rs.LeaseTTL, realtime.DefaultLeaseTTL) / 3,
+		leaseEvery:      rs.LeaseTTL / 3,
 	}
 	gatewayURL := strings.TrimSpace(getenv("INSTANCEZ_REALTIME_GATEWAY_URL"))
 	if gatewayURL != "" {
@@ -156,8 +155,7 @@ type noSecretSender struct {
 }
 
 func (s *noSecretSender) Send(context.Context, string, realtime.Batch) (realtime.SendResp, error) {
-	now := time.Now().UnixNano()
-	if last := s.lastLog.Load(); now-last >= noSecretLogEvery && s.lastLog.CompareAndSwap(last, now) {
+	if realtime.LogEvery(&s.lastLog, noSecretLogEvery) {
 		s.logger.Error("realtime send to another gateway needs INSTANCEZ_REALTIME_GATEWAY_SECRET", "reason", "unauthorized")
 	}
 	return realtime.SendResp{}, &realtime.StatusError{Code: http.StatusUnauthorized}

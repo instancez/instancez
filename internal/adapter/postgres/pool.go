@@ -419,8 +419,7 @@ func (db *DB) WithRLS(ctx context.Context, session domain.Session) (context.Cont
 	return contextWithSession(ctx, session), nil
 }
 
-// Begin acquires a conn and starts a transaction in one simple-protocol round trip.
-// BEGIN, session GUCs, request-id and (on the request pool) SET LOCAL ROLE are batched together.
+// Begin acquires a conn and starts a transaction with session setup in one round trip.
 func (db *DB) Begin(ctx context.Context) (domain.Tx, error) {
 	c, err := db.pool.Acquire(ctx)
 	if err != nil {
@@ -563,9 +562,16 @@ func (t *Tx) finish() {
 	t.c.Release()
 }
 
-func (t *Tx) Query(ctx context.Context, query string, args ...any) ([]map[string]any, error) {
+func (t *Tx) closed(op string) error {
 	if t.done {
-		return nil, &domain.DatabaseError{Op: "tx_query", Err: pgx.ErrTxClosed}
+		return &domain.DatabaseError{Op: op, Err: pgx.ErrTxClosed}
+	}
+	return nil
+}
+
+func (t *Tx) Query(ctx context.Context, query string, args ...any) ([]map[string]any, error) {
+	if err := t.closed("tx_query"); err != nil {
+		return nil, err
 	}
 	rows, err := t.c.Query(ctx, query, args...)
 	if err != nil {
@@ -576,8 +582,8 @@ func (t *Tx) Query(ctx context.Context, query string, args ...any) ([]map[string
 }
 
 func (t *Tx) QueryRow(ctx context.Context, query string, args ...any) (map[string]any, error) {
-	if t.done {
-		return nil, &domain.DatabaseError{Op: "tx_query_row", Err: pgx.ErrTxClosed}
+	if err := t.closed("tx_query_row"); err != nil {
+		return nil, err
 	}
 	rows, err := t.c.Query(ctx, query, args...)
 	if err != nil {
@@ -596,8 +602,8 @@ func (t *Tx) QueryRow(ctx context.Context, query string, args ...any) (map[strin
 }
 
 func (t *Tx) Exec(ctx context.Context, query string, args ...any) (int64, error) {
-	if t.done {
-		return 0, &domain.DatabaseError{Op: "tx_exec", Err: pgx.ErrTxClosed}
+	if err := t.closed("tx_exec"); err != nil {
+		return 0, err
 	}
 	tag, err := t.c.Exec(ctx, query, args...)
 	if err != nil {
@@ -607,8 +613,8 @@ func (t *Tx) Exec(ctx context.Context, query string, args ...any) (int64, error)
 }
 
 func (t *Tx) Commit(ctx context.Context) error {
-	if t.done {
-		return &domain.DatabaseError{Op: "commit", Err: pgx.ErrTxClosed}
+	if err := t.closed("commit"); err != nil {
+		return err
 	}
 	defer t.finish()
 	tag, err := t.c.Exec(ctx, "COMMIT")
@@ -651,11 +657,10 @@ type drainedRow struct {
 	TS     time.Time       `json:"ts"`
 }
 
-// DrainCommit settles deferred constraints, drains the change buffer and commits in one simple-protocol round trip.
-// A drain failure after constraints settle rolls back to a savepoint, commits the write and returns *domain.DrainSkipped.
+// DrainCommit drains the capture buffer and commits; a drain failure still commits the write and returns *domain.DrainSkipped.
 func (t *Tx) DrainCommit(ctx context.Context) ([]domain.Captured, []domain.Gen, error) {
-	if t.done {
-		return nil, nil, &domain.DatabaseError{Op: "drain_capture", Err: pgx.ErrTxClosed}
+	if err := t.closed("drain_capture"); err != nil {
+		return nil, nil, err
 	}
 	defer t.finish()
 	conn := t.c.Conn().PgConn()
@@ -707,8 +712,8 @@ const sessionSwitchSQL = `SELECT set_config('role', $1, true), set_config('app.u
 
 // QuerySessions runs each statement under its own session in one pipelined round trip.
 func (t *Tx) QuerySessions(ctx context.Context, stmts []domain.SessionStmt, timeout time.Duration) ([][]map[string]any, error) {
-	if t.done {
-		return nil, &domain.DatabaseError{Op: "query_sessions", Err: pgx.ErrTxClosed}
+	if err := t.closed("query_sessions"); err != nil {
+		return nil, err
 	}
 	if t.roles == nil {
 		return nil, &domain.DatabaseError{Op: "query_sessions", Err: fmt.Errorf("session batches need the request pool")}

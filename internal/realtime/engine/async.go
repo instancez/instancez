@@ -13,7 +13,7 @@ import (
 	"github.com/instancez/instancez/internal/realtime"
 )
 
-const dropLogGap = int64(time.Minute)
+const dropLogGap = time.Minute
 
 type asyncJob struct {
 	ctx  context.Context
@@ -123,8 +123,7 @@ func (a *AsyncDispatcher) run(fn func(context.Context), parent context.Context) 
 }
 
 func (a *AsyncDispatcher) warnDropped(rows int) {
-	now := time.Now().UnixNano()
-	if last := a.lastDropLog.Load(); now-last >= dropLogGap && a.lastDropLog.CompareAndSwap(last, now) {
+	if realtime.LogEvery(&a.lastDropLog, dropLogGap) {
 		a.logger.Warn("realtime dispatch queue is full, dropping changes", "rows", rows)
 	}
 }

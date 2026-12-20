@@ -203,8 +203,7 @@ type Dispatcher interface {
 	Dispatch(ctx context.Context, rows []Captured, gens []Gen)
 }
 
-// CaptureDrainer is implemented by transactions that drain the capture buffer and commit in one round trip.
-// A nil error means committed with rows, *DrainSkipped committed without rows, any other error not committed; the tx is finished in every case.
+// CaptureDrainer drains the capture buffer and commits in one round trip; *DrainSkipped means committed without rows.
 type CaptureDrainer interface {
 	DrainCommit(ctx context.Context) ([]Captured, []Gen, error)
 }

@@ -389,7 +389,7 @@ var maxCallsSQL = strconv.Itoa(PresenceMaxCalls)
 const presenceRateWindow = `CASE WHEN presence_window > now() - interval '30 seconds' THEN presence_window ELSE now() END`
 const presenceRateCalls = `CASE WHEN presence_window > now() - interval '30 seconds' THEN presence_calls + 1 ELSE 1 END`
 
-// presenceResult builds the _presence result; %[1]s is the CTE holding the tracked key, %[2]s the one holding the previous entry.
+// presenceResult is the _presence result; %[1]s holds the tracked key, %[2]s the previous entry.
 const presenceResult = `r AS (
   SELECT s.conn_id, s.join_ref, s.gateway_id, s.host, g.url
   FROM realtime.subscriptions s JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
@@ -402,7 +402,7 @@ SELECT jsonb_build_object('calls', (SELECT presence_calls FROM rl), 'key', (SELE
   'to', (SELECT coalesce(jsonb_agg(to_jsonb(r)), '[]') FROM r))
 INTO v_out;`
 
-// realtimePresenceFunction tracks or untracks under the topic locks; the CTEs are one statement so the rate count and the entry change atomically.
+// realtimePresenceFunction tracks or untracks under the topic locks.
 var realtimePresenceFunction = `CREATE OR REPLACE FUNCTION realtime._presence(p jsonb) RETURNS jsonb
 LANGUAGE plpgsql SET search_path = pg_catalog AS $$
 DECLARE

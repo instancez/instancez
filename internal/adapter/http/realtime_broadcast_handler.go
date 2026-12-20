@@ -179,7 +179,7 @@ func (h *restBroadcast) senders(ctx context.Context, sess domain.Session, exp *t
 }
 
 func (h *restBroadcast) sweep(ctx context.Context) {
-	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dispatchBudget)
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), h.rd.DispatchTimeout)
 	defer cancel()
 	h.rd.maybeSweep(sctx)
 }
