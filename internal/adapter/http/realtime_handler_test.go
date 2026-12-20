@@ -111,7 +111,7 @@ func TestRealtimeEnabledFalse(t *testing.T) {
 		}
 	}
 	plan, err := app.NewMigrator(nil).Plan(context.Background(), nil, &domain.Config{Version: 1})
-	if err != nil || !strings.Contains(plan, "CREATE SCHEMA IF NOT EXISTS realtime;") || !strings.Contains(plan, "CREATE TABLE IF NOT EXISTS realtime.subscriptions") {
+	if err != nil || !strings.Contains(plan, "CREATE SCHEMA IF NOT EXISTS realtime;") || !strings.Contains(plan, "CREATE UNLOGGED TABLE IF NOT EXISTS realtime.subscriptions") {
 		t.Errorf("realtime schema must still be planned when disabled (err %v)", err)
 	}
 }
