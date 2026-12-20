@@ -51,12 +51,13 @@ type Conn struct {
 	cancel     context.CancelFunc
 	maxPayload int
 
-	outMu      sync.Mutex
-	outQ       []outItem
-	outWake    chan struct{}
-	writerDone chan struct{}
-	wake       chan struct{}
-	lastRecv   atomic.Int64
+	outMu       sync.Mutex
+	outQ        []outItem
+	outInflight int // frames in the batch the writer is sending
+	outWake     chan struct{}
+	writerDone  chan struct{}
+	wake        chan struct{}
+	lastRecv    atomic.Int64
 
 	chanMu      sync.Mutex
 	chans       map[string]*chanState
@@ -135,7 +136,7 @@ func (c *Conn) closeConn(reason string, code websocket.StatusCode, text string) 
 // enqueueOut appends a frame and reports false when the queue is at its limit.
 func (c *Conn) enqueueOut(it outItem) bool {
 	c.outMu.Lock()
-	if len(c.outQ) >= c.hub.cfg.OutboundQueue {
+	if len(c.outQ)+c.outInflight >= c.hub.cfg.OutboundQueue {
 		c.outMu.Unlock()
 		return false
 	}
@@ -155,7 +156,7 @@ func (c *Conn) wakeWriter() {
 func (c *Conn) sendClose(reason string, code websocket.StatusCode, text string) {
 	c.setReason(reason)
 	c.outMu.Lock()
-	if len(c.outQ) >= c.hub.cfg.OutboundQueue {
+	if len(c.outQ)+c.outInflight >= c.hub.cfg.OutboundQueue {
 		c.outMu.Unlock()
 		go c.closeWS(code, text)
 		return
@@ -190,6 +191,7 @@ func (c *Conn) writeLoop() {
 			}
 			batch := c.outQ
 			c.outQ, spare = spare, nil
+			c.outInflight = len(batch)
 			c.outMu.Unlock()
 			for _, it := range batch {
 				if it.closing {
@@ -206,6 +208,9 @@ func (c *Conn) writeLoop() {
 				}
 			}
 			clear(batch)
+			c.outMu.Lock()
+			c.outInflight = 0
+			c.outMu.Unlock()
 			if cap(batch) <= shrinkOutCap {
 				spare = batch[:0]
 			}

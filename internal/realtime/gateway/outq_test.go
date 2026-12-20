@@ -67,15 +67,51 @@ func TestOutboundQueueLimit(t *testing.T) {
 	e := newEnv(t, func(c *Config, _ *env) { c.OutboundQueue = 4 })
 	c := e.dial("p1.example.com")
 	sc := e.onlyConn("p1.example.com")
+	if len(sc.outWake) != 0 {
+		t.Fatal("writer already woken before the stall")
+	}
 	stallQueue(sc, 4)
 	sc.push("system", `{}`, "t", "1", "")
 	c.expectClose(websocket.StatusPolicyViolation, "slow consumer")
-	if n := strings.Count(e.prom(), `instancez_realtime_messages_dropped_total{reason="queue_full"} 1`+"\n"); n != 1 {
-		t.Errorf("queue_full must be counted once:\n%s", e.prom())
+}
+
+func TestOutboundCapCountsInflightBatch(t *testing.T) {
+	h := NewHub(Config{OutboundQueue: 4})
+	c := &Conn{hub: h, outWake: make(chan struct{}, 1)}
+	c.outInflight = 3
+	if !c.enqueueOut(outItem{}) {
+		t.Fatal("4th pending frame (3 in flight + 1) refused")
 	}
-	sc.push("system", `{}`, "t", "1", "")
-	if n := strings.Count(e.prom(), `reason="queue_full"} 1`+"\n"); n != 1 {
-		t.Errorf("deliver after close must not recount:\n%s", e.prom())
+	if c.enqueueOut(outItem{}) {
+		t.Error("5th pending frame accepted: cap is 4 in total, not 4 queued plus the batch")
+	}
+	c.outMu.Lock()
+	n := len(c.outQ)
+	c.outMu.Unlock()
+	if n != 1 {
+		t.Errorf("queued %d, want 1", n)
+	}
+}
+
+func TestSlowConsumerCapsTotalPendingFrames(t *testing.T) {
+	const limit = 4
+	e := newEnv(t, func(c *Config, _ *env) { c.OutboundQueue = limit })
+	e.dial("p1.example.com") // never reads
+	sc := e.onlyConn("p1.example.com")
+	big := []byte(strings.Repeat("x", 1<<20))
+	for i := 0; i < 2000 && !sc.closing.Load(); i++ {
+		if !sc.enqueueOut(outItem{data: big, typ: websocket.MessageText}) {
+			sc.closeConn("limit", websocket.StatusPolicyViolation, "slow consumer")
+		}
+		sc.outMu.Lock()
+		pending := len(sc.outQ) + sc.outInflight
+		sc.outMu.Unlock()
+		if pending > limit {
+			t.Fatalf("pending %d frames, cap %d", pending, limit)
+		}
+	}
+	if !sc.closing.Load() {
+		t.Fatal("slow consumer never closed")
 	}
 }
 

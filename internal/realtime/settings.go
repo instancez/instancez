@@ -49,6 +49,7 @@ type GatewaySettings struct {
 	OutboundQueue                 int
 }
 
+// GatewaySettingsFromEnv reads the INSTANCEZ_GATEWAY_* socket knobs.
 func GatewaySettingsFromEnv(getenv func(string) string) (GatewaySettings, error) {
 	var g GatewaySettings
 	var err error
