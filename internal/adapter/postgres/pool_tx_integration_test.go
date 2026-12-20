@@ -183,3 +183,53 @@ func TestCancelledContextReleasesConn(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSessionValuesSurviveStandardConformingStringsOff(t *testing.T) {
+	_, auth := dbboot.StartContainer(t)
+	pool := auth.Database.(*postgres.DB).Pool()
+	c, err := pool.Acquire(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Exec(context.Background(), "SET standard_conforming_strings = off"); err != nil {
+		t.Fatal(err)
+	}
+	c.Release()
+	evil := `a\'b\\c'; SELECT 1; --\`
+	ctx, tx := beginAs(t, auth, domain.Session{Role: "authenticated", UserID: evil, Email: evil, JWT: evil, IsAuthenticated: true})
+	defer func() { _ = tx.Rollback(ctx) }()
+	row, err := tx.QueryRow(ctx, `select current_setting('standard_conforming_strings') as s, current_setting('app.email') as e, current_setting('app.user_id') as u`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row["s"] != "off" {
+		t.Fatalf("test setup lost the session setting: %v", row["s"])
+	}
+	if row["e"] != evil || row["u"] != evil {
+		t.Fatalf("values altered: %v", row)
+	}
+}
+
+func TestRollbackWithCancelledContextKeepsConn(t *testing.T) {
+	_, auth := dbboot.StartContainer(t)
+	ctx, tx := beginAs(t, auth, domain.Session{Role: "service_role", IsAuthenticated: true})
+	if _, err := tx.Exec(ctx, "SELECT 1"); err != nil {
+		t.Fatal(err)
+	}
+	pool := auth.Database.(*postgres.DB).Pool()
+	created := pool.Stat().NewConnsCount()
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := tx.Rollback(cctx); err != nil {
+		t.Fatalf("rollback with a cancelled ctx: %v", err)
+	}
+	if n := acquired(auth); n != 0 {
+		t.Fatalf("conn leaked: %d", n)
+	}
+	if err := auth.Ping(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := pool.Stat().NewConnsCount(); got != created {
+		t.Fatalf("rollback destroyed the conn: %d new conns after, %d before", got, created)
+	}
+}

@@ -67,3 +67,12 @@ func TestSessionSetupAddsCaptureGUC(t *testing.T) {
 		})
 	}
 }
+
+func TestQuoteEscapesBackslashAndQuote(t *testing.T) {
+	cases := map[string]string{"": `E''`, "plain": `E'plain'`, `a'b`: `E'a''b'`, `a\b`: `E'a\\b'`, `\'`: `E'\\'''`}
+	for in, want := range cases {
+		if got := quote(in); got != want {
+			t.Errorf("quote(%q) = %s, want %s", in, got, want)
+		}
+	}
+}

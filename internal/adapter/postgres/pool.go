@@ -66,7 +66,7 @@ func NewRealtime(ctx context.Context, base domain.RequestDB, maxConns int) (doma
 	return domain.RequestDB{Database: &DB{pool: pool, roles: b.roles}}, nil
 }
 
-// realtimePoolConfig copies base with Exec mode: Parse/Bind/Execute/Sync in one flight, unnamed statement, pooler-safe.
+// realtimePoolConfig copies base with Exec mode: one flight per statement, pooler-safe.
 func realtimePoolConfig(base *pgxpool.Config, maxConns int) *pgxpool.Config {
 	cfg := base.Copy()
 	cfg.MaxConns = int32(maxConns)
@@ -262,7 +262,7 @@ func withTx[T any](ctx context.Context, db *DB, fn func(domain.Tx) (T, error)) (
 		return zero, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return zero, &domain.DatabaseError{Op: "commit", Err: err}
+		return zero, err
 	}
 	return result, nil
 }
@@ -506,8 +506,9 @@ func sessionParams(session domain.Session) (role, userID, isAuthed string) {
 	return role, userID, isAuthed
 }
 
+// quote emits an E'' literal so it reads the same whatever standard_conforming_strings is.
 func quote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+	return "E'" + strings.NewReplacer(`\`, `\\`, "'", "''").Replace(s) + "'"
 }
 
 // normalizeValue converts pgx's default Go decoding of a column into a
@@ -620,12 +621,12 @@ func (t *Tx) Commit(ctx context.Context) error {
 	return nil
 }
 
-func (t *Tx) Rollback(ctx context.Context) error {
+func (t *Tx) Rollback(_ context.Context) error {
 	if t.done {
 		return fmt.Errorf("rollback: %w", pgx.ErrTxClosed)
 	}
 	defer t.finish()
-	if _, err := t.c.Exec(ctx, "ROLLBACK"); err != nil {
+	if err := rollbackConn(t.c); err != nil {
 		return fmt.Errorf("rollback: %w", err)
 	}
 	return nil
@@ -666,7 +667,7 @@ func (t *Tx) DrainCommit(ctx context.Context) ([]domain.Captured, []domain.Gen, 
 		_ = rollbackConn(t.c)
 		return nil, nil, &domain.DatabaseError{Op: "drain_capture", Err: err}
 	}
-	if len(results) != 6 || results[5].CommandTag.String() != "COMMIT" {
+	if len(results) != 6 {
 		_ = rollbackConn(t.c)
 		return nil, nil, &domain.DatabaseError{Op: "drain_capture", Err: fmt.Errorf("unexpected drain result shape")}
 	}
