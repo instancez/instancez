@@ -22,58 +22,12 @@ const (
 )
 
 const (
-	sqlPresenceState = `SELECT p.key, p.phx_ref, p.meta::text AS meta
-FROM realtime.presence p
-JOIN realtime.subscriptions s ON s.conn_id = p.conn_id AND s.topic = p.topic
-JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
-WHERE p.topic = $1 AND p.private = $2 AND (s.token_exp IS NULL OR s.token_exp > now())
-ORDER BY p.key, p.updated_at`
+	sqlPresence = `SELECT realtime._presence($1::jsonb)::text AS r`
 
 	sqlPresenceLeaveRecipients = `SELECT s.topic, s.private, s.conn_id, s.join_ref FROM realtime.subscriptions s
 WHERE (s.topic, s.private) IN (SELECT * FROM unnest($1::text[], $2::boolean[])) AND s.presence_enabled AND s.can_presence_read
   AND (s.token_exp IS NULL OR s.token_exp > now())`
-
-	presenceRateWindow = `CASE WHEN presence_window > now() - interval '30 seconds' THEN presence_window ELSE now() END`
-	presenceRateCalls  = `CASE WHEN presence_window > now() - interval '30 seconds' THEN presence_calls + 1 ELSE 1 END`
-
-	presenceRecipients = `SELECT (SELECT presence_calls FROM rl) AS calls, (SELECT key FROM %[1]s) AS key,
-  (SELECT phx_ref FROM %[2]s) AS old_ref, (SELECT meta::text FROM %[2]s) AS old_meta,
-  (SELECT presence_enabled FROM cur) AS was_enabled, r.conn_id, r.join_ref, r.gateway_id, r.host, r.url
-FROM (SELECT 1) one LEFT JOIN (
-  SELECT s.conn_id, s.join_ref, s.gateway_id, s.host, g.url
-  FROM realtime.subscriptions s JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
-  WHERE s.topic = $2 AND s.private = (SELECT private FROM rl) AND s.can_presence_read
-    AND (s.token_exp IS NULL OR s.token_exp > now()) AND (s.presence_enabled OR s.conn_id = $1)) r ON true`
 )
-
-const maxCalls = "5"
-
-// sqlTrack enables presence, counts the call, upserts the entry and lists recipients in one statement.
-var sqlTrack = `WITH rl AS (
-  UPDATE realtime.subscriptions SET presence_enabled = presence_enabled OR (` + presenceRateCalls + `) <= ` + maxCalls + `,
-    presence_calls = ` + presenceRateCalls + `, presence_window = ` + presenceRateWindow + `
-  WHERE conn_id = $1 AND topic = $2 AND can_presence_write AND (token_exp IS NULL OR token_exp > now())
-  RETURNING presence_calls, presence_key, private),
-cur AS (SELECT presence_enabled FROM realtime.subscriptions WHERE conn_id = $1 AND topic = $2),
-old AS (SELECT phx_ref, meta FROM realtime.presence WHERE conn_id = $1 AND topic = $2),
-up AS (
-  INSERT INTO realtime.presence (conn_id, topic, private, key, phx_ref, meta)
-  SELECT $1, $2, rl.private, COALESCE(rl.presence_key, gen_random_uuid()::text), $3, $4::jsonb FROM rl WHERE rl.presence_calls <= ` + maxCalls + `
-  ON CONFLICT (conn_id, topic) DO UPDATE SET phx_ref = EXCLUDED.phx_ref, meta = EXCLUDED.meta, updated_at = now()
-  RETURNING key)
-` + fmt.Sprintf(presenceRecipients, "up", "old")
-
-// sqlUntrack counts the call, deletes the entry and lists recipients in one statement.
-var sqlUntrack = `WITH rl AS (
-  UPDATE realtime.subscriptions SET
-    presence_calls = ` + presenceRateCalls + `, presence_window = ` + presenceRateWindow + `
-  WHERE conn_id = $1 AND topic = $2 AND can_presence_write AND (token_exp IS NULL OR token_exp > now())
-  RETURNING presence_calls, private),
-cur AS (SELECT presence_enabled FROM realtime.subscriptions WHERE conn_id = $1 AND topic = $2),
-d AS (
-  DELETE FROM realtime.presence WHERE conn_id = $1 AND topic = $2 AND EXISTS (SELECT 1 FROM rl WHERE presence_calls <= ` + maxCalls + `)
-  RETURNING key, phx_ref, meta)
-` + fmt.Sprintf(presenceRecipients, "d", "d")
 
 // PresenceKey resolves config.presence.key; missing, null and "" generate a uuid v7.
 func PresenceKey(raw json.RawMessage) (string, error) {
@@ -182,19 +136,6 @@ func parseMetaFields(raw json.RawMessage) (json.RawMessage, error) {
 // RegisterPresence installs the presence leave diffs.
 func RegisterPresence(e *Engine) { e.OnLeave(e.leavePresence) }
 
-func presenceRows(rows []map[string]any) []PresenceRow {
-	out := make([]PresenceRow, len(rows))
-	for i, r := range rows {
-		out[i] = PresenceRow{Key: str(r["key"]), PhxRef: str(r["phx_ref"]), Meta: json.RawMessage(str(r["meta"]))}
-	}
-	return out
-}
-
-func presenceState(ctx context.Context, tx domain.Tx, topic string, private bool) ([]PresenceRow, error) {
-	rows, err := tx.Query(ctx, sqlPresenceState, topic, private)
-	return presenceRows(rows), err
-}
-
 func replyIfRef(c chanID, status string, response any) []realtime.Outbound {
 	if c.ref == "" {
 		return nil
@@ -243,52 +184,70 @@ type presenceOutcome struct {
 	state            []PresenceRow
 }
 
-func parsePresenceOutcome(rows []map[string]any, conn, topic string) presenceOutcome {
-	var o presenceOutcome
-	if len(rows) == 0 {
-		return o
-	}
-	h := rows[0]
-	o.calls, _ = integer(h["calls"])
-	o.key, o.oldRef, o.oldMeta, o.wasEnabled = str(h["key"]), str(h["old_ref"]), json.RawMessage(str(h["old_meta"])), boolean(h["was_enabled"])
-	for _, r := range rows {
-		c := str(r["conn_id"])
-		if c == "" {
-			continue
-		}
-		o.trackerInTargets = o.trackerInTargets || c == conn
-		o.to = append(o.to, Target{
-			Recipient: realtime.Recipient{Conn: c, Topic: topic, JoinRef: str(r["join_ref"])},
-			GatewayID: str(r["gateway_id"]), URL: str(r["url"]), Host: str(r["host"]),
-		})
-	}
-	return o
+type presenceArgs struct {
+	ConnID    string          `json:"conn_id"`
+	Topic     string          `json:"topic"`
+	JoinRef   string          `json:"join_ref"`
+	Op        string          `json:"op"`
+	PhxRef    string          `json:"phx_ref,omitempty"`
+	Meta      json.RawMessage `json:"meta,omitempty"`
+	WantState bool            `json:"want_state"`
 }
 
-// run loads the sub and executes a track or untrack statement in one topic-locked tx; sub is nil when unmatched.
-func (e *Engine) run(ctx context.Context, ev realtime.Event, sql string, wantState bool, args ...any) (sub *Sub, o presenceOutcome, err error) {
+type presenceRow struct {
+	Matched          bool            `json:"matched"`
+	GatewayID        string          `json:"gateway_id"`
+	Private          bool            `json:"private"`
+	Calls            int64           `json:"calls"`
+	Key              string          `json:"key"`
+	OldRef           string          `json:"old_ref"`
+	OldMeta          json.RawMessage `json:"old_meta"`
+	WasEnabled       bool            `json:"was_enabled"`
+	TrackerInTargets bool            `json:"tracker_in_targets"`
+	To               []struct {
+		ConnID    string `json:"conn_id"`
+		JoinRef   string `json:"join_ref"`
+		GatewayID string `json:"gateway_id"`
+		Host      string `json:"host"`
+		URL       string `json:"url"`
+	} `json:"to"`
+	State []PresenceRow `json:"state"`
+}
+
+// run calls realtime._presence in one tx; sub is nil when the subscription is missing or its join_ref is stale.
+func (e *Engine) run(ctx context.Context, ev realtime.Event, a presenceArgs) (sub *Sub, o presenceOutcome, err error) {
 	topic := ev.Frame.Topic
-	err = e.WithTopicLock(ctx, []TopicKey{{topic, false}, {topic, true}}, func(tx domain.Tx) error {
-		rows, err := tx.Query(ctx, sqlGetSub, ev.Conn, topic)
-		if err != nil || len(rows) == 0 {
-			return err
-		}
-		row, err := parseSubRow(rows[0])
-		if err != nil || row.JoinRef != deref(ev.Frame.JoinRef) {
-			return err
-		}
-		rows, err = tx.Query(ctx, sql, args...)
+	a.ConnID, a.Topic, a.JoinRef = ev.Conn, topic, deref(ev.Frame.JoinRef)
+	args, err := json.Marshal(a)
+	if err != nil {
+		return nil, o, err
+	}
+	var r presenceRow
+	err = e.withTx(ctx, serviceSession, func(tx domain.Tx) error {
+		rows, err := tx.Query(ctx, sqlPresence, string(args))
 		if err != nil {
 			return err
 		}
-		sub = &row.Sub
-		o = parsePresenceOutcome(rows, ev.Conn, topic)
-		if wantState && o.calls > 0 && o.calls <= presenceMaxCalls && !o.wasEnabled && o.trackerInTargets {
-			o.state, err = presenceState(ctx, tx, topic, row.Private)
+		if len(rows) == 0 {
+			return errors.New("realtime._presence returned no row")
 		}
-		return err
+		if err := json.Unmarshal([]byte(str(rows[0]["r"])), &r); err != nil {
+			return fmt.Errorf("realtime._presence result: %w", err)
+		}
+		return nil
 	})
-	return sub, o, err
+	if err != nil || !r.Matched {
+		return nil, o, err
+	}
+	sub = &Sub{Conn: ev.Conn, Topic: topic, SubTopic: subTopic(topic), JoinRef: a.JoinRef, GatewayID: r.GatewayID, Private: r.Private}
+	o = presenceOutcome{calls: r.Calls, key: r.Key, oldRef: r.OldRef, oldMeta: r.OldMeta, wasEnabled: r.WasEnabled, trackerInTargets: r.TrackerInTargets, state: r.State}
+	for _, t := range r.To {
+		o.to = append(o.to, Target{
+			Recipient: realtime.Recipient{Conn: t.ConnID, Topic: topic, JoinRef: t.JoinRef},
+			GatewayID: t.GatewayID, URL: t.URL, Host: t.Host,
+		})
+	}
+	return sub, o, nil
 }
 
 func (e *Engine) closePresence(ctx context.Context, ev realtime.Event, s Sub, message string) (realtime.Result, error) {
@@ -338,7 +297,7 @@ func (e *Engine) track(ctx context.Context, ev realtime.Event, c chanID, raw jso
 		})
 	}
 	ref := NewPhxRef()
-	s, o, err := e.run(ctx, ev, sqlTrack, true, ev.Conn, c.topic, ref, string(fields))
+	s, o, err := e.run(ctx, ev, presenceArgs{Op: "track", PhxRef: ref, Meta: fields, WantState: true})
 	var diff json.RawMessage
 	if err == nil && s != nil && o.calls > 0 && o.calls <= presenceMaxCalls {
 		var leaves map[string][]Meta
@@ -351,7 +310,7 @@ func (e *Engine) track(ctx context.Context, ev realtime.Event, c chanID, raw jso
 }
 
 func (e *Engine) untrack(ctx context.Context, ev realtime.Event, c chanID) (realtime.Result, error) {
-	s, o, err := e.run(ctx, ev, sqlUntrack, false, ev.Conn, c.topic)
+	s, o, err := e.run(ctx, ev, presenceArgs{Op: "untrack"})
 	var diff json.RawMessage
 	if o.oldRef != "" {
 		diff = encodeDiff(nil, map[string][]Meta{o.key: {{PhxRef: o.oldRef, Fields: o.oldMeta}}})

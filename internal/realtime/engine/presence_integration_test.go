@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -189,16 +190,16 @@ func TestTrackUntrackRoundTrip(t *testing.T) {
 
 	cdb.reset()
 	res := presFrame(t, eng, "gw1", "c1", roomTopic, "track", map[string]any{"name": "Ada"})
-	if status, _ := replyOf(t, res); status != "ok" || cdb.count(sqlTrack) != 1 || len(cdb.sqls) != 3 {
-		t.Fatalf("track: status=%s statements=%v", status, cdb.sqls)
+	if status, _ := replyOf(t, res); status != "ok" || cdb.count(sqlPresence) != 1 || len(cdb.sqls) != 1 || cdb.begins != 1 {
+		t.Fatalf("track: status=%s begins=%d statements=%v", status, cdb.begins, cdb.sqls)
 	}
 	if env.count(`SELECT count(*) AS n FROM realtime.presence WHERE conn_id = 'c1' AND key = 'ada' AND meta = '{"name":"Ada"}'`) != 1 {
 		t.Fatal("presence row missing")
 	}
 	cdb.reset()
 	res = presFrame(t, eng, "gw1", "c1", roomTopic, "untrack", nil)
-	if status, _ := replyOf(t, res); status != "ok" || cdb.count(sqlUntrack) != 1 || len(cdb.sqls) != 3 {
-		t.Fatalf("untrack: status=%s statements=%v", status, cdb.sqls)
+	if status, _ := replyOf(t, res); status != "ok" || cdb.count(sqlPresence) != 1 || len(cdb.sqls) != 1 || cdb.begins != 1 {
+		t.Fatalf("untrack: status=%s begins=%d statements=%v", status, cdb.begins, cdb.sqls)
 	}
 	if env.count(`SELECT count(*) AS n FROM realtime.presence`) != 0 {
 		t.Fatal("untrack left the row")
@@ -434,7 +435,7 @@ func TestRegressionJoinTrackRaceNoGap(t *testing.T) {
 	var paused, tracking chan struct{}
 	var armed atomic.Bool
 	cdb.before = func(sql string) {
-		if sql == sqlTrack && armed.Load() {
+		if sql == sqlPresence && armed.Load() {
 			close(tracking)
 		}
 	}
@@ -772,7 +773,8 @@ func TestRegressionRateLimitedTrackDoesNotEnablePresence(t *testing.T) {
 	env := itSetup(t)
 	mustEvent(t, env.engine("gw1", nil), "gw1", "c1", "phx_join", roomTopic, "1", map[string]any{}, testPK)
 	env.exec(`UPDATE realtime.subscriptions SET presence_calls = 5, presence_window = now() WHERE conn_id = 'c1'`)
-	env.rows(sqlTrack, "c1", roomTopic, "ref", `{}`)
+	args, _ := json.Marshal(map[string]any{"conn_id": "c1", "topic": roomTopic, "join_ref": "1", "op": "track", "phx_ref": "ref", "meta": map[string]any{}})
+	env.rows(`SELECT realtime._presence($1::jsonb)::text AS r`, string(args))
 	r := env.rows(`SELECT presence_enabled, presence_calls FROM realtime.subscriptions WHERE conn_id = 'c1'`)[0]
 	if r["presence_enabled"] != false || r["presence_calls"] != int32(6) {
 		t.Fatalf("row %v", r)
@@ -780,4 +782,132 @@ func TestRegressionRateLimitedTrackDoesNotEnablePresence(t *testing.T) {
 	if env.count(`SELECT count(*) AS n FROM realtime.presence`) != 0 {
 		t.Fatal("rate limited call must store nothing")
 	}
+}
+
+const sqlPresenceState = `SELECT p.key, p.phx_ref, p.meta::text AS meta
+FROM realtime.presence p
+JOIN realtime.subscriptions s ON s.conn_id = p.conn_id AND s.topic = p.topic
+JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
+WHERE p.topic = $1 AND p.private = $2 AND (s.token_exp IS NULL OR s.token_exp > now())
+ORDER BY p.key, p.updated_at`
+
+func presenceState(ctx context.Context, tx domain.Tx, topic string, private bool) ([]PresenceRow, error) {
+	rows, err := tx.Query(ctx, sqlPresenceState, topic, private)
+	return presenceRows(rows), err
+}
+
+func TestTrackStatementBudget(t *testing.T) {
+	env := itSetup(t)
+	cdb := &countDB{Database: env.req.Database}
+	env.req = domain.RequestDB{Database: cdb}
+	eng := env.engine("gw1", nil)
+	mustEvent(t, eng, "gw1", "warm", "phx_join", "realtime:warm", "1", map[string]any{}, testPK)
+	joinPresent(t, eng, "gw1", "c1", roomTopic, "ada")
+	for _, ev := range []string{"track", "untrack"} {
+		cdb.reset()
+		var meta any
+		if ev == "track" {
+			meta = map[string]any{}
+		}
+		if status, _ := replyOf(t, presFrame(t, eng, "gw1", "c1", roomTopic, ev, meta)); status != "ok" {
+			t.Fatalf("%s failed", ev)
+		}
+		if cdb.begins != 1 || len(cdb.sqls) != 1 {
+			t.Fatalf("%s: begins=%d statements=%v", ev, cdb.begins, cdb.sqls)
+		}
+	}
+}
+
+func TestTrackStaleJoinRefIsUnmatched(t *testing.T) {
+	env := itSetup(t)
+	eng := env.engine("gw1", nil)
+	joinPresent(t, eng, "gw1", "c1", roomTopic, "ada")
+	for _, ev := range []string{"track", "untrack"} {
+		p := map[string]any{"type": "presence", "event": ev}
+		res, err := itEvent(eng, "gw1", "c1", "presence", roomTopic, "stale", "p1", p, testPK)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status, resp := replyOf(t, res); status != "error" || resp["reason"] != "unmatched topic" {
+			t.Fatalf("%s: %s %v", ev, status, resp)
+		}
+	}
+	if env.count(`SELECT count(*) AS n FROM realtime.presence`) != 0 {
+		t.Fatal("a stale join_ref must store nothing")
+	}
+	if env.count(`SELECT count(*) AS n FROM realtime.subscriptions WHERE presence_calls > 0`) != 0 {
+		t.Fatal("a stale join_ref must not count against the rate limit")
+	}
+}
+
+func TestTrackFirstCallSendsState(t *testing.T) {
+	env := itSetup(t)
+	eng := env.engine("gw1", nil)
+	mustEvent(t, eng, "gw1", "c1", "phx_join", roomTopic, "1", map[string]any{}, testPK)
+	first := presFrame(t, eng, "gw1", "c1", roomTopic, "track", map[string]any{})
+	if st := msgsNamed(first, "presence_state"); len(st) != 1 || string(st[0].Data) == "" {
+		t.Fatalf("first track: %v", events(first))
+	}
+	if len(msgsNamed(presFrame(t, eng, "gw1", "c1", roomTopic, "track", map[string]any{}), "presence_state")) != 0 {
+		t.Fatal("second track must not resend state")
+	}
+}
+
+func TestUntrackWithoutTrackRepliesOkNoDiff(t *testing.T) {
+	env := itSetup(t)
+	eng := env.engine("gw1", nil)
+	joinPresent(t, eng, "gw1", "c1", roomTopic, "ada")
+	res := presFrame(t, eng, "gw1", "c1", roomTopic, "untrack", nil)
+	if status, _ := replyOf(t, res); status != "ok" || len(msgsNamed(res, "presence_diff")) != 0 {
+		t.Fatalf("events %v", events(res))
+	}
+}
+
+func TestTrackEmptyMetaStoresEmptyObject(t *testing.T) {
+	env := itSetup(t)
+	eng := env.engine("gw1", nil)
+	joinPresent(t, eng, "gw1", "c1", roomTopic, "ada")
+	res := presFrame(t, eng, "gw1", "c1", roomTopic, "track", map[string]any{})
+	if status, _ := replyOf(t, res); status != "ok" {
+		t.Fatalf("events %v", events(res))
+	}
+	if env.count(`SELECT count(*) AS n FROM realtime.presence WHERE key = 'ada' AND meta = '{}'`) != 1 {
+		t.Fatal("empty meta must store {}")
+	}
+}
+
+func TestTrackOversizedMetaClosesWithoutWriting(t *testing.T) {
+	env := itSetup(t)
+	cfg := &domain.Config{Version: 1, Realtime: &domain.Realtime{Limits: domain.RealtimeLimits{MaxPayload: ptr(strconv.Itoa(64))}}}
+	eng := env.engine("gw1", cfg)
+	joinPresent(t, eng, "gw1", "c1", roomTopic, "ada")
+	res := presFrame(t, eng, "gw1", "c1", roomTopic, "track", map[string]any{"blob": strings.Repeat("x", 200)})
+	if got := events(res); len(got) < 2 || data(t, res.Messages[0])["message"] != "Track message size exceeded" {
+		t.Fatalf("events %v", got)
+	}
+	if env.count(`SELECT count(*) AS n FROM realtime.presence`) != 0 {
+		t.Fatal("oversized meta must store nothing")
+	}
+}
+
+func TestTrackAfterSubscriptionSweptIsUnmatched(t *testing.T) {
+	env := itSetup(t)
+	eng := env.engine("gw1", nil)
+	joinPresent(t, eng, "gw1", "c1", roomTopic, "ada")
+	env.exec(`DELETE FROM realtime.subscriptions WHERE conn_id = 'c1'`)
+	res := presFrame(t, eng, "gw1", "c1", roomTopic, "track", map[string]any{})
+	if status, resp := replyOf(t, res); status != "error" || resp["reason"] != "unmatched topic" {
+		t.Fatalf("%s %v", status, resp)
+	}
+	if env.count(`SELECT count(*) AS n FROM realtime.presence`) != 0 {
+		t.Fatal("a swept subscription must not gain presence")
+	}
+}
+
+func presenceRows(rows []map[string]any) []PresenceRow {
+	out := make([]PresenceRow, len(rows))
+	for i, r := range rows {
+		out[i] = PresenceRow{Key: str(r["key"]), PhxRef: str(r["phx_ref"]), Meta: json.RawMessage(str(r["meta"]))}
+	}
+	return out
 }

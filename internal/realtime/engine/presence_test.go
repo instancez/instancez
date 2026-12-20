@@ -174,30 +174,29 @@ func presenceFix(t *testing.T, track map[string]any, rows ...map[string]any) *fi
 	f.sub = subRowFor("realtime:r", "1", "anon", "", false, nil)
 	prev := f.db.handler
 	f.db.handler = func(sql string, args []any) ([]map[string]any, error) {
-		if sql == sqlTrack || sql == sqlUntrack {
-			if err := f.failExec[sql]; err != nil {
-				return nil, err
-			}
-			base := map[string]any{"calls": int64(1), "key": "k1", "was_enabled": true}
-			for k, v := range track {
-				base[k] = v
-			}
-			if len(rows) == 0 {
-				return []map[string]any{base}, nil
-			}
-			out := make([]map[string]any, len(rows))
-			for i, r := range rows {
-				out[i] = map[string]any{}
-				for k, v := range base {
-					out[i][k] = v
-				}
-				for k, v := range r {
-					out[i][k] = v
-				}
-			}
-			return out, nil
+		if sql != sqlPresence {
+			return prev(sql, args)
 		}
-		return prev(sql, args)
+		if err := f.failExec[sql]; err != nil {
+			return nil, err
+		}
+		var a presenceArgs
+		if err := json.Unmarshal([]byte(args[0].(string)), &a); err != nil {
+			return nil, err
+		}
+		res := map[string]any{"matched": false}
+		if f.sub != nil && f.sub["join_ref"] == a.JoinRef {
+			res = map[string]any{"matched": true, "gateway_id": "gw1", "private": false, "calls": 1, "key": "k1", "was_enabled": true, "to": []any{}}
+			for k, v := range track {
+				res[k] = v
+			}
+			if len(rows) > 0 {
+				res["tracker_in_targets"] = true
+				res["to"] = rows
+			}
+		}
+		b, err := json.Marshal(res)
+		return []map[string]any{{"r": string(b)}}, err
 	}
 	return f
 }
@@ -211,7 +210,7 @@ func trackEv(meta any) realtime.Event {
 }
 
 func TestTrackReplyAndDiffShape(t *testing.T) {
-	f := presenceFix(t, map[string]any{"old_ref": "OLD", "old_meta": `{"s": "on"}`},
+	f := presenceFix(t, map[string]any{"old_ref": "OLD", "old_meta": map[string]any{"s": "on"}},
 		map[string]any{"conn_id": "c1", "join_ref": "1", "gateway_id": "gw1", "url": "http://gw1"})
 	res := f.event(trackEv(map[string]any{"s": "away"}))
 	if got := events(res); len(got) != 2 || got[0] != "phx_reply" || got[1] != "presence_diff" {
@@ -244,8 +243,8 @@ func TestTrackRejectsNonObjectPayloads(t *testing.T) {
 		f := presenceFix(t, nil)
 		res := f.event(trackEv(p))
 		status, resp := replyOf(t, res)
-		if status != "error" || resp["reason"] != "Presence track payload must be a map" || f.db.ran(sqlTrack) != 0 {
-			t.Errorf("%v: %s %v ran=%d", p, status, resp, f.db.ran(sqlTrack))
+		if status != "error" || resp["reason"] != "Presence track payload must be a map" || f.db.ran(sqlPresence) != 0 {
+			t.Errorf("%v: %s %v ran=%d", p, status, resp, f.db.ran(sqlPresence))
 		}
 	}
 }
@@ -255,8 +254,8 @@ func TestTrackOversizedClosesChannel(t *testing.T) {
 	f.cfg.Realtime = &domain.Realtime{Limits: domain.RealtimeLimits{MaxPayload: ptr("64")}}
 	res := f.event(trackEv(map[string]any{"blob": strings.Repeat("x", 200)}))
 	got := events(res)
-	if len(got) < 2 || got[0] != "system" || got[1] != "phx_close" || f.db.ran(sqlTrack) != 0 || f.db.ran(sqlDeleteSubs) != 1 {
-		t.Fatalf("events %v track=%d delete=%d", got, f.db.ran(sqlTrack), f.db.ran(sqlDeleteSubs))
+	if len(got) < 2 || got[0] != "system" || got[1] != "phx_close" || f.db.ran(sqlPresence) != 0 || f.db.ran(sqlDeleteSubs) != 1 {
+		t.Fatalf("events %v track=%d delete=%d", got, f.db.ran(sqlPresence), f.db.ran(sqlDeleteSubs))
 	}
 	if d := data(t, res.Messages[0]); d["message"] != "Track message size exceeded" || d["status"] != "error" {
 		t.Fatalf("system %v", d)
@@ -306,7 +305,7 @@ func TestPresenceUnknownOrMalformedEvent(t *testing.T) {
 	} {
 		f := presenceFix(t, nil)
 		status, resp := replyOf(t, f.event(presenceEv(p)))
-		if status != "error" || len(resp) != 0 || f.db.ran(sqlTrack)+f.db.ran(sqlUntrack) != 0 {
+		if status != "error" || len(resp) != 0 || f.db.ran(sqlPresence) != 0 {
 			t.Errorf("%v: %s %v", p, status, resp)
 		}
 	}
@@ -323,7 +322,7 @@ func TestTrackWithoutRefSendsNoReply(t *testing.T) {
 
 func TestTrackDatabaseFailureRepliesError(t *testing.T) {
 	f := presenceFix(t, nil)
-	f.failExec[sqlTrack] = errors.New("db down")
+	f.failExec[sqlPresence] = errors.New("db down")
 	status, resp := replyOf(t, f.event(trackEv(map[string]any{})))
 	if status != "error" || resp["reason"] != "UnableToConnectToProject" {
 		t.Fatalf("%s %v", status, resp)
@@ -331,18 +330,23 @@ func TestTrackDatabaseFailureRepliesError(t *testing.T) {
 }
 
 func TestTrackEnablingPresenceSendsState(t *testing.T) {
-	f := presenceFix(t, map[string]any{"was_enabled": false},
+	f := presenceFix(t, map[string]any{"was_enabled": false, "state": []map[string]any{{"key": "k1", "phx_ref": "r", "meta": map[string]any{}}}},
 		map[string]any{"conn_id": "c1", "join_ref": "1", "gateway_id": "gw1", "url": "http://gw1"})
-	prev := f.db.handler
-	f.db.handler = func(sql string, args []any) ([]map[string]any, error) {
-		if sql == sqlPresenceState {
-			return []map[string]any{{"key": "k1", "phx_ref": "r", "meta": `{}`}}, nil
-		}
-		return prev(sql, args)
-	}
-	got := events(f.event(trackEv(map[string]any{})))
-	if len(got) != 3 || got[1] != "presence_state" || got[2] != "presence_diff" {
+	res := f.event(trackEv(map[string]any{}))
+	if got := events(res); len(got) != 3 || got[1] != "presence_state" || got[2] != "presence_diff" {
 		t.Fatalf("events %v", got)
+	}
+	if string(res.Messages[1].Data) != `{"k1":{"metas":[{"phx_ref":"r"}]}}` {
+		t.Fatalf("state %s", res.Messages[1].Data)
+	}
+}
+
+func TestUntrackUnmatchedRepliesUnmatchedTopic(t *testing.T) {
+	f := presenceFix(t, nil)
+	f.sub = subRowFor("realtime:r", "OTHER", "anon", "", false, nil)
+	status, resp := replyOf(t, f.event(presenceEv(map[string]any{"type": "presence", "event": "untrack"})))
+	if status != "error" || resp["reason"] != "unmatched topic" {
+		t.Fatalf("%s %v", status, resp)
 	}
 }
 
@@ -355,13 +359,13 @@ func TestUntrackNothingTrackedRepliesOkWithoutDiff(t *testing.T) {
 }
 
 func TestUntrackSendsLeaveDiff(t *testing.T) {
-	f := presenceFix(t, map[string]any{"old_ref": "R", "old_meta": `{"a": 1}`},
+	f := presenceFix(t, map[string]any{"old_ref": "R", "old_meta": map[string]any{"a": 1}},
 		map[string]any{"conn_id": "c1", "join_ref": "1", "gateway_id": "gw1", "url": "http://gw1"})
 	res := f.event(presenceEv(map[string]any{"type": "presence", "event": "untrack"}))
 	if got := events(res); len(got) != 2 || got[1] != "presence_diff" {
 		t.Fatalf("events %v", got)
 	}
-	want := `{"joins":{},"leaves":{"k1":{"metas":[{"phx_ref":"R","a": 1}]}}}`
+	want := `{"joins":{},"leaves":{"k1":{"metas":[{"phx_ref":"R","a":1}]}}}`
 	if string(res.Messages[1].Data) != want {
 		t.Fatalf("got %s", res.Messages[1].Data)
 	}
@@ -519,8 +523,8 @@ func TestJoinBadPresenceKeyIgnoredWhenPresenceDisabled(t *testing.T) {
 func TestPresenceLoadsSubInsideLockedTx(t *testing.T) {
 	f := presenceFix(t, nil, map[string]any{"conn_id": "c1", "join_ref": "1", "gateway_id": "gw1", "url": "http://gw1"})
 	f.event(trackEv(map[string]any{}))
-	if f.db.begins != 1 || f.db.ran(sqlGetSub) != 1 {
-		t.Fatalf("begins=%d getSub=%d, want one tx", f.db.begins, f.db.ran(sqlGetSub))
+	if f.db.begins != 1 || f.db.ran(sqlGetSub) != 0 || f.db.ran(sqlPresence) != 1 {
+		t.Fatalf("begins=%d getSub=%d presence=%d, want one tx and one statement", f.db.begins, f.db.ran(sqlGetSub), f.db.ran(sqlPresence))
 	}
 }
 
@@ -528,20 +532,14 @@ func TestTrackWithStaleJoinRefIsUnmatched(t *testing.T) {
 	f := presenceFix(t, nil)
 	f.sub = subRowFor("realtime:r", "OTHER", "anon", "", false, nil)
 	status, resp := replyOf(t, f.event(trackEv(map[string]any{})))
-	if status != "error" || resp["reason"] != "unmatched topic" || f.db.ran(sqlTrack) != 0 {
+	if status != "error" || resp["reason"] != "unmatched topic" {
 		t.Fatalf("%s %v", status, resp)
-	}
-}
-
-func TestMaxCallsSQLMatchesConst(t *testing.T) {
-	if maxCalls != strconv.Itoa(presenceMaxCalls) {
-		t.Fatalf("maxCalls %q != %d", maxCalls, presenceMaxCalls)
 	}
 }
 
 func TestTrackErrorBuildsNoDiff(t *testing.T) {
 	f := presenceFix(t, nil)
-	f.failExec[sqlTrack] = errors.New("db down")
+	f.failExec[sqlPresence] = errors.New("db down")
 	if got := events(f.event(trackEv(map[string]any{}))); len(got) != 1 || got[0] != "phx_reply" {
 		t.Fatalf("events %v", got)
 	}

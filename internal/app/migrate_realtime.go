@@ -292,6 +292,7 @@ BEGIN
   PERFORM set_config('realtime.probe_write', 'off', true);
 END $$;`,
 		realtimeJoinFunction,
+		realtimePresenceFunction,
 	}
 }
 
@@ -379,6 +380,81 @@ BEGIN
   RETURN jsonb_build_object('prev', v_prev, 'cur', v_cur, 'old', v_old, 'state', v_state);
 END $$;`
 
+const presenceRateWindow = `CASE WHEN presence_window > now() - interval '30 seconds' THEN presence_window ELSE now() END`
+const presenceRateCalls = `CASE WHEN presence_window > now() - interval '30 seconds' THEN presence_calls + 1 ELSE 1 END`
+
+// presenceResult builds the _presence result; %[1]s is the CTE holding the tracked key, %[2]s the one holding the previous entry.
+const presenceResult = `r AS (
+  SELECT s.conn_id, s.join_ref, s.gateway_id, s.host, g.url
+  FROM realtime.subscriptions s JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
+  WHERE s.topic = v_topic AND s.private = v_private AND s.can_presence_read
+    AND (s.token_exp IS NULL OR s.token_exp > now()) AND (s.presence_enabled OR s.conn_id = v_conn))
+SELECT jsonb_build_object('calls', (SELECT presence_calls FROM rl), 'key', (SELECT key FROM %[1]s),
+  'old_ref', (SELECT phx_ref FROM %[2]s), 'old_meta', (SELECT meta FROM %[2]s),
+  'was_enabled', (SELECT presence_enabled FROM cur),
+  'tracker_in_targets', EXISTS (SELECT 1 FROM r WHERE conn_id = v_conn),
+  'to', (SELECT coalesce(jsonb_agg(to_jsonb(r)), '[]') FROM r))
+INTO v_out;`
+
+// realtimePresenceFunction tracks or untracks under the topic locks; the CTEs are one statement so the rate count and the entry change atomically.
+var realtimePresenceFunction = `CREATE OR REPLACE FUNCTION realtime._presence(p jsonb) RETURNS jsonb
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+DECLARE
+  v_conn text := p->>'conn_id';
+  v_topic text := p->>'topic';
+  v_private boolean; v_join_ref text; v_gateway text;
+  v_out jsonb; v_state jsonb;
+BEGIN
+  -- same keys and hash order as the Go-side topic lock
+  PERFORM pg_advisory_xact_lock(h)
+  FROM (SELECT DISTINCT hashtextextended(k, 0) AS h FROM unnest(ARRAY['false:' || v_topic, 'true:' || v_topic]) AS k) s ORDER BY h;
+
+  SELECT private, join_ref, gateway_id INTO v_private, v_join_ref, v_gateway
+  FROM realtime.subscriptions WHERE conn_id = v_conn AND topic = v_topic;
+  IF NOT FOUND OR v_join_ref IS DISTINCT FROM coalesce(p->>'join_ref', '') THEN
+    RETURN '{"matched":false}';
+  END IF;
+
+  IF p->>'op' = 'track' THEN
+    WITH rl AS (
+      UPDATE realtime.subscriptions SET presence_enabled = presence_enabled OR (` + presenceRateCalls + `) <= 5,
+        presence_calls = ` + presenceRateCalls + `, presence_window = ` + presenceRateWindow + `
+      WHERE conn_id = v_conn AND topic = v_topic AND can_presence_write AND (token_exp IS NULL OR token_exp > now())
+      RETURNING presence_calls, presence_key),
+    cur AS (SELECT presence_enabled FROM realtime.subscriptions WHERE conn_id = v_conn AND topic = v_topic),
+    old AS (SELECT phx_ref, meta FROM realtime.presence WHERE conn_id = v_conn AND topic = v_topic),
+    up AS (
+      INSERT INTO realtime.presence (conn_id, topic, private, key, phx_ref, meta)
+      SELECT v_conn, v_topic, v_private, COALESCE(rl.presence_key, gen_random_uuid()::text), p->>'phx_ref', p->'meta' FROM rl WHERE rl.presence_calls <= 5
+      ON CONFLICT (conn_id, topic) DO UPDATE SET phx_ref = EXCLUDED.phx_ref, meta = EXCLUDED.meta, updated_at = now()
+      RETURNING key),
+    ` + fmt.Sprintf(presenceResult, "up", "old") + `
+  ELSE
+    WITH rl AS (
+      UPDATE realtime.subscriptions SET
+        presence_calls = ` + presenceRateCalls + `, presence_window = ` + presenceRateWindow + `
+      WHERE conn_id = v_conn AND topic = v_topic AND can_presence_write AND (token_exp IS NULL OR token_exp > now())
+      RETURNING presence_calls),
+    cur AS (SELECT presence_enabled FROM realtime.subscriptions WHERE conn_id = v_conn AND topic = v_topic),
+    d AS (
+      DELETE FROM realtime.presence WHERE conn_id = v_conn AND topic = v_topic AND EXISTS (SELECT 1 FROM rl WHERE presence_calls <= 5)
+      RETURNING key, phx_ref, meta),
+    ` + fmt.Sprintf(presenceResult, "d", "d") + `
+  END IF;
+
+  IF (p->>'want_state')::boolean AND coalesce((v_out->>'calls')::int, 0) BETWEEN 1 AND 5
+     AND NOT coalesce((v_out->>'was_enabled')::boolean, true) AND (v_out->>'tracker_in_targets')::boolean THEN
+    SELECT coalesce(jsonb_agg(jsonb_build_object('key', pr.key, 'phx_ref', pr.phx_ref, 'meta', pr.meta) ORDER BY pr.key, pr.updated_at), '[]')
+    INTO v_state
+    FROM realtime.presence pr
+    JOIN realtime.subscriptions s ON s.conn_id = pr.conn_id AND s.topic = pr.topic
+    JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
+    WHERE pr.topic = v_topic AND pr.private = v_private AND (s.token_exp IS NULL OR s.token_exp > now());
+  END IF;
+
+  RETURN v_out || jsonb_build_object('matched', true, 'gateway_id', v_gateway, 'private', v_private, 'state', v_state);
+END $$;`
+
 // generateRealtimeFunctionGrants limits the SECURITY DEFINER helpers; call after generateRealtimeFunctions.
 func generateRealtimeFunctionGrants(roles domain.Roles) []string {
 	apiRoles := apiRoleList(roles)
@@ -388,8 +464,8 @@ func generateRealtimeFunctionGrants(roles domain.Roles) []string {
 		`REVOKE ALL ON FUNCTION realtime._ensure_partition(timestamp), realtime._probe(text, text[]), realtime._send(jsonb, bytea, text, text, boolean) FROM PUBLIC;`,
 		fmt.Sprintf(`GRANT EXECUTE ON FUNCTION realtime._ensure_partition(timestamp), realtime._probe(text, text[]), realtime._send(jsonb, bytea, text, text, boolean) TO %s;`, apiRoles),
 		fmt.Sprintf(`GRANT EXECUTE ON FUNCTION realtime.topic(), realtime.authorize(text, text[], text[]) TO %s;`, apiRoles),
-		`REVOKE ALL ON FUNCTION realtime._join(jsonb) FROM PUBLIC;`,
-		fmt.Sprintf(`GRANT EXECUTE ON FUNCTION realtime._join(jsonb) TO %s;`, roles.Service),
+		`REVOKE ALL ON FUNCTION realtime._join(jsonb), realtime._presence(jsonb) FROM PUBLIC;`,
+		fmt.Sprintf(`GRANT EXECUTE ON FUNCTION realtime._join(jsonb), realtime._presence(jsonb) TO %s;`, roles.Service),
 		`REVOKE ALL ON FUNCTION realtime._subscribed(text, text), realtime._ensure_buffer(), realtime.capture(), realtime.capture_update(), realtime.capture_prime(), realtime.capture_messages(), realtime.drain(), realtime.drain_gens() FROM PUBLIC;`,
 		fmt.Sprintf(`GRANT EXECUTE ON FUNCTION realtime.drain(), realtime.drain_gens() TO %s;`, apiRoles),
 	}

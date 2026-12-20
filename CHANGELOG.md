@@ -21,6 +21,7 @@ All notable changes to instancez are recorded here. The format follows [Keep a C
 
 ### Changed
 
+- Presence track and untrack take one database statement.
 - Go 1.26.11 or newer is required to build from source (was 1.26.10), and release binaries build with it. It fixes CVE-2026-97054, a net/http denial of service.
 - Breaking, rename any table that declares `schema: realtime`. The `realtime` schema is now reserved and managed by the migrator, like `auth` and `storage`.
 - Size values such as storage `max_size` now accept a `B` suffix. `max_size: "10B"` means 10 bytes.

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"testing"
@@ -479,13 +480,15 @@ func TestProbeAndEnsurePartitionRejectDirectAPICalls(t *testing.T) {
 
 func TestRealtimeInternalFunctionsNotCallableByUsers(t *testing.T) {
 	owner, _ := rtSetup(t, rtConfig())
-	for role, want := range map[string]bool{"anon": false, "authenticated": false, "service_role": true} {
-		row, err := owner.QueryRow(context.Background(), `SELECT has_function_privilege($1, 'realtime._join(jsonb)', 'EXECUTE') AS ok`, role)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if row["ok"] != want {
-			t.Errorf("%s may execute realtime._join: %v, want %v", role, row["ok"], want)
+	for _, fn := range []string{"realtime._join(jsonb)", "realtime._presence(jsonb)"} {
+		for role, want := range map[string]bool{"anon": false, "authenticated": false, "service_role": true} {
+			row, err := owner.QueryRow(context.Background(), `SELECT has_function_privilege($1, $2, 'EXECUTE') AS ok`, role, fn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if row["ok"] != want {
+				t.Errorf("%s may execute %s: %v, want %v", role, fn, row["ok"], want)
+			}
 		}
 	}
 }
@@ -552,5 +555,45 @@ func TestRealtimeJoinFunctionIdempotentAcrossReboots(t *testing.T) {
 	tx := rtBegin(t, req, rtService)
 	if _, err := tx.QueryRow(context.Background(), `SELECT realtime._join($1::jsonb)::text AS r`, rtJoinArgs("c", "room", nil)); err != nil {
 		t.Fatalf("_join after reapply: %v", err)
+	}
+}
+
+func TestRealtimePresenceFunctionEdges(t *testing.T) {
+	_, req := rtSetup(t, rtConfig())
+	ctx := context.Background()
+	tx := rtBegin(t, req, rtService)
+	if _, err := tx.QueryRow(ctx, `SELECT realtime._join($1::jsonb)::text AS r`, rtJoinArgs("c", "room", nil)); err != nil {
+		t.Fatal(err)
+	}
+	call := func(extra map[string]any) string {
+		m := map[string]any{"conn_id": "c", "topic": "room", "join_ref": "1", "op": "track", "phx_ref": "r1", "meta": map[string]any{}, "want_state": false}
+		maps.Copy(m, extra)
+		b, _ := json.Marshal(m)
+		row, err := tx.QueryRow(ctx, `SELECT realtime._presence($1::jsonb)::text AS r`, string(b))
+		if err != nil {
+			t.Fatalf("_presence: %v", err)
+		}
+		return fmt.Sprint(row["r"])
+	}
+	if got := call(map[string]any{"conn_id": "nobody"}); got != `{"matched": false}` {
+		t.Fatalf("unknown conn: %s", got)
+	}
+	if got := call(map[string]any{"join_ref": "stale"}); got != `{"matched": false}` {
+		t.Fatalf("stale join_ref: %s", got)
+	}
+	if got := call(map[string]any{"op": "untrack"}); !strings.Contains(got, `"calls": 1`) || !strings.Contains(got, `"old_ref": null`) {
+		t.Fatalf("untrack without track: %s", got)
+	}
+	if got := call(nil); !strings.Contains(got, `"matched": true`) || !strings.Contains(got, `"calls": 2`) {
+		t.Fatalf("track: %s", got)
+	}
+	for range 3 {
+		call(nil)
+	}
+	if got := call(nil); !strings.Contains(got, `"calls": 6`) {
+		t.Fatalf("sixth call must report calls 6: %s", got)
+	}
+	if n, _ := tx.QueryRow(ctx, `SELECT count(*) AS n FROM realtime.presence`); n["n"] != int64(1) {
+		t.Fatalf("presence rows: %v", n)
 	}
 }
