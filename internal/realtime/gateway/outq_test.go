@@ -17,6 +17,8 @@ import (
 	"github.com/instancez/instancez/internal/realtime"
 )
 
+const maxIdleOutCap = 64
+
 func stallQueue(c *Conn, n int) {
 	c.outMu.Lock()
 	defer c.outMu.Unlock()
@@ -39,7 +41,7 @@ func TestOutboundQueueStartsEmptyAndShrinks(t *testing.T) {
 	}
 	sc.outMu.Lock()
 	defer sc.outMu.Unlock()
-	if len(sc.outQ) != 0 || cap(sc.outQ) > shrinkOutCap {
+	if len(sc.outQ) != 0 || cap(sc.outQ) > maxIdleOutCap {
 		t.Errorf("after drain len=%d cap=%d", len(sc.outQ), cap(sc.outQ))
 	}
 }
@@ -58,7 +60,7 @@ func TestOutboundQueueDropsLargeBackingArray(t *testing.T) {
 	c.heartbeat("h")
 	sc.outMu.Lock()
 	defer sc.outMu.Unlock()
-	if cap(sc.outQ) > shrinkOutCap {
+	if cap(sc.outQ) > maxIdleOutCap {
 		t.Errorf("cap %d kept after a 500-frame burst", cap(sc.outQ))
 	}
 }

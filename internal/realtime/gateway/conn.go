@@ -20,7 +20,6 @@ import (
 const (
 	queueCap       = 2000
 	maxQueueBytes  = 16 << 20
-	shrinkOutCap   = 64
 	bucketRate     = 100.0
 	bucketBurst    = 1000.0
 	malformedLimit = 3
@@ -155,15 +154,9 @@ func (c *Conn) wakeWriter() {
 
 func (c *Conn) sendClose(reason string, code websocket.StatusCode, text string) {
 	c.setReason(reason)
-	c.outMu.Lock()
-	if len(c.outQ)+c.outInflight >= c.hub.cfg.OutboundQueue {
-		c.outMu.Unlock()
+	if !c.enqueueOut(outItem{closing: true, closeCode: code, closeText: text}) {
 		go c.closeWS(code, text)
-		return
 	}
-	c.outQ = append(c.outQ, outItem{closing: true, closeCode: code, closeText: text})
-	c.outMu.Unlock()
-	c.wakeWriter()
 }
 
 // closeWS waits for the peer's close frame for at most closeGrace.
@@ -176,7 +169,6 @@ func (c *Conn) closeWS(code websocket.StatusCode, text string) {
 
 func (c *Conn) writeLoop() {
 	defer close(c.writerDone)
-	var spare []outItem
 	for {
 		select {
 		case <-c.ctx.Done():
@@ -190,7 +182,7 @@ func (c *Conn) writeLoop() {
 				break
 			}
 			batch := c.outQ
-			c.outQ, spare = spare, nil
+			c.outQ = nil
 			c.outInflight = len(batch)
 			c.outMu.Unlock()
 			for _, it := range batch {
@@ -207,13 +199,9 @@ func (c *Conn) writeLoop() {
 					return
 				}
 			}
-			clear(batch)
 			c.outMu.Lock()
 			c.outInflight = 0
 			c.outMu.Unlock()
-			if cap(batch) <= shrinkOutCap {
-				spare = batch[:0]
-			}
 		}
 	}
 }
