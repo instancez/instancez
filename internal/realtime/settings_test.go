@@ -42,27 +42,27 @@ func TestSettingsFromEnvRejects(t *testing.T) {
 
 func TestEnvIntBounds(t *testing.T) {
 	g := env(map[string]string{"N": "5"})
-	if n, err := envInt(g, "N", 1, 5); err != nil || n != 5 {
+	if n, err := EnvInt(g, "N", 1, 5); err != nil || n != 5 {
 		t.Fatalf("at min: %d %v", n, err)
 	}
-	if _, err := envInt(g, "N", 1, 6); err == nil || !strings.Contains(err.Error(), "want an integer >= 6") {
+	if _, err := EnvInt(g, "N", 1, 6); err == nil || !strings.Contains(err.Error(), "want an integer >= 6") {
 		t.Fatalf("below min: %v", err)
 	}
-	if n, err := envInt(g, "UNSET", 7, 1); err != nil || n != 7 {
+	if n, err := EnvInt(g, "UNSET", 7, 1); err != nil || n != 7 {
 		t.Fatalf("default: %d %v", n, err)
 	}
 }
 
 func TestEnvDur(t *testing.T) {
 	g := func(v string) func(string) string { return env(map[string]string{"D": v}) }
-	if d, err := envDur(g("30s"), "D", time.Second, time.Second); err != nil || d != 30*time.Second {
+	if d, err := EnvDur(g("30s"), "D", time.Second, time.Second); err != nil || d != 30*time.Second {
 		t.Fatalf("%v %v", d, err)
 	}
-	if d, err := envDur(g(""), "D", 5*time.Second, time.Second); err != nil || d != 5*time.Second {
+	if d, err := EnvDur(g(""), "D", 5*time.Second, time.Second); err != nil || d != 5*time.Second {
 		t.Fatalf("default %v %v", d, err)
 	}
 	for _, bad := range []string{"abc", "30", "0s", "-5s", "500ms", "99999999999999999999h"} {
-		if _, err := envDur(g(bad), "D", time.Second, time.Second); err == nil || !strings.Contains(err.Error(), "such as 30s") {
+		if _, err := EnvDur(g(bad), "D", time.Second, time.Second); err == nil || !strings.Contains(err.Error(), "such as 30s") {
 			t.Errorf("%q: %v", bad, err)
 		}
 	}

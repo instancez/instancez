@@ -53,13 +53,13 @@ type GatewaySettings struct {
 func GatewaySettingsFromEnv(getenv func(string) string) (GatewaySettings, error) {
 	var g GatewaySettings
 	var err error
-	if g.HeartbeatTimeout, err = envDur(getenv, "INSTANCEZ_GATEWAY_HEARTBEAT_TIMEOUT", DefaultGatewayHeartbeatTimeout, minGatewayHeartbeatTimeout); err != nil {
+	if g.HeartbeatTimeout, err = EnvDur(getenv, "INSTANCEZ_GATEWAY_HEARTBEAT_TIMEOUT", DefaultGatewayHeartbeatTimeout, minGatewayHeartbeatTimeout); err != nil {
 		return g, err
 	}
-	if g.IdleTimeout, err = envDur(getenv, "INSTANCEZ_GATEWAY_IDLE_TIMEOUT", DefaultGatewayIdleTimeout, time.Second); err != nil {
+	if g.IdleTimeout, err = EnvDur(getenv, "INSTANCEZ_GATEWAY_IDLE_TIMEOUT", DefaultGatewayIdleTimeout, time.Second); err != nil {
 		return g, err
 	}
-	g.OutboundQueue, err = envInt(getenv, "INSTANCEZ_GATEWAY_OUTBOUND_QUEUE", DefaultGatewayOutboundQueue, minGatewayOutboundQueue)
+	g.OutboundQueue, err = EnvInt(getenv, "INSTANCEZ_GATEWAY_OUTBOUND_QUEUE", DefaultGatewayOutboundQueue, minGatewayOutboundQueue)
 	return g, err
 }
 
@@ -76,25 +76,25 @@ func SettingsFromEnv(getenv func(string) string) (Settings, error) {
 	if s.Caps, err = CapsFromEnv(getenv); err != nil {
 		return Settings{}, err
 	}
-	if s.DBPoolMax, err = envInt(getenv, "INSTANCEZ_REALTIME_DB_POOL_MAX", defaultDBPoolMax, 1); err != nil {
+	if s.DBPoolMax, err = EnvInt(getenv, "INSTANCEZ_REALTIME_DB_POOL_MAX", defaultDBPoolMax, 1); err != nil {
 		return Settings{}, err
 	}
 	if s.DispatchAsync, err = dispatchAsync(getenv); err != nil {
 		return Settings{}, err
 	}
-	if s.DispatchQueue, err = envInt(getenv, "INSTANCEZ_REALTIME_DISPATCH_QUEUE", defaultDispatchQueue, 1); err != nil {
+	if s.DispatchQueue, err = EnvInt(getenv, "INSTANCEZ_REALTIME_DISPATCH_QUEUE", defaultDispatchQueue, 1); err != nil {
 		return Settings{}, err
 	}
-	if s.DispatchTimeout, err = envDur(getenv, "INSTANCEZ_REALTIME_DISPATCH_TIMEOUT", defaultDispatchTimeout, 100*time.Millisecond); err != nil {
+	if s.DispatchTimeout, err = EnvDur(getenv, "INSTANCEZ_REALTIME_DISPATCH_TIMEOUT", defaultDispatchTimeout, 100*time.Millisecond); err != nil {
 		return Settings{}, err
 	}
-	if s.LeaseTTL, err = envDur(getenv, "INSTANCEZ_REALTIME_LEASE_TTL", DefaultLeaseTTL, minLeaseTTL); err != nil {
+	if s.LeaseTTL, err = EnvDur(getenv, "INSTANCEZ_REALTIME_LEASE_TTL", DefaultLeaseTTL, minLeaseTTL); err != nil {
 		return Settings{}, err
 	}
-	if s.SweepEvery, err = envDur(getenv, "INSTANCEZ_REALTIME_SWEEP_INTERVAL", DefaultSweepEvery, time.Second); err != nil {
+	if s.SweepEvery, err = EnvDur(getenv, "INSTANCEZ_REALTIME_SWEEP_INTERVAL", DefaultSweepEvery, time.Second); err != nil {
 		return Settings{}, err
 	}
-	if s.BindingCacheTTL, err = envDur(getenv, "INSTANCEZ_REALTIME_BINDING_CACHE_TTL", DefaultBindingCacheTTL, time.Millisecond); err != nil {
+	if s.BindingCacheTTL, err = EnvDur(getenv, "INSTANCEZ_REALTIME_BINDING_CACHE_TTL", DefaultBindingCacheTTL, time.Millisecond); err != nil {
 		return Settings{}, err
 	}
 	if s.Gateway, err = GatewaySettingsFromEnv(getenv); err != nil {
@@ -116,7 +116,8 @@ func dispatchAsync(getenv func(string) string) (bool, error) {
 	}
 }
 
-func envInt(getenv func(string) string, name string, def, lo int) (int, error) {
+// EnvInt reads an integer env var, returning def when unset and an error below lo.
+func EnvInt(getenv func(string) string, name string, def, lo int) (int, error) {
 	v := getenv(name)
 	if v == "" {
 		return def, nil
@@ -128,7 +129,8 @@ func envInt(getenv func(string) string, name string, def, lo int) (int, error) {
 	return n, nil
 }
 
-func envDur(getenv func(string) string, name string, def, lo time.Duration) (time.Duration, error) {
+// EnvDur reads a duration env var, returning def when unset and an error below lo.
+func EnvDur(getenv func(string) string, name string, def, lo time.Duration) (time.Duration, error) {
 	v := getenv(name)
 	if v == "" {
 		return def, nil

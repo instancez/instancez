@@ -144,19 +144,19 @@ func resolveGatewayConfig(getenv func(string) string, f gatewayFlags) (gatewayCo
 	if err := requireHTTPURL("INSTANCEZ_GATEWAY_ADVERTISE_URL", c.advertise); err != nil {
 		return c, err
 	}
-	if c.forwardTimeout, err = envDuration(getenv, "INSTANCEZ_GATEWAY_FORWARD_TIMEOUT", 30*time.Second); err != nil {
+	if c.forwardTimeout, err = realtime.EnvDur(getenv, "INSTANCEZ_GATEWAY_FORWARD_TIMEOUT", 30*time.Second, time.Nanosecond); err != nil {
 		return c, err
 	}
-	if c.maxConns, err = envLimit(getenv, "INSTANCEZ_GATEWAY_MAX_CONNECTIONS", 20000); err != nil {
+	if c.maxConns, err = realtime.EnvInt(getenv, "INSTANCEZ_GATEWAY_MAX_CONNECTIONS", 20000, 1); err != nil {
 		return c, err
 	}
-	if c.maxConnsPerHost, err = envLimit(getenv, "INSTANCEZ_GATEWAY_MAX_CONNECTIONS_PER_HOST", 0); err != nil {
+	if c.maxConnsPerHost, err = realtime.EnvInt(getenv, "INSTANCEZ_GATEWAY_MAX_CONNECTIONS_PER_HOST", 0, 1); err != nil {
 		return c, err
 	}
 	if c.socket, err = realtime.GatewaySettingsFromEnv(getenv); err != nil {
 		return c, err
 	}
-	secs, err := envCount(getenv, "INSTANCEZ_GATEWAY_DRAIN_SECONDS", 60)
+	secs, err := realtime.EnvInt(getenv, "INSTANCEZ_GATEWAY_DRAIN_SECONDS", 60, 0)
 	c.drain = time.Duration(secs) * time.Second
 	return c, err
 }
@@ -201,39 +201,6 @@ func requireHTTPURL(name, raw string) error {
 		return fmt.Errorf("%s: want an http(s) URL, got %q", name, raw)
 	}
 	return nil
-}
-
-func envDuration(getenv func(string) string, name string, def time.Duration) (time.Duration, error) {
-	v := getenv(name)
-	if v == "" {
-		return def, nil
-	}
-	d, err := time.ParseDuration(v)
-	if err != nil || d <= 0 {
-		return 0, fmt.Errorf("%s: want a positive duration like 30s, got %q", name, v)
-	}
-	return d, nil
-}
-
-func envCount(getenv func(string) string, name string, def int) (int, error) {
-	v := getenv(name)
-	if v == "" {
-		return def, nil
-	}
-	n, err := strconv.Atoi(v)
-	if err != nil || n < 0 {
-		return 0, fmt.Errorf("%s: want a non-negative integer, got %q", name, v)
-	}
-	return n, nil
-}
-
-// envLimit is envCount but a set value must be at least 1.
-func envLimit(getenv func(string) string, name string, def int) (int, error) {
-	n, err := envCount(getenv, name, def)
-	if err == nil && getenv(name) != "" && n == 0 {
-		return 0, fmt.Errorf("%s: must be at least 1 when set", name)
-	}
-	return n, err
 }
 
 func splitList(s string) []string {

@@ -1,9 +1,6 @@
 package realtime
 
 import (
-	"fmt"
-	"strconv"
-
 	"github.com/instancez/instancez/internal/domain"
 )
 
@@ -20,13 +17,9 @@ func CapsFromEnv(getenv func(string) string) (Caps, error) {
 		"INSTANCEZ_REALTIME_CAP_MAX_PAYLOAD":             &c.MaxPayload,
 		"INSTANCEZ_REALTIME_CAP_CHANNELS_PER_CONNECTION": &c.ChannelsPerConnection,
 	} {
-		v := getenv(name)
-		if v == "" {
-			continue
-		}
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 0 {
-			return Caps{}, fmt.Errorf("%s: want a non-negative integer, got %q", name, v)
+		n, err := EnvInt(getenv, name, 0, 0)
+		if err != nil {
+			return Caps{}, err
 		}
 		*dst = n
 	}
