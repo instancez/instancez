@@ -39,7 +39,7 @@ func (h *Hub) renewEvery(every time.Duration) time.Duration {
 // learnRenew keeps the smallest interval seen.
 // ponytail: hub-wide min; per-host intervals if TTLs diverge.
 func (h *Hub) learnRenew(ms int64) {
-	for {
+	for ms > 0 {
 		cur := h.renew.Load()
 		if cur > 0 && cur <= ms || h.renew.CompareAndSwap(cur, ms) {
 			return

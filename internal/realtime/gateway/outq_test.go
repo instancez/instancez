@@ -265,3 +265,21 @@ func BenchmarkHubConnMemory(b *testing.B) {
 		srv.Close()
 	}
 }
+
+func TestLearnRenewKeepsSmallestPositive(t *testing.T) {
+	h := &Hub{}
+	for _, ms := range []int64{0, -5, 10000, 0, 20000, 4000} {
+		h.learnRenew(ms)
+	}
+	if got := h.renew.Load(); got != 4000 {
+		t.Fatalf("renew = %d, want 4000", got)
+	}
+	if got := (&Hub{}).renewEvery(7 * time.Second); got != 7*time.Second {
+		t.Fatalf("unlearned hub must use the fallback, got %v", got)
+	}
+	h2 := &Hub{}
+	h2.learnRenew(0)
+	if h2.renew.Load() != 0 {
+		t.Fatal("non-positive ms must not be learned")
+	}
+}

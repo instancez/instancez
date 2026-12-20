@@ -4,6 +4,7 @@ import (
 	"crypto/md5"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/instancez/instancez/internal/domain"
@@ -296,7 +297,7 @@ END $$;`,
 	}
 }
 
-// realtimeJoinFunction runs a whole channel join under the topic locks; plpgsql takes a fresh snapshot per statement, so reads see the previous lock holder's commit.
+// realtimeJoinFunction runs a channel join under the topic locks.
 const realtimeJoinFunction = `CREATE OR REPLACE FUNCTION realtime._join(p jsonb) RETURNS jsonb
 LANGUAGE plpgsql SET search_path = pg_catalog AS $$
 DECLARE
@@ -380,6 +381,11 @@ BEGIN
   RETURN jsonb_build_object('prev', v_prev, 'cur', v_cur, 'old', v_old, 'state', v_state);
 END $$;`
 
+// PresenceMaxCalls is the track/untrack budget per 30s window before a socket is closed.
+const PresenceMaxCalls = 5
+
+var maxCallsSQL = strconv.Itoa(PresenceMaxCalls)
+
 const presenceRateWindow = `CASE WHEN presence_window > now() - interval '30 seconds' THEN presence_window ELSE now() END`
 const presenceRateCalls = `CASE WHEN presence_window > now() - interval '30 seconds' THEN presence_calls + 1 ELSE 1 END`
 
@@ -417,7 +423,7 @@ BEGIN
 
   IF p->>'op' = 'track' THEN
     WITH rl AS (
-      UPDATE realtime.subscriptions SET presence_enabled = presence_enabled OR (` + presenceRateCalls + `) <= 5,
+      UPDATE realtime.subscriptions SET presence_enabled = presence_enabled OR (` + presenceRateCalls + `) <= ` + maxCallsSQL + `,
         presence_calls = ` + presenceRateCalls + `, presence_window = ` + presenceRateWindow + `
       WHERE conn_id = v_conn AND topic = v_topic AND can_presence_write AND (token_exp IS NULL OR token_exp > now())
       RETURNING presence_calls, presence_key),
@@ -425,7 +431,7 @@ BEGIN
     old AS (SELECT phx_ref, meta FROM realtime.presence WHERE conn_id = v_conn AND topic = v_topic),
     up AS (
       INSERT INTO realtime.presence (conn_id, topic, private, key, phx_ref, meta)
-      SELECT v_conn, v_topic, v_private, COALESCE(rl.presence_key, gen_random_uuid()::text), p->>'phx_ref', p->'meta' FROM rl WHERE rl.presence_calls <= 5
+      SELECT v_conn, v_topic, v_private, COALESCE(rl.presence_key, gen_random_uuid()::text), p->>'phx_ref', p->'meta' FROM rl WHERE rl.presence_calls <= ` + maxCallsSQL + `
       ON CONFLICT (conn_id, topic) DO UPDATE SET phx_ref = EXCLUDED.phx_ref, meta = EXCLUDED.meta, updated_at = now()
       RETURNING key),
     ` + fmt.Sprintf(presenceResult, "up", "old") + `
@@ -437,12 +443,12 @@ BEGIN
       RETURNING presence_calls),
     cur AS (SELECT presence_enabled FROM realtime.subscriptions WHERE conn_id = v_conn AND topic = v_topic),
     d AS (
-      DELETE FROM realtime.presence WHERE conn_id = v_conn AND topic = v_topic AND EXISTS (SELECT 1 FROM rl WHERE presence_calls <= 5)
+      DELETE FROM realtime.presence WHERE conn_id = v_conn AND topic = v_topic AND EXISTS (SELECT 1 FROM rl WHERE presence_calls <= ` + maxCallsSQL + `)
       RETURNING key, phx_ref, meta),
     ` + fmt.Sprintf(presenceResult, "d", "d") + `
   END IF;
 
-  IF (p->>'want_state')::boolean AND coalesce((v_out->>'calls')::int, 0) BETWEEN 1 AND 5
+  IF (p->>'want_state')::boolean AND coalesce((v_out->>'calls')::int, 0) BETWEEN 1 AND ` + maxCallsSQL + `
      AND NOT coalesce((v_out->>'was_enabled')::boolean, true) AND (v_out->>'tracker_in_targets')::boolean THEN
     SELECT coalesce(jsonb_agg(jsonb_build_object('key', pr.key, 'phx_ref', pr.phx_ref, 'meta', pr.meta) ORDER BY pr.key, pr.updated_at), '[]')
     INTO v_state

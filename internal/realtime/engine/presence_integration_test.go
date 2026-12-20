@@ -704,7 +704,7 @@ func BenchmarkTrack100(b *testing.B) {
 }
 
 func BenchmarkPresenceState1000(b *testing.B) {
-	env, eng := benchEnv(b)
+	env, _ := benchEnv(b)
 	env.exec(`INSERT INTO realtime.gateways (id, boot, url, lease_expires) VALUES ('gw1', 'b1', 'http://gw1', now() + interval '1 hour')`)
 	env.exec(`INSERT INTO realtime.subscriptions (conn_id, topic, private, join_ref, gateway_id, boot, vsn, role)
 SELECT 'c' || g, 'realtime:room', false, '1', 'gw1', 'b1', '2.0.0', 'anon' FROM generate_series(1, 1000) g`)
@@ -712,19 +712,22 @@ SELECT 'c' || g, 'realtime:room', false, '1', 'gw1', 'b1', '2.0.0', 'anon' FROM 
 SELECT 'c' || g, 'realtime:room', false, 'k' || g, 'r' || g, '{"name":"user","status":"online"}' FROM generate_series(1, 1000) g`)
 	env.exec(`ANALYZE realtime.presence`)
 	env.exec(`ANALYZE realtime.subscriptions`)
-	ctx := WithHost(context.Background(), "h")
-	b.ResetTimer()
+	args := `{"conn_id":"c1","topic":"realtime:room","join_ref":"1","op":"track","phx_ref":"x","meta":{},"want_state":true}`
+	ctx, err := env.req.WithRLS(context.Background(), serviceSession)
+	if err != nil {
+		b.Fatal(err)
+	}
 	for b.Loop() {
-		err := eng.WithTopicLock(ctx, []TopicKey{{roomTopic, false}}, func(tx domain.Tx) error {
-			rows, err := presenceState(ctx, tx, roomTopic, false)
-			if err == nil && len(rows) != 1000 {
-				b.Fatalf("rows = %d", len(rows))
-			}
-			_ = encodeState(rows)
-			return err
-		})
+		b.StopTimer()
+		env.exec(`UPDATE realtime.subscriptions SET presence_enabled = false, presence_calls = 0 WHERE conn_id = 'c1'`)
+		b.StartTimer()
+		row, err := env.req.QueryRow(ctx, sqlPresence, args)
 		if err != nil {
 			b.Fatal(err)
+		}
+		var r struct{ State []PresenceRow }
+		if err := json.Unmarshal([]byte(str(row["r"])), &r); err != nil || len(r.State) != 1000 {
+			b.Fatalf("state rows = %d err %v", len(r.State), err)
 		}
 	}
 }
@@ -782,18 +785,6 @@ func TestRegressionRateLimitedTrackDoesNotEnablePresence(t *testing.T) {
 	if env.count(`SELECT count(*) AS n FROM realtime.presence`) != 0 {
 		t.Fatal("rate limited call must store nothing")
 	}
-}
-
-const sqlPresenceState = `SELECT p.key, p.phx_ref, p.meta::text AS meta
-FROM realtime.presence p
-JOIN realtime.subscriptions s ON s.conn_id = p.conn_id AND s.topic = p.topic
-JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
-WHERE p.topic = $1 AND p.private = $2 AND (s.token_exp IS NULL OR s.token_exp > now())
-ORDER BY p.key, p.updated_at`
-
-func presenceState(ctx context.Context, tx domain.Tx, topic string, private bool) ([]PresenceRow, error) {
-	rows, err := tx.Query(ctx, sqlPresenceState, topic, private)
-	return presenceRows(rows), err
 }
 
 func TestTrackStatementBudget(t *testing.T) {
@@ -902,12 +893,4 @@ func TestTrackAfterSubscriptionSweptIsUnmatched(t *testing.T) {
 	if env.count(`SELECT count(*) AS n FROM realtime.presence`) != 0 {
 		t.Fatal("a swept subscription must not gain presence")
 	}
-}
-
-func presenceRows(rows []map[string]any) []PresenceRow {
-	out := make([]PresenceRow, len(rows))
-	for i, r := range rows {
-		out[i] = PresenceRow{Key: str(r["key"]), PhxRef: str(r["phx_ref"]), Meta: json.RawMessage(str(r["meta"]))}
-	}
-	return out
 }

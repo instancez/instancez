@@ -5,6 +5,7 @@ package engine
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -86,8 +87,51 @@ func TestJoinPrivateOverLimitUnauthorizedReportsUnauthorized(t *testing.T) {
 	mustEvent(t, eng, "gw1", "c1", "phx_join", "realtime:a", "1", map[string]any{}, testPK)
 	res := mustEvent(t, eng, "gw1", "c1", "phx_join", "realtime:b", "1", privCfg(nil), testPK)
 	_, resp := replyOf(t, res)
-	if got := events(res); got[len(got)-1] != "phx_close" || fmt.Sprint(resp["reason"])[:12] != "Unauthorized" {
+	if got := events(res); got[len(got)-1] != "phx_close" || !strings.HasPrefix(fmt.Sprint(resp["reason"]), "Unauthorized") {
 		t.Fatalf("authorize runs before the count: %v %v", resp, got)
+	}
+}
+
+func TestJoinPublicOverLimitWithBadWaitBindingsReportsBindings(t *testing.T) {
+	env := itSetup(t)
+	eng := env.engine("gw1", limitCfg(1))
+	mustEvent(t, eng, "gw1", "c1", "phx_join", "realtime:a", "1", map[string]any{}, testPK)
+	p := pgJoin(ins("*", "public", "plain"))
+	p["config"].(map[string]any)["postgres_changes_options"] = map[string]any{"wait": true}
+	_, resp := replyOf(t, mustEvent(t, eng, "gw1", "c1", "phx_join", "realtime:b", "1", p, testPK))
+	if !strings.HasPrefix(fmt.Sprint(resp["reason"]), "RealtimeDisabledForConfiguration") {
+		t.Fatalf("bindings are validated before the cap: %v", resp)
+	}
+}
+
+func TestConcurrentSameConnTopicJoinsLeaveOneRow(t *testing.T) {
+	env := itSetup(t)
+	eng := env.engine("gw1", nil)
+	const n = 8
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ref := fmt.Sprint(i + 1)
+			res, err := itEvent(eng, "gw1", "c1", "phx_join", "realtime:room", ref, "r"+ref, map[string]any{}, testPK)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if got := events(res); !slices.Contains(got, "phx_reply") {
+				errs <- fmt.Errorf("join %s: no reply in %v", ref, got)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+	if got := env.count(`SELECT count(*) AS n FROM realtime.subscriptions WHERE conn_id = 'c1' AND topic = 'realtime:room'`); got != 1 {
+		t.Fatalf("rows = %d, want 1", got)
 	}
 }
 

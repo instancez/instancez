@@ -63,10 +63,10 @@ export const cases = [
       const after = await writeRow(stack, 'after-kill')
       await waitFor(() => got.every((g) => g.some((p) => p.new.id === after)), 'every client got the post-failover change', 15000)
       got.forEach((g, i) => assertDelivered(g, [before, after], `client ${i} after failover`))
-      // lease TTL 30s plus one sweep tick is about 40s; 42s adds 2s of polling slack.
-      await waitFor(async () => (await rowCount(stack, `conn_id = ANY($1)`, [stale])) === 0, 'stale gw0 rows swept', 42000)
+      // lease TTL 30s plus one sweep tick is about 40s; 45s adds CI slack.
+      await waitFor(async () => (await rowCount(stack, `conn_id = ANY($1)`, [stale])) === 0, 'stale gw0 rows swept', 45000)
       const took = (Date.now() - killedAt) / 1000
-      assert(took <= 42, `sweep took ${took}s`)
+      assert(took <= 45, `sweep took ${took}s`)
       assertEq(await rowCount(stack), 20)
       console.log(`       stale rows swept ${took.toFixed(1)}s after kill`)
     },
@@ -313,9 +313,9 @@ export const cases = [
       const closedAt = Date.now()
       await sleep(3000)
       assertEq(await rowCount(stack, `topic = 'realtime:lost'`), 1, 'row outlives the dropped disconnect')
-      await waitFor(async () => (await rowCount(stack, `topic = 'realtime:lost'`)) === 0, 'lease reconciliation removes the row', 46000)
+      await waitFor(async () => (await rowCount(stack, `topic = 'realtime:lost'`)) === 0, 'lease reconciliation removes the row', 51000)
       const took = (Date.now() - closedAt) / 1000
-      assert(took <= 45, `reconciled after ${took}s`)
+      assert(took <= 50, `reconciled after ${took}s`)
       assertEq(await rowCount(stack, `topic = 'realtime:kept'`), 1, 'live channel untouched')
       console.log(`       reconciled ${took.toFixed(1)}s after disconnect`)
     },

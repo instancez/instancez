@@ -116,26 +116,26 @@ func dispatchAsync(getenv func(string) string) (bool, error) {
 	}
 }
 
-func envInt(getenv func(string) string, name string, def, min int) (int, error) {
+func envInt(getenv func(string) string, name string, def, lo int) (int, error) {
 	v := getenv(name)
 	if v == "" {
 		return def, nil
 	}
 	n, err := strconv.Atoi(v)
-	if err != nil || n < min {
-		return 0, fmt.Errorf("%s: want an integer >= %d, got %q", name, min, v)
+	if err != nil || n < lo {
+		return 0, fmt.Errorf("%s: want an integer >= %d, got %q", name, lo, v)
 	}
 	return n, nil
 }
 
-func envDur(getenv func(string) string, name string, def, min time.Duration) (time.Duration, error) {
+func envDur(getenv func(string) string, name string, def, lo time.Duration) (time.Duration, error) {
 	v := getenv(name)
 	if v == "" {
 		return def, nil
 	}
 	d, err := time.ParseDuration(v)
-	if err != nil || d < min {
-		return 0, fmt.Errorf("%s: want a duration >= %s such as 30s, got %q", name, min, v)
+	if err != nil || d < lo {
+		return 0, fmt.Errorf("%s: want a duration >= %s such as 30s, got %q", name, lo, v)
 	}
 	return d, nil
 }

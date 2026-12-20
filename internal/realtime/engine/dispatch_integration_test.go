@@ -668,4 +668,7 @@ func TestDispatchRLSRecheckPKTypes(t *testing.T) {
 	if !strings.Contains(sb.String(), `rls_checks_total{result="allow"} 4`) {
 		t.Fatalf("want 4 allowed checks:\n%s", sb.String())
 	}
+	if !strings.Contains(sb.String(), `rls_checks_total{result="deny"} 4`) {
+		t.Fatalf("want 4 denied checks:\n%s", sb.String())
+	}
 }

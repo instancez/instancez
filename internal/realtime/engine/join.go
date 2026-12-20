@@ -178,6 +178,7 @@ func (e *Engine) doJoin(ctx context.Context, ev realtime.Event, c chanID) (realt
 
 	lim := e.limits()
 	caps := publicCaps
+	// ponytail: authorize runs before the cap check, so an over-cap private join costs one RLS authorize.
 	if sub.Private {
 		if caps, err = e.authorizeChannel(ctx, sub, p.Config.Presence.Enabled); err != nil {
 			return realtime.Result{}, err
@@ -341,7 +342,7 @@ func (e *Engine) joinTx(ctx context.Context, tx domain.Tx, ev realtime.Event, su
 	return out, nil
 }
 
-// withoutConn drops the rejoining conn from leave recipients; the function already wrote its new row.
+// withoutConn drops the rejoining conn from leave recipients.
 func withoutConn(msgs []realtime.Outbound, conn, topic string) []realtime.Outbound {
 	var out []realtime.Outbound
 	for _, m := range msgs {

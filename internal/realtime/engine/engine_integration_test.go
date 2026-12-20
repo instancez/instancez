@@ -40,9 +40,7 @@ func itSetupPool(t *testing.T, poolMax int, policies ...domain.RealtimePolicy) *
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = owner.Close(); _ = req.Close() })
-	e := itSetupWith(t, owner, req, policies...)
-	e.req = realtimePool(t, req, poolMax)
-	return e
+	return itSetupSized(t, owner, req, poolMax, policies...)
 }
 
 // realtimePool wraps base in the production realtime pool so tests run in Exec mode.
@@ -57,6 +55,10 @@ func realtimePool(t testing.TB, base domain.RequestDB, n int) domain.RequestDB {
 }
 
 func itSetupWith(t testing.TB, owner domain.OwnerDB, req domain.RequestDB, policies ...domain.RealtimePolicy) *itEnv {
+	return itSetupSized(t, owner, req, 4, policies...)
+}
+
+func itSetupSized(t testing.TB, owner domain.OwnerDB, req domain.RequestDB, poolMax int, policies ...domain.RealtimePolicy) *itEnv {
 	t.Helper()
 	t.Setenv("INSTANCEZ_PUBLISHABLE_KEY", testPK)
 	t.Setenv("INSTANCEZ_SECRET_KEY", testSK)
@@ -68,7 +70,7 @@ func itSetupWith(t testing.TB, owner domain.OwnerDB, req domain.RequestDB, polic
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &itEnv{t: t, owner: owner, req: realtimePool(t, req, 4), km: km, sender: &fakeSender{}}
+	return &itEnv{t: t, owner: owner, req: realtimePool(t, req, poolMax), km: km, sender: &fakeSender{}}
 }
 
 func (e *itEnv) engine(gw string, cfg *domain.Config) *Engine {
