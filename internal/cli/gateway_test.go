@@ -425,3 +425,21 @@ func TestDrainBoundedWhenUpstreamHangs(t *testing.T) {
 	assert.Less(t, elapsed, 4*time.Second)
 	assert.GreaterOrEqual(t, elapsed, 1500*time.Millisecond, "should have waited for the forward budget")
 }
+
+func TestGatewayConfigSocketKnobs(t *testing.T) {
+	cfg, err := resolve(t, baseGatewayEnv(), gatewayFlags{id: "gw-1"})
+	require.NoError(t, err)
+	assert.Equal(t, realtime.GatewaySettings{HeartbeatTimeout: time.Minute, IdleTimeout: 10 * time.Minute, OutboundQueue: 1024}, cfg.socket)
+
+	env := baseGatewayEnv()
+	env["INSTANCEZ_GATEWAY_HEARTBEAT_TIMEOUT"] = "45s"
+	env["INSTANCEZ_GATEWAY_IDLE_TIMEOUT"] = "2m"
+	env["INSTANCEZ_GATEWAY_OUTBOUND_QUEUE"] = "32"
+	cfg, err = resolve(t, env, gatewayFlags{id: "gw-1"})
+	require.NoError(t, err)
+	assert.Equal(t, realtime.GatewaySettings{HeartbeatTimeout: 45 * time.Second, IdleTimeout: 2 * time.Minute, OutboundQueue: 32}, cfg.socket)
+
+	env["INSTANCEZ_GATEWAY_HEARTBEAT_TIMEOUT"] = "10s"
+	_, err = resolve(t, env, gatewayFlags{id: "gw-1"})
+	require.ErrorContains(t, err, "INSTANCEZ_GATEWAY_HEARTBEAT_TIMEOUT")
+}

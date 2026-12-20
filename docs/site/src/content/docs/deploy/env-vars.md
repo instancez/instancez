@@ -175,6 +175,9 @@ Read by `inz gateway`. The gateway needs no database and no YAML.
 | `INSTANCEZ_GATEWAY_MAX_CONNECTIONS` | — | `20000` | Sockets per gateway process. Over it, upgrades get 503. |
 | `INSTANCEZ_GATEWAY_MAX_CONNECTIONS_PER_HOST` | — | — | Sockets per host on this process, on top of the project's `max_connections`. |
 | `INSTANCEZ_GATEWAY_DRAIN_SECONDS` | — | `60` | On SIGTERM, sockets close spread over this many seconds. |
+| `INSTANCEZ_GATEWAY_HEARTBEAT_TIMEOUT` | — | `60s` | Closes a socket with no client frame for this long. Min `30s`, since supabase-js heartbeats every 25s. Also applies to the gateway inside `inz serve`. |
+| `INSTANCEZ_GATEWAY_IDLE_TIMEOUT` | — | `10m` | Closes a socket that has joined no channel for this long. Min `1s`. Also applies to the gateway inside `inz serve`. |
+| `INSTANCEZ_GATEWAY_OUTBOUND_QUEUE` | — | `1024` | Frames queued per socket before a slow consumer is closed. Min `16`. Memory is used only as the queue fills. Also applies to the gateway inside `inz serve`. |
 | `PORT` | `--port` | `4001` | Listen port for WebSockets, `/send`, `/metrics`, `/live` and `/ready`. |
 
 ## Migrations

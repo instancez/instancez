@@ -30,6 +30,7 @@ type Config struct {
 	HeartbeatTimeout          time.Duration
 	IdleTimeout               time.Duration
 	ForwardTimeout            time.Duration
+	OutboundQueue             int // frames per socket, default 1024
 	Logger                    *slog.Logger
 	Metrics                   *realtime.Metrics
 	Now                       func() time.Time
@@ -67,10 +68,13 @@ type Hub struct {
 
 func NewHub(cfg Config) *Hub {
 	if cfg.HeartbeatTimeout <= 0 {
-		cfg.HeartbeatTimeout = 60 * time.Second
+		cfg.HeartbeatTimeout = realtime.DefaultGatewayHeartbeatTimeout
 	}
 	if cfg.IdleTimeout <= 0 {
-		cfg.IdleTimeout = 10 * time.Minute
+		cfg.IdleTimeout = realtime.DefaultGatewayIdleTimeout
+	}
+	if cfg.OutboundQueue <= 0 {
+		cfg.OutboundQueue = realtime.DefaultGatewayOutboundQueue
 	}
 	if cfg.ForwardTimeout <= 0 {
 		cfg.ForwardTimeout = 30 * time.Second
@@ -292,7 +296,7 @@ func (h *Hub) start(c *Conn, ws *websocket.Conn) {
 	c.ws = ws
 	c.ctx, c.cancel = context.WithCancel(context.Background())
 	c.log = h.log.With("host", c.host, "conn_id", c.id)
-	c.out = make(chan outItem, outCap)
+	c.outWake = make(chan struct{}, 1)
 	c.writerDone = make(chan struct{})
 	c.wake = make(chan struct{}, 1)
 	c.chans = map[string]*chanState{}

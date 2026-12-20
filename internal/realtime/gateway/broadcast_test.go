@@ -48,7 +48,7 @@ var fastGrant = realtime.Grant{Read: true, Write: true, Fanout: "local"}
 
 func readGrant() realtime.Grant { return realtime.Grant{Read: true, Fanout: "local"} }
 
-// fakeConn registers a socketless conn whose frames land in c.out.
+// fakeConn registers a socketless conn whose frames land in c.outQ.
 func fakeConn(h *Hub, host, id, vsn string) *Conn {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -58,7 +58,7 @@ func fakeConn(h *Hub, host, id, vsn string) *Conn {
 		h.hosts[host] = hs
 	}
 	c := &Conn{hub: h, id: id, host: host, vsn: vsn, log: h.log, maxPayload: 1 << 20,
-		out: make(chan outItem, 4096), chans: map[string]*chanState{},
+		outWake: make(chan struct{}, 1), chans: map[string]*chanState{},
 		bucket: bucket{tokens: bucketBurst, last: h.cfg.Now()}}
 	hs.conns[id] = c
 	hs.count++
@@ -67,15 +67,11 @@ func fakeConn(h *Hub, host, id, vsn string) *Conn {
 }
 
 func (c *Conn) frames() []outItem {
-	var out []outItem
-	for {
-		select {
-		case it := <-c.out:
-			out = append(out, it)
-		default:
-			return out
-		}
-	}
+	c.outMu.Lock()
+	defer c.outMu.Unlock()
+	out := c.outQ
+	c.outQ = nil
+	return out
 }
 
 func jsonBC(topic, ref, event, payload string) phx.Msg {
@@ -746,9 +742,7 @@ func BenchmarkFastPathFanout100(b *testing.B) {
 		s.bucket.tokens = bucketBurst
 		f(s, m)
 		for _, c := range rx {
-			for len(c.out) > 0 {
-				<-c.out
-			}
+			c.outQ = c.outQ[:0]
 		}
 	}
 	b.ReportMetric(float64(b.N*100)/b.Elapsed().Seconds(), "deliveries/s")

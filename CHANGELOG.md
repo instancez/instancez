@@ -19,6 +19,7 @@ All notable changes to instancez are recorded here. The format follows [Keep a C
 - Metric `instancez_realtime_dispatch_dropped_total` counts dropped dispatches and `instancez_realtime_dispatch_queued` gauges the queue.
 - `INSTANCEZ_REALTIME_LEASE_TTL` (default 30s, was a fixed 60s), `INSTANCEZ_REALTIME_SWEEP_INTERVAL` and `INSTANCEZ_REALTIME_BINDING_CACHE_TTL`; sockets on a crashed gateway now leave presence within about 40s.
 - Metric `instancez_realtime_drain_errors_total` counts realtime capture drains that failed and were skipped.
+- `INSTANCEZ_GATEWAY_HEARTBEAT_TIMEOUT`, `INSTANCEZ_GATEWAY_IDLE_TIMEOUT` and `INSTANCEZ_GATEWAY_OUTBOUND_QUEUE`.
 
 ### Changed
 
@@ -29,6 +30,7 @@ All notable changes to instancez are recorded here. The format follows [Keep a C
 - `inz serve` no longer logs the single-replica warning. Several replicas work; with in-process gateways set the same `INSTANCEZ_REALTIME_GATEWAY_SECRET` on each.
 - Every database transaction starts in one round trip instead of two, and writes to realtime tables commit and hand off their changes in one round trip.
 - Realtime channel joins take one database statement instead of about ten.
+- Each realtime socket no longer preallocates a 1024-slot outbound buffer (about 64 KiB less per socket).
 
 ## [0.0.20] - 2026-11-25
 

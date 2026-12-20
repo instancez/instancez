@@ -101,6 +101,7 @@ func NewRealtimeFromEnv(_ context.Context, getenv func(string) string, rs realti
 	up := &localUpstream{}
 	rd.Hub = gateway.NewHub(gateway.Config{
 		Ref: ref, Upstream: up, Hosts: realtime.HostPolicy{Open: true, Loose: true}, SingleProject: true, Logger: logger, Metrics: realtime.Default,
+		HeartbeatTimeout: rs.Gateway.HeartbeatTimeout, IdleTimeout: rs.Gateway.IdleTimeout, OutboundQueue: rs.Gateway.OutboundQueue,
 	})
 	deps.Local, deps.LocalSender = ref, rd.Hub
 	rd.Engine = engine.New(deps)

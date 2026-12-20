@@ -36,6 +36,7 @@ type gatewayConfig struct {
 	forwardTimeout            time.Duration
 	maxConns, maxConnsPerHost int
 	drain                     time.Duration
+	socket                    realtime.GatewaySettings
 }
 
 var hostname = os.Hostname
@@ -150,6 +151,9 @@ func resolveGatewayConfig(getenv func(string) string, f gatewayFlags) (gatewayCo
 		return c, err
 	}
 	if c.maxConnsPerHost, err = envLimit(getenv, "INSTANCEZ_GATEWAY_MAX_CONNECTIONS_PER_HOST", 0); err != nil {
+		return c, err
+	}
+	if c.socket, err = realtime.GatewaySettingsFromEnv(getenv); err != nil {
 		return c, err
 	}
 	secs, err := envCount(getenv, "INSTANCEZ_GATEWAY_DRAIN_SECONDS", 60)
@@ -278,6 +282,7 @@ func runGateway(ctx context.Context, cfg gatewayConfig, ln net.Listener, sigs <-
 		},
 		Hosts: cfg.hosts, SingleProject: !cfg.forwardHost && !strings.Contains(cfg.upstream, "{host}"), MaxConns: cfg.maxConns, MaxConnsPerHost: cfg.maxConnsPerHost,
 		ForwardTimeout: cfg.forwardTimeout, Logger: logger,
+		HeartbeatTimeout: cfg.socket.HeartbeatTimeout, IdleTimeout: cfg.socket.IdleTimeout, OutboundQueue: cfg.socket.OutboundQueue,
 	})
 	srv := &http.Server{Handler: hub.Handler(cfg.master, cfg.previous), ReadHeaderTimeout: 10 * time.Second}
 	leaseCtx, stopLeases := context.WithCancel(ctx)

@@ -12,6 +12,12 @@ const (
 	DefaultSweepEvery      = 15 * time.Second
 	DefaultBindingCacheTTL = 5 * time.Second
 	minLeaseTTL            = 16 * time.Second
+
+	DefaultGatewayHeartbeatTimeout = 60 * time.Second
+	DefaultGatewayIdleTimeout      = 10 * time.Minute
+	DefaultGatewayOutboundQueue    = 1024
+	minGatewayHeartbeatTimeout     = 30 * time.Second
+	minGatewayOutboundQueue        = 16
 )
 
 const (
@@ -33,6 +39,27 @@ type Settings struct {
 	LeaseTTL        time.Duration
 	SweepEvery      time.Duration
 	BindingCacheTTL time.Duration
+
+	Gateway GatewaySettings
+}
+
+// GatewaySettings are the socket knobs shared by inz gateway and the in-process hub.
+type GatewaySettings struct {
+	HeartbeatTimeout, IdleTimeout time.Duration
+	OutboundQueue                 int
+}
+
+func GatewaySettingsFromEnv(getenv func(string) string) (GatewaySettings, error) {
+	var g GatewaySettings
+	var err error
+	if g.HeartbeatTimeout, err = envDur(getenv, "INSTANCEZ_GATEWAY_HEARTBEAT_TIMEOUT", DefaultGatewayHeartbeatTimeout, minGatewayHeartbeatTimeout); err != nil {
+		return g, err
+	}
+	if g.IdleTimeout, err = envDur(getenv, "INSTANCEZ_GATEWAY_IDLE_TIMEOUT", DefaultGatewayIdleTimeout, time.Second); err != nil {
+		return g, err
+	}
+	g.OutboundQueue, err = envInt(getenv, "INSTANCEZ_GATEWAY_OUTBOUND_QUEUE", DefaultGatewayOutboundQueue, minGatewayOutboundQueue)
+	return g, err
 }
 
 func SettingsFromEnv(getenv func(string) string) (Settings, error) {
@@ -67,6 +94,9 @@ func SettingsFromEnv(getenv func(string) string) (Settings, error) {
 		return Settings{}, err
 	}
 	if s.BindingCacheTTL, err = envDur(getenv, "INSTANCEZ_REALTIME_BINDING_CACHE_TTL", DefaultBindingCacheTTL, time.Millisecond); err != nil {
+		return Settings{}, err
+	}
+	if s.Gateway, err = GatewaySettingsFromEnv(getenv); err != nil {
 		return Settings{}, err
 	}
 	return s, nil

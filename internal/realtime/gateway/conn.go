@@ -20,12 +20,13 @@ import (
 const (
 	queueCap       = 2000
 	maxQueueBytes  = 16 << 20
-	outCap         = 1024
+	shrinkOutCap   = 64
 	bucketRate     = 100.0
 	bucketBurst    = 1000.0
 	malformedLimit = 3
 	malformedSpan  = 10 * time.Second
 	writeTimeout   = 10 * time.Second
+	closeGrace     = 500 * time.Millisecond
 	readSlack      = 64 * 1024
 )
 
@@ -50,7 +51,9 @@ type Conn struct {
 	cancel     context.CancelFunc
 	maxPayload int
 
-	out        chan outItem
+	outMu      sync.Mutex
+	outQ       []outItem
+	outWake    chan struct{}
 	writerDone chan struct{}
 	wake       chan struct{}
 	lastRecv   atomic.Int64
@@ -129,34 +132,82 @@ func (c *Conn) closeConn(reason string, code websocket.StatusCode, text string) 
 	}
 }
 
+// enqueueOut appends a frame and reports false when the queue is at its limit.
+func (c *Conn) enqueueOut(it outItem) bool {
+	c.outMu.Lock()
+	if len(c.outQ) >= c.hub.cfg.OutboundQueue {
+		c.outMu.Unlock()
+		return false
+	}
+	c.outQ = append(c.outQ, it)
+	c.outMu.Unlock()
+	c.wakeWriter()
+	return true
+}
+
+func (c *Conn) wakeWriter() {
+	select {
+	case c.outWake <- struct{}{}:
+	default:
+	}
+}
+
 func (c *Conn) sendClose(reason string, code websocket.StatusCode, text string) {
 	c.setReason(reason)
-	select {
-	case c.out <- outItem{closing: true, closeCode: code, closeText: text}:
-	default:
-		go func() { _ = c.ws.Close(code, text); c.cancel() }()
+	c.outMu.Lock()
+	if len(c.outQ) >= c.hub.cfg.OutboundQueue {
+		c.outMu.Unlock()
+		go c.closeWS(code, text)
+		return
 	}
+	c.outQ = append(c.outQ, outItem{closing: true, closeCode: code, closeText: text})
+	c.outMu.Unlock()
+	c.wakeWriter()
+}
+
+// closeWS waits for the peer's close frame for at most closeGrace.
+func (c *Conn) closeWS(code websocket.StatusCode, text string) {
+	t := time.AfterFunc(closeGrace, c.cancel)
+	_ = c.ws.Close(code, text)
+	t.Stop()
+	c.cancel()
 }
 
 func (c *Conn) writeLoop() {
 	defer close(c.writerDone)
+	var spare []outItem
 	for {
 		select {
 		case <-c.ctx.Done():
 			return
-		case it := <-c.out:
-			if it.closing {
-				_ = c.ws.Close(it.closeCode, it.closeText)
-				c.cancel()
-				return
+		case <-c.outWake:
+		}
+		for {
+			c.outMu.Lock()
+			if len(c.outQ) == 0 {
+				c.outMu.Unlock()
+				break
 			}
-			ctx, cancel := context.WithTimeout(c.ctx, writeTimeout)
-			err := c.ws.Write(ctx, it.typ, it.data)
-			cancel()
-			if err != nil {
-				c.setReason("error")
-				c.cancel()
-				return
+			batch := c.outQ
+			c.outQ, spare = spare, nil
+			c.outMu.Unlock()
+			for _, it := range batch {
+				if it.closing {
+					c.closeWS(it.closeCode, it.closeText)
+					return
+				}
+				ctx, cancel := context.WithTimeout(c.ctx, writeTimeout)
+				err := c.ws.Write(ctx, it.typ, it.data)
+				cancel()
+				if err != nil {
+					c.setReason("error")
+					c.cancel()
+					return
+				}
+			}
+			clear(batch)
+			if cap(batch) <= shrinkOutCap {
+				spare = batch[:0]
 			}
 		}
 	}
@@ -315,11 +366,10 @@ func (c *Conn) deliver(a *assembled, r realtime.Recipient) {
 	if f.binary {
 		typ = websocket.MessageBinary
 	}
-	select {
-	case c.out <- outItem{data: f.data, typ: typ}:
+	if c.enqueueOut(outItem{data: f.data, typ: typ}) {
 		c.hub.metrics.Inc("instancez_realtime_messages_total", "out", msgType(a.m.Event))
 		c.hub.metrics.Add("instancez_realtime_bytes_total", int64(len(f.data)), "out")
-	default:
+	} else {
 		if c.startClose() {
 			c.hub.metrics.Inc("instancez_realtime_messages_dropped_total", "queue_full")
 			c.log.Warn("slow consumer, closing", "reason", "limit")

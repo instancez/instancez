@@ -61,7 +61,11 @@ realtime:
   env: {}
   gateway:
     enabled: false
-    # Extra env for the gateway Deployment, as NAME: value.
+    # Extra env for the gateway Deployment, as NAME: value. For example:
+    # env:
+    #   INSTANCEZ_GATEWAY_HEARTBEAT_TIMEOUT: "60s"
+    #   INSTANCEZ_GATEWAY_IDLE_TIMEOUT: "10m"
+    #   INSTANCEZ_GATEWAY_OUTBOUND_QUEUE: "1024"
     env: {}
     replicas: 1
     # Existing Secret with keys masterSecret (gateway) and serveSecret (serve).

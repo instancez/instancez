@@ -145,3 +145,51 @@ func TestSettingsLeaseSweepCacheBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewaySettingsDefaults(t *testing.T) {
+	g, err := GatewaySettingsFromEnv(func(string) string { return "" })
+	if err != nil || g != (GatewaySettings{HeartbeatTimeout: time.Minute, IdleTimeout: 10 * time.Minute, OutboundQueue: 1024}) {
+		t.Fatalf("%+v %v", g, err)
+	}
+	s, err := SettingsFromEnv(func(string) string { return "" })
+	if err != nil || s.Gateway != g {
+		t.Fatalf("SettingsFromEnv gateway %+v %v", s.Gateway, err)
+	}
+}
+
+func TestGatewaySettingsBounds(t *testing.T) {
+	cases := []struct {
+		key, val string
+		ok       bool
+	}{
+		{"INSTANCEZ_GATEWAY_HEARTBEAT_TIMEOUT", "29s", false},
+		{"INSTANCEZ_GATEWAY_HEARTBEAT_TIMEOUT", "30s", true},
+		{"INSTANCEZ_GATEWAY_HEARTBEAT_TIMEOUT", "0", false},
+		{"INSTANCEZ_GATEWAY_HEARTBEAT_TIMEOUT", "abc", false},
+		{"INSTANCEZ_GATEWAY_IDLE_TIMEOUT", "0s", false},
+		{"INSTANCEZ_GATEWAY_IDLE_TIMEOUT", "-5s", false},
+		{"INSTANCEZ_GATEWAY_IDLE_TIMEOUT", "1s", true},
+		{"INSTANCEZ_GATEWAY_OUTBOUND_QUEUE", "15", false},
+		{"INSTANCEZ_GATEWAY_OUTBOUND_QUEUE", "16", true},
+		{"INSTANCEZ_GATEWAY_OUTBOUND_QUEUE", "-1", false},
+		{"INSTANCEZ_GATEWAY_OUTBOUND_QUEUE", "1.5", false},
+	}
+	for _, c := range cases {
+		_, err := GatewaySettingsFromEnv(env(map[string]string{c.key: c.val}))
+		if (err == nil) != c.ok {
+			t.Errorf("%s=%s: err=%v, want ok=%v", c.key, c.val, err, c.ok)
+		}
+		if err != nil && !strings.Contains(err.Error(), c.key) {
+			t.Errorf("%s=%s: error %q does not name the variable", c.key, c.val, err)
+		}
+	}
+}
+
+func TestGatewaySettingsValues(t *testing.T) {
+	g, err := GatewaySettingsFromEnv(env(map[string]string{
+		"INSTANCEZ_GATEWAY_HEARTBEAT_TIMEOUT": "45s", "INSTANCEZ_GATEWAY_IDLE_TIMEOUT": "2m", "INSTANCEZ_GATEWAY_OUTBOUND_QUEUE": "64",
+	}))
+	if err != nil || g != (GatewaySettings{45 * time.Second, 2 * time.Minute, 64}) {
+		t.Fatalf("%+v %v", g, err)
+	}
+}

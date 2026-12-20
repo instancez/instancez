@@ -130,6 +130,8 @@ ingress:
 
 The chart adds a gateway Deployment that runs `inz gateway` with a `/ready` probe and a 90 second termination grace period, plus a Service. The ingress sends `/realtime/v1/websocket` to it. `ingress.host` and `secretRef` are required. Set `realtime.enabled: false` to turn realtime off.
 
+Tune the sockets with `realtime.gateway.env`, for example `INSTANCEZ_GATEWAY_HEARTBEAT_TIMEOUT: "60s"`, `INSTANCEZ_GATEWAY_IDLE_TIMEOUT: "10m"` and `INSTANCEZ_GATEWAY_OUTBOUND_QUEUE: "1024"`.
+
 ## Upgrading
 
 ```bash
