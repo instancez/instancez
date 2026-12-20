@@ -237,7 +237,7 @@ Presence entries are removed:
 |-------|---------------|
 | Client closes cleanly | Immediately |
 | Client vanishes (network loss) | Within 60 seconds, the heartbeat timeout |
-| Gateway crashes | Within about 40 seconds, when its lease expires (`INSTANCEZ_REALTIME_LEASE_TTL` plus one sweep) |
+| Gateway crashes | In up to 45 seconds, when its lease expires (`INSTANCEZ_REALTIME_LEASE_TTL` plus one sweep) |
 | Gateway drains on SIGTERM | Immediately |
 | Token expires | Immediately, the channel is closed |
 

@@ -17,7 +17,7 @@ All notable changes to instancez are recorded here. The format follows [Keep a C
 - Realtime uses its own database pool (`INSTANCEZ_REALTIME_DB_POOL_MAX`, default 8, opened on first use), so realtime load no longer starves REST and vice versa.
 - Realtime dispatches changes after the HTTP response by default (`INSTANCEZ_REALTIME_DISPATCH_MODE`, sync on Lambda), keeping per-table order; `INSTANCEZ_REALTIME_DISPATCH_QUEUE` and `INSTANCEZ_REALTIME_DISPATCH_TIMEOUT` bound it.
 - Metric `instancez_realtime_dispatch_dropped_total` counts dropped dispatches and `instancez_realtime_dispatch_queued` gauges the queue.
-- `INSTANCEZ_REALTIME_LEASE_TTL` (default 30s, was a fixed 60s), `INSTANCEZ_REALTIME_SWEEP_INTERVAL` and `INSTANCEZ_REALTIME_BINDING_CACHE_TTL`; sockets on a crashed gateway now leave presence within about 40s.
+- `INSTANCEZ_REALTIME_LEASE_TTL` (default 30s, was a fixed 60s), `INSTANCEZ_REALTIME_SWEEP_INTERVAL` and `INSTANCEZ_REALTIME_BINDING_CACHE_TTL`; sockets on a crashed gateway now leave presence in up to 45s.
 - Metric `instancez_realtime_drain_errors_total` counts realtime capture drains that failed and were skipped.
 - `INSTANCEZ_GATEWAY_HEARTBEAT_TIMEOUT`, `INSTANCEZ_GATEWAY_IDLE_TIMEOUT` and `INSTANCEZ_GATEWAY_OUTBOUND_QUEUE`.
 
