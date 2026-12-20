@@ -154,7 +154,7 @@ A cap lowers a YAML limit that is higher. `0` or unset means no cap. A value tha
 
 ### Connection math
 
-Each serve replica holds up to `database.pool.max` (default 20, lowered by `INSTANCEZ_DB_POOL_MAX`) plus `INSTANCEZ_REALTIME_DB_POOL_MAX` (default 8). The realtime pool is opened only when realtime is used and idle-closed after `database.pool.idle_timeout`. The owner pool adds up to 2 more, idle-closed after 10s. So N replicas hold up to N × 30 connections at the defaults. `inz gateway` holds none. If your host caps connections, budget both pools.
+Each serve replica holds up to `database.pool.max` (default 20, lowered by `INSTANCEZ_DB_POOL_MAX`) plus `INSTANCEZ_REALTIME_DB_POOL_MAX` (default 8). The realtime pool is opened only when realtime is used and idle-closed after `database.pool.idle_timeout` when set, otherwise after pgx's default of 30m. The owner pool adds up to 2 more, idle-closed after 10s. So N replicas hold up to N × 30 connections at the defaults. `inz gateway` holds none. If your host caps connections, budget both pools.
 
 ## Realtime gateway
 
