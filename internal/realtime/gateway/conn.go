@@ -55,6 +55,7 @@ type Conn struct {
 	outInflight int // frames in the batch the writer is sending
 	outWake     chan struct{}
 	wg          sync.WaitGroup
+	live        atomic.Int32 // goroutines under wg
 	wake        chan struct{}
 	lastRecv    atomic.Int64
 
@@ -113,6 +114,16 @@ func (c *Conn) finalReason() string {
 	return "error"
 }
 
+func (c *Conn) goAdd(n int) {
+	c.live.Add(int32(n))
+	c.wg.Add(n)
+}
+
+func (c *Conn) goDone() {
+	c.live.Add(-1)
+	c.wg.Done()
+}
+
 // startClose reports whether the caller is the first to close this conn.
 func (c *Conn) startClose() bool { return c.closing.CompareAndSwap(false, true) }
 
@@ -159,7 +170,7 @@ func (c *Conn) closeWS(code websocket.StatusCode, text string) {
 }
 
 func (c *Conn) writeLoop() {
-	defer c.wg.Done()
+	defer c.goDone()
 	for {
 		select {
 		case <-c.ctx.Done():
@@ -403,7 +414,7 @@ func (c *Conn) enqueue(m phx.Msg) {
 	if start {
 		c.draining = true
 		// Callers are readLoop (before teardown's Wait) or watch (holds its own count).
-		c.wg.Add(1)
+		c.goAdd(1)
 	}
 	c.qmu.Unlock()
 	if start {
@@ -412,7 +423,7 @@ func (c *Conn) enqueue(m phx.Msg) {
 }
 
 func (c *Conn) drain() {
-	defer c.wg.Done()
+	defer c.goDone()
 	for {
 		c.qmu.Lock()
 		if len(c.queue) == 0 || c.ctx.Err() != nil || c.closing.Load() {
@@ -533,7 +544,7 @@ func frameOf(m phx.Msg) realtime.Frame {
 
 // watch enforces heartbeat, idle and grant-expiry deadlines.
 func (c *Conn) watch() {
-	defer c.wg.Done()
+	defer c.goDone()
 	cfg := c.hub.cfg
 	for {
 		now := cfg.Now()

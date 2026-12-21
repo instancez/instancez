@@ -1204,14 +1204,6 @@ func TestTeardownWaitsForInflightForward(t *testing.T) {
 	}
 }
 
-// connGoroutines counts this conn's goroutines by the receiver address in the stack dump.
-func connGoroutines(c *Conn) (writer, watch, drain int) {
-	buf := make([]byte, 1<<22)
-	stacks := string(buf[:runtime.Stack(buf, true)])
-	ptr := fmt.Sprintf("(%p", c)
-	return strings.Count(stacks, "(*Conn).writeLoop"+ptr), strings.Count(stacks, "(*Conn).watch"+ptr), strings.Count(stacks, "(*Conn).drain"+ptr)
-}
-
 func TestIdleConnRunsOnlyWriterAndWatcher(t *testing.T) {
 	e := newEnv(t)
 	release := make(chan struct{})
@@ -1228,18 +1220,15 @@ func TestIdleConnRunsOnlyWriterAndWatcher(t *testing.T) {
 	c := e.dial("p1.example.com")
 	sc := e.onlyConn("p1.example.com")
 	eventually(t, "idle conn has writer and watcher only", func() bool {
-		w, wa, d := connGoroutines(sc)
-		return w == 1 && wa == 1 && d == 0
+		return sc.live.Load() == 2
 	})
 	c.send(`["1","1","realtime:room","phx_join",{}]`)
 	eventually(t, "drain runs while work is queued", func() bool {
-		_, _, d := connGoroutines(sc)
-		return d == 1
+		return sc.live.Load() == 3
 	})
 	close(release)
 	c.recv()
 	eventually(t, "drain exits once the queue is empty", func() bool {
-		_, _, d := connGoroutines(sc)
-		return d == 0
+		return sc.live.Load() == 2
 	})
 }

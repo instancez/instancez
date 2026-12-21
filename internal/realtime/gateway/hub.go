@@ -297,7 +297,7 @@ func (h *Hub) start(c *Conn, ws *websocket.Conn) {
 	c.ctx, c.cancel = context.WithCancel(context.Background())
 	c.log = h.log.With("host", c.host, "conn_id", c.id)
 	c.outWake = make(chan struct{}, 1)
-	c.wg.Add(2)
+	c.goAdd(2)
 	c.wake = make(chan struct{}, 1)
 	c.chans = map[string]*chanState{}
 	c.noChanSince = now
