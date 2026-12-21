@@ -61,9 +61,9 @@ func NewRealtimeDeps(p RealtimeParts) *RealtimeDeps {
 }
 
 // maybeSweep sweeps in the request only in Lambda, where no background sweeper runs.
-func (r *RealtimeDeps) maybeSweep(ctx context.Context) {
+func (r *RealtimeDeps) maybeSweep(ctx context.Context, host string) {
 	if r.Engine != nil && r.Engine.InlineSweep() {
-		r.Engine.MaybeSweep(ctx)
+		r.Engine.MaybeSweep(ctx, host)
 	}
 }
 

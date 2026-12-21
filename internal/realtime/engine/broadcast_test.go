@@ -590,7 +590,7 @@ func TestBroadcastManyOneRecipientsQueryAndVerbatim(t *testing.T) {
 	f := newBcFix(t, true)
 	ok := &Sub{CanWrite: true, CanPersist: true, Self: true, Private: true}
 	denied := &Sub{CanWrite: false}
-	sends := []Send{
+	sends := []send{
 		{From: ok, Topic: "room", Private: true, Event: "a", Data: json.RawMessage(`{ "x" : 1 }`)},
 		{From: ok, Topic: "room", Private: true, Event: "b", Bin: []byte{1, 2}},
 		{From: denied, Topic: "room", Private: true, Event: "c", Data: json.RawMessage(`{}`)},
@@ -625,7 +625,7 @@ func TestBroadcastManyOneRecipientsQueryAndVerbatim(t *testing.T) {
 
 func TestBroadcastManyAllRejectedSkipsRecipients(t *testing.T) {
 	f := newBcFix(t, true)
-	res, err := f.e.broadcastMany(context.Background(), []Send{{From: &Sub{}, Topic: "room", Event: "a", Data: json.RawMessage(`{}`)}})
+	res, err := f.e.broadcastMany(context.Background(), []send{{From: &Sub{}, Topic: "room", Event: "a", Data: json.RawMessage(`{}`)}})
 	if err != nil || res[0].AckErr != "unauthorized" || len(f.recipArg) != 0 {
 		t.Fatalf("res %v err %v recip %d", res, err, len(f.recipArg))
 	}
@@ -637,7 +637,7 @@ func TestBroadcastManyAllRejectedSkipsRecipients(t *testing.T) {
 func TestBroadcastManyRecipientsErrorSurfaces(t *testing.T) {
 	f := newBcFix(t, false)
 	f.recipErr = errors.New("db down")
-	_, err := f.e.broadcastMany(context.Background(), []Send{{From: &Sub{CanWrite: true}, Topic: "room", Event: "a", Data: json.RawMessage(`{}`)}})
+	_, err := f.e.broadcastMany(context.Background(), []send{{From: &Sub{CanWrite: true}, Topic: "room", Event: "a", Data: json.RawMessage(`{}`)}})
 	if err == nil {
 		t.Fatal("want error")
 	}

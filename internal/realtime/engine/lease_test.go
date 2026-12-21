@@ -35,14 +35,14 @@ func TestMaybeSweepHonoursInterval(t *testing.T) {
 	f, now := clockFix(t)
 	f.e.d.SweepEvery = 10 * time.Second
 	ctx := context.Background()
-	f.e.MaybeSweep(ctx)
+	f.e.MaybeSweep(ctx, "")
 	*now = now.Add(10*time.Second - time.Millisecond)
-	f.e.MaybeSweep(ctx)
+	f.e.MaybeSweep(ctx, "")
 	if n := f.db.ran(sqlDeadRows); n != 1 {
 		t.Fatalf("swept %d times at +9.999s", n)
 	}
 	*now = now.Add(time.Millisecond)
-	f.e.MaybeSweep(ctx)
+	f.e.MaybeSweep(ctx, "")
 	if n := f.db.ran(sqlDeadRows); n != 2 {
 		t.Fatalf("swept %d times at +10s, want 2", n)
 	}
@@ -57,7 +57,7 @@ func TestNewDefaultsLeaseSweepAndCache(t *testing.T) {
 
 func TestSweepWithNothingDeadTakesNoLocks(t *testing.T) {
 	f, _ := clockFix(t)
-	f.e.MaybeSweep(context.Background())
+	f.e.MaybeSweep(context.Background(), "")
 	if f.db.ran(sqlLockTopics) != 0 || f.db.ran(sqlDeleteSubs) != 0 {
 		t.Fatal("empty sweep must not lock or delete")
 	}

@@ -37,12 +37,12 @@ func (s *slowDispatcher) Dispatch(ctx context.Context, _ string, _ []domain.Capt
 	s.deliver.Add(1)
 }
 
-func newTestAsync(next domain.Dispatcher, after func(context.Context), workers, queue int) *engine.AsyncDispatcher {
+func newTestAsync(next domain.Dispatcher, after func(context.Context, string), workers, queue int) *engine.AsyncDispatcher {
 	a, _ := newTestAsyncMetrics(next, after, workers, queue)
 	return a
 }
 
-func newTestAsyncMetrics(next domain.Dispatcher, after func(context.Context), workers, queue int) (*engine.AsyncDispatcher, *realtime.Metrics) {
+func newTestAsyncMetrics(next domain.Dispatcher, after func(context.Context, string), workers, queue int) (*engine.AsyncDispatcher, *realtime.Metrics) {
 	m := realtime.NewMetrics()
 	return engine.NewAsyncDispatcher(next, engine.AsyncOptions{Workers: workers, Queue: queue, Batch: 1, Timeout: 5 * time.Second, After: after, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Metrics: m}), m
 }

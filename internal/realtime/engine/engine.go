@@ -132,7 +132,7 @@ func (e *Engine) event(ctx context.Context, ev realtime.Event) (realtime.Result,
 			e.noteBoot(ctx, ev.Gateway)
 		}
 		if e.d.InlineSweep {
-			e.MaybeSweep(ctx)
+			e.MaybeSweep(ctx, ev.Host)
 		}
 	}
 	return res, err

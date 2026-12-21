@@ -34,9 +34,9 @@ func (e *Engine) due(last *time.Time, every time.Duration) bool {
 }
 
 // MaybeSweep sweeps dead gateways' rows at most every SweepEvery per process, inside the caller's request.
-func (e *Engine) MaybeSweep(ctx context.Context) {
+func (e *Engine) MaybeSweep(ctx context.Context, host string) {
 	if e.due(&e.lastSweep, e.d.SweepEvery) {
-		e.sweep(ctx, "")
+		e.sweep(withHost(ctx, host), "")
 	}
 }
 

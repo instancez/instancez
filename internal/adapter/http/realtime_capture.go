@@ -108,6 +108,6 @@ func afterCommit(c *gin.Context, rows []domain.Captured, gens []domain.Gen) {
 		rd.Dispatcher.Dispatch(ctx, host, rows, gens)
 	}
 	if rd.async == nil || len(rows) == 0 {
-		rd.maybeSweep(ctx)
+		rd.maybeSweep(ctx, host)
 	}
 }

@@ -26,7 +26,7 @@ type asyncJob struct {
 // AsyncDispatcher runs dispatch on sharded serial workers so a table's jobs keep enqueue order; a worker folds queued jobs into one dispatch of up to batch rows.
 type AsyncDispatcher struct {
 	next    domain.Dispatcher
-	after   func(context.Context)
+	after   func(context.Context, string)
 	timeout time.Duration
 	batch   int
 	limit   func() int
@@ -49,7 +49,7 @@ type AsyncOptions struct {
 	Workers, Queue, Batch int
 	Limit                 func() int
 	Timeout               time.Duration
-	After                 func(context.Context) // set only when sweeps run inline (Lambda)
+	After                 func(context.Context, string) // set only when sweeps run inline (Lambda)
 	Logger                *slog.Logger
 	Metrics               *realtime.Metrics
 }
@@ -158,7 +158,7 @@ func (a *AsyncDispatcher) work(ch <-chan asyncJob) {
 			}
 		}
 		if a.after != nil {
-			a.run(a.after, job.ctx)
+			a.run(func(ctx context.Context) { a.after(ctx, job.host) }, job.ctx)
 		}
 	}
 }

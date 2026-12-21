@@ -22,7 +22,7 @@ type RESTSend struct {
 func (e *Engine) BroadcastREST(ctx context.Context, host string, sess domain.Session, exp *time.Time, msgs []RESTSend) ([]SendResult, error) {
 	ctx = withHost(ctx, host)
 	subs := make(map[TopicKey]*Sub, len(msgs))
-	sends := make([]Send, len(msgs))
+	sends := make([]send, len(msgs))
 	for i, m := range msgs {
 		k := TopicKey{Topic: m.Topic, Private: m.Private}
 		s, ok := subs[k]
@@ -40,7 +40,7 @@ func (e *Engine) BroadcastREST(ctx context.Context, host string, sess domain.Ses
 			}
 			subs[k] = s
 		}
-		sends[i] = Send{From: s, Topic: m.Topic, Private: m.Private, Event: m.Event, Data: m.Data, Bin: m.Bin, TTL: m.TTL}
+		sends[i] = send{From: s, Topic: m.Topic, Private: m.Private, Event: m.Event, Data: m.Data, Bin: m.Bin, TTL: m.TTL}
 	}
 	return e.broadcastMany(ctx, sends)
 }

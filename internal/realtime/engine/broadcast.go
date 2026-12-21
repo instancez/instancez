@@ -263,8 +263,8 @@ func (e *Engine) fanOut(ctx context.Context, callerGW string, msgs []message, se
 	return mine, nil
 }
 
-// Send is one REST message with its already-resolved sender.
-type Send struct {
+// send is one REST message with its already-resolved sender.
+type send struct {
 	From    *Sub
 	Topic   string
 	Private bool
@@ -278,7 +278,7 @@ type Send struct {
 type SendResult struct{ ID, AckErr string }
 
 // broadcastMany sends REST messages with one recipients query and one fan-out for the whole batch.
-func (e *Engine) broadcastMany(ctx context.Context, sends []Send) ([]SendResult, error) {
+func (e *Engine) broadcastMany(ctx context.Context, sends []send) ([]SendResult, error) {
 	res := make([]SendResult, len(sends))
 	var msgs []message
 	for i, s := range sends {

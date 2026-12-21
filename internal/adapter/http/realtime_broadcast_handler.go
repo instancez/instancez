@@ -153,10 +153,10 @@ func (h *restBroadcast) reserve(c *gin.Context, n int) bool {
 	return false
 }
 
-func (h *restBroadcast) sweep(ctx context.Context) {
+func (h *restBroadcast) sweep(ctx context.Context, host string) {
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), h.rd.DispatchTimeout)
 	defer cancel()
-	h.rd.maybeSweep(sctx)
+	h.rd.maybeSweep(sctx, host)
 }
 
 type batchMessage struct {
@@ -184,8 +184,8 @@ func (h *restBroadcast) batch(c *gin.Context) {
 	}
 	maxPayload := h.rd.Engine.Limits().MaxPayload
 	publicOK := h.rd.Engine.PublicChannelsEnabled()
-	keys := make([]engine.TopicKey, len(req.Messages))
-	for i, m := range req.Messages {
+	publicDenied := false
+	for _, m := range req.Messages {
 		if !validName(m.Topic) || !validName(m.Event) || !isJSONObject(m.Payload) {
 			invalid(c, "messages", "each message needs a topic, an event and an object payload")
 			return
@@ -194,20 +194,16 @@ func (h *restBroadcast) batch(c *gin.Context) {
 			invalid(c, "messages", msgOversize)
 			return
 		}
-		keys[i] = engine.TopicKey{Topic: m.Topic, Private: m.Private}
+		publicDenied = publicDenied || (!publicOK && !m.Private)
 	}
-	if !publicOK {
-		for _, k := range keys {
-			if !k.Private {
-				message(c, http.StatusForbidden, msgPrivateOnly)
-				return
-			}
-		}
+	if publicDenied {
+		message(c, http.StatusForbidden, msgPrivateOnly)
+		return
 	}
 	if !h.reserve(c, len(req.Messages)) {
 		return
 	}
-	defer h.sweep(ctx)
+	defer h.sweep(ctx, host)
 	sends := make([]engine.RESTSend, len(req.Messages))
 	for i, m := range req.Messages {
 		sends[i] = engine.RESTSend{Topic: m.Topic, Private: m.Private, Event: m.Event, Data: m.Payload}
@@ -316,7 +312,7 @@ func (h *restBroadcast) single(c *gin.Context) {
 	if !h.reserve(c, 1) {
 		return
 	}
-	defer h.sweep(ctx)
+	defer h.sweep(ctx, host)
 	res, err := h.rd.Engine.BroadcastREST(ctx, host, sess, exp, []engine.RESTSend{s})
 	if err != nil {
 		h.dbDown(c, err)

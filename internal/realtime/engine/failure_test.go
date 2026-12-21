@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -233,5 +234,17 @@ func TestWithTxSetupFailures(t *testing.T) {
 				t.Fatalf("commits=%d join=%d", f.db.commits, f.db.ran(sqlJoin))
 			}
 		})
+	}
+}
+
+func TestMaybeSweepCarriesHost(t *testing.T) {
+	f := newFix(t)
+	var buf strings.Builder
+	f.e.d.Logger = slog.New(slog.NewTextHandler(&buf, nil))
+	f.e.lastSweep = time.Time{}
+	f.failExec[sqlDeadRows] = errBoom
+	f.e.MaybeSweep(context.Background(), "a.example.com")
+	if !strings.Contains(buf.String(), "host=a.example.com") {
+		t.Fatalf("sweep log lost the host: %q", buf.String())
 	}
 }

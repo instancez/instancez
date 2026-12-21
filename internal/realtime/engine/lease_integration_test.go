@@ -292,7 +292,7 @@ SELECT 'orph' || g, 'realtime:r', false, '1', 'never-registered', 'b1', '2.0.0',
 SELECT 'orph' || g, 'realtime:r', false, 'k' || g, 'r' || g, '{}' FROM generate_series(1, 3) g`)
 	joinPresent(t, eng, "gw1", "live", "realtime:r", "live")
 	resetSender(env)
-	eng.MaybeSweep(context.Background())
+	eng.MaybeSweep(context.Background(), "")
 	if got := env.conns(); !slices.Equal(got, []string{"live"}) {
 		t.Fatalf("rows %v", got)
 	}
