@@ -1,8 +1,8 @@
 package engine
 
-import "github.com/instancez/instancez/internal/realtime"
+import "github.com/instancez/instancez/internal/realtime/schema"
 
-var sqlLockTopics = realtime.LockTopicsSQL
+var sqlLockTopics = schema.LockTopicsSQL
 
 const (
 	sqlJoin = `SELECT realtime._join($1::jsonb)::text AS r`

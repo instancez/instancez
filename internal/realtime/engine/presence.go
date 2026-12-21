@@ -12,14 +12,14 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/instancez/instancez/internal/app"
 	"github.com/instancez/instancez/internal/domain"
 	"github.com/instancez/instancez/internal/realtime"
+	"github.com/instancez/instancez/internal/realtime/schema"
 )
 
 const (
 	presenceKeyMax   = 1024
-	presenceMaxCalls = app.PresenceMaxCalls
+	presenceMaxCalls = schema.PresenceMaxCalls
 )
 
 const (

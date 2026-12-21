@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/instancez/instancez/internal/domain"
+	"github.com/instancez/instancez/internal/realtime/schema"
 )
 
 func rtCfg(policies ...domain.RealtimePolicy) *domain.Config {
@@ -29,7 +30,7 @@ func TestPlanRealtimeSchemaAlwaysEmitted(t *testing.T) {
 		mustNotContain(t, got, "SET UNLOGGED")
 		mustContain(t, got, "CREATE OR REPLACE FUNCTION realtime.authorize(")
 		mustContain(t, got, "ALTER TABLE realtime.messages ENABLE ROW LEVEL SECURITY;")
-		if stmts[len(stmts)-1] != realtimeMaintainStatement {
+		if stmts[len(stmts)-1] != schema.MaintainStatement {
 			t.Errorf("%s: maintain() must be the last statement, got %q", name, stmts[len(stmts)-1])
 		}
 	}
@@ -113,31 +114,13 @@ func TestPlanRealtimeShrinkWiredIntoUpdate(t *testing.T) {
 
 func TestPlanRealtimeIdempotent(t *testing.T) {
 	roles := domain.DefaultRoles()
-	for _, s := range realtimeProvisioning(roles) {
+	for _, s := range schema.Provisioning(roles) {
 		if strings.HasPrefix(s, "CREATE TABLE ") || strings.HasPrefix(s, "CREATE INDEX ") || strings.HasPrefix(s, "CREATE SCHEMA ") {
 			if !strings.Contains(s, "IF NOT EXISTS") {
 				t.Errorf("not idempotent: %.60s", s)
 			}
 		}
 	}
-}
-
-func TestRealtimeNoSequences(t *testing.T) {
-	state := append(generateRealtimeSchema(domain.DefaultRoles()), generateRealtimeFunctions(domain.DefaultRoles())...)
-	got := strings.ToLower(strings.Join(state, "\n"))
-	for _, bad := range []string{"serial", "identity", "nextval", "create sequence"} {
-		if strings.Contains(got, bad) {
-			t.Errorf("realtime state must not use %q", bad)
-		}
-	}
-}
-
-func TestRealtimeGrantsUseConfiguredRoles(t *testing.T) {
-	roles := domain.Roles{Authenticator: "a", Anon: "web_anon", Authenticated: "web_user", Service: "web_admin"}
-	got := strings.Join(realtimeProvisioning(roles), "\n")
-	mustContain(t, got, "GRANT SELECT, INSERT (id, topic, extension, payload, event, private, binary_payload) ON realtime.messages TO web_anon, web_user;")
-	mustContain(t, got, "TO web_admin;")
-	mustNotContain(t, got, "service_role")
 }
 
 func TestRealtimeIsReservedSchema(t *testing.T) {
@@ -191,26 +174,6 @@ func TestGenerateRealtimeTriggersOffOrNil(t *testing.T) {
 			t.Errorf("%s: want no triggers, got %v", name, got)
 		}
 	}
-}
-
-func TestGenerateRealtimeCaptureFunctionsPinned(t *testing.T) {
-	fns := generateRealtimeCaptureFunctions()
-	got := strings.Join(fns, "\n")
-	for _, name := range []string{"_subscribed", "_ensure_buffer", "capture", "capture_update", "capture_prime", "drain", "drain_gens"} {
-		mustContain(t, got, "CREATE OR REPLACE FUNCTION realtime."+name+"(")
-	}
-	for _, fn := range fns {
-		if !strings.HasPrefix(fn, "CREATE OR REPLACE FUNCTION") {
-			continue
-		}
-		mustContain(t, fn, "SECURITY DEFINER SET search_path = pg_catalog, pg_temp")
-	}
-}
-
-func TestCaptureFunctionGrants(t *testing.T) {
-	got := strings.Join(generateRealtimeFunctionGrants(domain.DefaultRoles()), "\n")
-	mustContain(t, got, "REVOKE ALL ON FUNCTION realtime._subscribed(text, text), realtime._ensure_buffer(), realtime.capture(), realtime.capture_update(), realtime.capture_prime(), realtime.capture_messages(), realtime.drain(), realtime.drain_gens() FROM PUBLIC;")
-	mustContain(t, got, "GRANT EXECUTE ON FUNCTION realtime.drain(), realtime.drain_gens() TO ")
 }
 
 func TestPlanRealtimeToggleOnOff(t *testing.T) {

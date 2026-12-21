@@ -18,6 +18,7 @@ import (
 
 	"github.com/instancez/instancez/internal/config"
 	"github.com/instancez/instancez/internal/domain"
+	"github.com/instancez/instancez/internal/realtime/schema"
 )
 
 // ErrDestructive is returned when a migration plan would drop a table or a
@@ -229,7 +230,7 @@ func planFromScratchStatements(cfg *domain.Config, roles domain.Roles) []string 
 	// key, service tokens, JWKS). It is needed even when user-facing auth is
 	// off, so it is always emitted. The other auth tables stay gated on cfg.Auth.
 	ddl = append(ddl, generateJWTKeysTable()...)
-	ddl = append(ddl, realtimeProvisioning(roles)...)
+	ddl = append(ddl, schema.Provisioning(roles)...)
 
 	// Users table (core auth columns).
 	if cfg.Auth != nil {
@@ -269,7 +270,7 @@ func planFromScratchStatements(cfg *domain.Config, roles domain.Roles) []string 
 	// but the underlying behavior in some Postgres versions can race with
 	// CREATE TABLE in the same session, so we issue an explicit catch-up.
 	ddl = append(ddl, generateExistingObjectGrants(schemas, roles)...)
-	ddl = append(ddl, realtimeMaintainStatement)
+	ddl = append(ddl, schema.MaintainStatement)
 
 	return ddl
 }
@@ -303,7 +304,7 @@ func planUpdateStatements(oldCfg, newCfg *domain.Config, roles domain.Roles) []s
 	// Always re-assert auth.jwt_keys (idempotent) so an app deployed without it
 	// heals on its next migration. This covers apps whose config has no auth block.
 	ddl = append(ddl, generateJWTKeysTable()...)
-	ddl = append(ddl, realtimeProvisioning(roles)...)
+	ddl = append(ddl, schema.Provisioning(roles)...)
 
 	// Before any table DDL: a new column default may call auth.uid().
 	if newCfg.Auth != nil || usesAuthDefault(newCfg) {
@@ -358,7 +359,7 @@ func planUpdateStatements(oldCfg, newCfg *domain.Config, roles domain.Roles) []s
 
 	// Catch-up grants on any newly-added tables.
 	ddl = append(ddl, generateExistingObjectGrants(schemas, roles)...)
-	ddl = append(ddl, realtimeMaintainStatement)
+	ddl = append(ddl, schema.MaintainStatement)
 
 	return ddl
 }
@@ -502,10 +503,10 @@ func (m *Migrator) Harden(ctx context.Context, cfg *domain.Config) error {
 	}
 	// Best effort, so a busy table cannot crash-loop boot.
 	m.healStorageList(ctx)
-	stmts := append(generateJWTKeysTable(), realtimeProvisioning(m.roles)...)
+	stmts := append(generateJWTKeysTable(), schema.Provisioning(m.roles)...)
 	stmts = append(stmts, generatePrivilegeRevokes(m.roles)...)
 	stmts = append(stmts, generateSeedReadGrants(m.roles)...)
-	stmts = append(stmts, realtimeEnableRLS)
+	stmts = append(stmts, schema.EnableRLS)
 	if cfg != nil && cfg.Auth != nil {
 		stmts = append(stmts, authHealDDL...)
 	}
@@ -526,14 +527,14 @@ func (m *Migrator) Harden(ctx context.Context, cfg *domain.Config) error {
 
 // healRealtimeUnlogged converts pre-unlogged realtime state tables once; it never fails boot.
 func (m *Migrator) healRealtimeUnlogged(ctx context.Context) {
-	row, err := m.db.QueryRow(ctx, realtimeNeedsUnlogged)
+	row, err := m.db.QueryRow(ctx, schema.NeedsUnlogged)
 	if err != nil || row["need"] != true {
 		if err != nil {
 			m.logger.Warn("harden: realtime unlogged heal skipped, retrying next boot", "error", err)
 		}
 		return
 	}
-	if _, err := m.healTx(ctx, m.lockTimeout, m.healTimeout, realtimeSetUnlogged); err != nil {
+	if _, err := m.healTx(ctx, m.lockTimeout, m.healTimeout, schema.SetUnlogged); err != nil {
 		m.logger.Warn("harden: realtime unlogged heal skipped, retrying next boot", "error", err)
 	}
 }
@@ -739,8 +740,8 @@ func idempotentProvisioning(cfg *domain.Config, roles domain.Roles) []string {
 	var ddl []string
 	ddl = append(ddl, generateSchemaGrants(orderedSchemas(cfg), roles)...)
 	ddl = append(ddl, generateJWTKeysTable()...)
-	ddl = append(ddl, realtimeProvisioning(roles)...)
-	ddl = append(ddl, realtimeEnableRLS)
+	ddl = append(ddl, schema.Provisioning(roles)...)
+	ddl = append(ddl, schema.EnableRLS)
 	if cfg.Auth != nil {
 		ddl = append(ddl, generateAuthTables(cfg.Auth)...)
 		ddl = append(ddl, generateRLSFunctions()...)
