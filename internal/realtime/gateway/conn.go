@@ -203,19 +203,21 @@ func (c *Conn) writeLoop() {
 	}
 }
 
+// writeFailed flushes corked bytes first, so a close frame another goroutine wrote still goes out.
 func (c *Conn) writeFailed(err error) bool {
 	if err == nil {
 		return false
 	}
+	_ = c.cc.uncork()
 	c.setReason("error")
 	c.cancel()
 	return true
 }
 
-// batchBytes estimates a batch's wire size, allowing 14 header bytes per frame.
+// batchBytes estimates a batch's wire size, allowing 10 server header bytes per frame.
 func batchBytes(batch []outItem) (n int) {
 	for _, it := range batch {
-		n += len(it.data) + 14
+		n += len(it.data) + 10
 	}
 	return n
 }

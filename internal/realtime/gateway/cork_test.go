@@ -116,14 +116,6 @@ func TestCorkConnReportsSendError(t *testing.T) {
 	}
 }
 
-func TestNilCorkConnIsANoOp(t *testing.T) {
-	var cc *corkConn
-	cc.cork(10)
-	if err := cc.uncork(); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestCorkWriterHijackWrapsConn(t *testing.T) {
 	var got *corkWriter
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -169,14 +161,16 @@ func (c *countConn) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
-func TestWriteLoopSendsQueuedBatchInOneWrite(t *testing.T) {
-	const frames = 50
+// corkPair returns a server Conn behind a corkWriter, with frames queued but its writeLoop not started.
+func corkPair(t *testing.T, frames int) (*Conn, *websocket.Conn, context.Context) {
+	t.Helper()
 	ready := make(chan *Conn, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cw := &corkWriter{ResponseWriter: w}
 		ws, err := websocket.Accept(cw, r, nil)
 		if err != nil {
 			t.Error(err)
+			close(ready)
 			return
 		}
 		c := &Conn{ws: ws, cc: cw.cc, outWake: make(chan struct{}, 1), log: slog.New(slog.DiscardHandler)}
@@ -187,22 +181,25 @@ func TestWriteLoopSendsQueuedBatchInOneWrite(t *testing.T) {
 		ready <- c
 		<-c.ctx.Done()
 	}))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	t.Cleanup(cancel)
 	client, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = client.CloseNow() }()
+	t.Cleanup(func() { _ = client.CloseNow() })
 	c := <-ready
-	defer c.cancel()
-	counter := &countConn{Conn: c.cc.Conn}
-	c.cc.Conn = counter
-	c.wg.Add(1)
-	go c.writeLoop()
-	c.wakeWriter()
-	for i := range frames {
+	if c == nil {
+		t.FailNow()
+	}
+	t.Cleanup(c.cancel)
+	return c, client, ctx
+}
+
+func readFrames(t *testing.T, ctx context.Context, client *websocket.Conn, n int) {
+	t.Helper()
+	for i := range n {
 		_, data, err := client.Read(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -211,9 +208,55 @@ func TestWriteLoopSendsQueuedBatchInOneWrite(t *testing.T) {
 			t.Fatalf("frame %d = %q, want in-order delivery", i, data)
 		}
 	}
+}
+
+func TestWriteLoopSendsQueuedBatchInOneWrite(t *testing.T) {
+	const frames = 50
+	c, client, ctx := corkPair(t, frames)
+	counter := &countConn{Conn: c.cc.Conn}
+	c.cc.Conn = counter
+	c.wg.Add(1)
+	go c.writeLoop()
+	c.wakeWriter()
+	readFrames(t, ctx, client, frames)
 	counter.mu.Lock()
 	defer counter.mu.Unlock()
 	if counter.writes != 1 {
 		t.Fatalf("socket writes = %d, want the %d-frame batch in one write", counter.writes, frames)
+	}
+}
+
+func TestWriteLoopFlushesBatchBeforeQueuedClose(t *testing.T) {
+	c, client, ctx := corkPair(t, 3)
+	c.outQ = append(c.outQ, outItem{closing: true, closeCode: websocket.StatusPolicyViolation, closeText: "slow consumer"})
+	c.wg.Add(1)
+	go c.writeLoop()
+	c.wakeWriter()
+	readFrames(t, ctx, client, 3)
+	if _, _, err := client.Read(ctx); websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
+		t.Fatalf("read err = %v, want close 1008 after the batch", err)
+	}
+}
+
+func TestWriteLoopFlushesCloseWrittenWhileCorked(t *testing.T) {
+	c, client, ctx := corkPair(t, 1)
+	c.cc.cork(0)
+	go func() { _ = c.ws.Close(websocket.StatusPolicyViolation, "slow consumer") }()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		c.cc.mu.Lock()
+		n := len(c.cc.buf)
+		c.cc.mu.Unlock()
+		if n > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("close frame never reached the corked buffer")
+		}
+	}
+	c.wg.Add(1)
+	go c.writeLoop()
+	c.wakeWriter()
+	if _, _, err := client.Read(ctx); websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
+		t.Fatalf("read err = %v, want the corked close 1008 flushed", err)
 	}
 }

@@ -34,9 +34,6 @@ func (cc *corkConn) Write(p []byte) (int, error) {
 }
 
 func (cc *corkConn) cork(sizeHint int) {
-	if cc == nil {
-		return
-	}
 	cc.mu.Lock()
 	cc.corked = true
 	cc.buf = make([]byte, 0, min(sizeHint, corkFlushAt))
@@ -44,9 +41,6 @@ func (cc *corkConn) cork(sizeHint int) {
 }
 
 func (cc *corkConn) uncork() error {
-	if cc == nil {
-		return nil
-	}
 	cc.mu.Lock()
 	defer cc.mu.Unlock()
 	cc.corked = false
