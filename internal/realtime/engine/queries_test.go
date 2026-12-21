@@ -2,7 +2,12 @@ package engine
 
 import (
 	"context"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/instancez/instancez/internal/domain"
@@ -21,14 +26,13 @@ var engineQueries = map[string]string{
 	"sqlEnsurePartition": sqlEnsurePartition, "sqlInsertMessage": sqlInsertMessage, "sqlRecipients": sqlRecipients,
 }
 
-func queryName(sql string) (string, bool) {
-	for name, q := range engineQueries {
-		if q == sql {
-			return name, true
-		}
+var registeredSQL = func() map[string]bool {
+	m := make(map[string]bool, len(engineQueries))
+	for _, q := range engineQueries {
+		m[q] = true
 	}
-	return "", false
-}
+	return m
+}()
 
 func TestEngineQueriesAreDistinct(t *testing.T) {
 	seen := map[string]string{}
@@ -41,8 +45,49 @@ func TestEngineQueriesAreDistinct(t *testing.T) {
 		}
 		seen[q] = name
 	}
-	if len(engineQueries) != 29 {
-		t.Errorf("registry has %d queries, want 29", len(engineQueries))
+}
+
+func TestEveryDeclaredSQLConstIsRegistered(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	declared := map[string]bool{}
+	fset := token.NewFileSet()
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range f.Decls {
+			gd, ok := d.(*ast.GenDecl)
+			if !ok || (gd.Tok != token.CONST && gd.Tok != token.VAR) {
+				continue
+			}
+			for _, sp := range gd.Specs {
+				for _, id := range sp.(*ast.ValueSpec).Names {
+					if strings.HasPrefix(id.Name, "sql") {
+						declared[id.Name] = true
+					}
+				}
+			}
+		}
+	}
+	if len(declared) == 0 {
+		t.Fatal("found no sql constants")
+	}
+	for name := range declared {
+		if _, ok := engineQueries[name]; !ok {
+			t.Errorf("%s is declared but missing from engineQueries", name)
+		}
+	}
+	for name := range engineQueries {
+		if !declared[name] {
+			t.Errorf("%s is registered but no longer declared", name)
+		}
 	}
 }
 

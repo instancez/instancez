@@ -229,16 +229,15 @@ func sortedTables(n *rlsNeed, ident string) []tableKey {
 
 // warnRLSUnsupported logs a table whose primary key cannot be probed, at most once a minute per table.
 func (d *dispatcher) warnRLSUnsupported(tk tableKey) {
-	st := &d.st
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	if st.warned == nil {
-		st.warned = map[tableKey]time.Time{}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.warned == nil {
+		d.warned = map[tableKey]time.Time{}
 	}
 	now := d.d.Now()
-	if last, ok := st.warned[tk]; ok && now.Sub(last) < time.Minute {
+	if last, ok := d.warned[tk]; ok && now.Sub(last) < time.Minute {
 		return
 	}
-	st.warned[tk] = now
+	d.warned[tk] = now
 	d.d.Logger.Warn("realtime rls check skipped: unsupported primary key type", "table", tk.Table)
 }

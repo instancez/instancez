@@ -176,41 +176,8 @@ func (d *dEnv) conns() string {
 
 func (d *dEnv) tokenFor(sub string) string { return d.user(sub, nil) }
 
-type countingDB struct {
-	domain.Database
-	begins, stmts, batches, bindingQueries atomic.Int64
-}
-
-func (c *countingDB) Begin(ctx context.Context) (domain.Tx, error) {
-	tx, err := c.Database.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	c.begins.Add(1)
-	return &countingTx{Tx: tx, db: c}, nil
-}
-
-type countingTx struct {
-	domain.Tx
-	db *countingDB
-}
-
-func (t *countingTx) Query(ctx context.Context, q string, a ...any) ([]map[string]any, error) {
-	t.db.stmts.Add(1)
-	if q == sqlDispatchBindings {
-		t.db.bindingQueries.Add(1)
-	}
-	return t.Tx.Query(ctx, q, a...)
-}
-
-func (t *countingTx) QuerySessions(ctx context.Context, s []domain.SessionStmt, to time.Duration) ([][]map[string]any, error) {
-	t.db.stmts.Add(1)
-	t.db.batches.Add(1)
-	return t.Tx.QuerySessions(ctx, s, to)
-}
-
-func (d *dEnv) countingEngine(gw string) (*Engine, *countingDB) {
-	c := &countingDB{Database: d.req.Database}
+func (d *dEnv) countingEngine(gw string) (*Engine, *countDB) {
+	c := &countDB{Database: d.req.Database}
 	return d.eng(gw, domain.RequestDB{Database: c}), c
 }
 
@@ -236,8 +203,8 @@ func TestRLSBatchAllowDeny(t *testing.T) {
 	if got := d.conns(); got != "ca" {
 		t.Fatalf("only the owner may see the row, got %q", got)
 	}
-	if db.batches.Load() != 1 {
-		t.Fatalf("batches = %d", db.batches.Load())
+	if db.batches != 1 {
+		t.Fatalf("batches = %d", db.batches)
 	}
 	ev := d.events()[0]
 	if ev.data["type"] != "INSERT" || ev.data["record"].(map[string]any)["body"] != "b" {
@@ -268,8 +235,8 @@ func TestRLSServiceRoleSkip(t *testing.T) {
 	eng, db := d.countingEngine("gw1")
 	d.join(eng, "svc", "", testSK, tbl("msgs", nil))
 	d.dispatch(eng, ins1("msgs", 1, userA))
-	if d.conns() != "svc" || db.batches.Load() != 0 {
-		t.Fatalf("service role bypasses rls: conns=%q batches=%d", d.conns(), db.batches.Load())
+	if d.conns() != "svc" || db.batches != 0 {
+		t.Fatalf("service role bypasses rls: conns=%q batches=%d", d.conns(), db.batches)
 	}
 }
 
@@ -278,8 +245,8 @@ func TestRLSNoRLSTableSkip(t *testing.T) {
 	eng, db := d.countingEngine("gw1")
 	d.join(eng, "canon", "", testPK, tbl("plain", nil))
 	d.dispatch(eng, ins1("plain", 1, userA))
-	if d.conns() != "canon" || db.batches.Load() != 0 {
-		t.Fatalf("conns=%q batches=%d", d.conns(), db.batches.Load())
+	if d.conns() != "canon" || db.batches != 0 {
+		t.Fatalf("conns=%q batches=%d", d.conns(), db.batches)
 	}
 }
 
@@ -333,14 +300,14 @@ func TestBindingCacheGenHit(t *testing.T) {
 	d.dispatch(eng, ins1("plain", 1, userA))
 	d.dispatch(eng, ins1("plain", 2, userA))
 	d.dispatch(eng, ins1("plain", 3, userA))
-	if db.bindingQueries.Load() != 1 {
-		t.Fatalf("binding queries = %d, want 1", db.bindingQueries.Load())
+	if db.count(sqlDispatchBindings) != 1 {
+		t.Fatalf("binding queries = %d, want 1", db.count(sqlDispatchBindings))
 	}
 	d.join(eng, "c2", "", testPK, tbl("plain", nil))
 	d.reset()
 	d.dispatch(eng, ins1("plain", 4, userA))
-	if db.bindingQueries.Load() != 2 || d.conns() != "c1,c2" {
-		t.Fatalf("new binding must bump the gen: queries=%d conns=%q", db.bindingQueries.Load(), d.conns())
+	if db.count(sqlDispatchBindings) != 2 || d.conns() != "c1,c2" {
+		t.Fatalf("new binding must bump the gen: queries=%d conns=%q", db.count(sqlDispatchBindings), d.conns())
 	}
 }
 
@@ -352,8 +319,8 @@ func TestBindingCacheWildcardGen(t *testing.T) {
 	d.join(eng, "c2", "", testPK, bnd{"event": "*", "schema": "*"})
 	d.reset()
 	d.dispatch(eng, ins1("plain", 2, userA))
-	if d.conns() != "c1,c2" || db.bindingQueries.Load() != 2 {
-		t.Fatalf("wildcard join must invalidate: conns=%q queries=%d", d.conns(), db.bindingQueries.Load())
+	if d.conns() != "c1,c2" || db.count(sqlDispatchBindings) != 2 {
+		t.Fatalf("wildcard join must invalidate: conns=%q queries=%d", d.conns(), db.count(sqlDispatchBindings))
 	}
 }
 
@@ -390,13 +357,12 @@ func TestDispatchRoundTripCount(t *testing.T) {
 		d.join(eng, fmt.Sprintf("c%d", i), d.tokenFor(users[i%10]), testPK, tbl("msgs", nil))
 	}
 	rows, gens := d.write(ins1("msgs", 1, users[0]))
-	db.begins.Store(0)
-	db.stmts.Store(0)
+	db.reset()
 	eng.Dispatch(context.Background(), "", rows, gens)
-	if s := db.stmts.Load(); s > 3 {
+	if s := db.stmts(); s > 3 {
 		t.Fatalf("statements = %d, want <= 3", s)
 	}
-	if b := db.begins.Load(); b != 1 {
+	if b := db.begins; b != 1 {
 		t.Fatalf("begins = %d, want 1 shared tx", b)
 	}
 	if n := len(strings.Split(d.conns(), ",")); n != 10 {
@@ -578,13 +544,13 @@ func TestRegressionBindingCacheDoesNotOutliveToken(t *testing.T) {
 	eng := d.eng("gw1", d.req)
 	d.join(eng, "c1", "", testPK, tbl("plain", nil))
 	d.dispatch(eng, ins1("plain", 1, userA))
-	eng.disp.st.mu.Lock()
-	for _, en := range eng.disp.st.bindings {
+	eng.s.disp.mu.Lock()
+	for _, en := range eng.s.disp.bindings {
 		for _, s := range en.subs {
 			s.exp = time.Now().Add(-time.Second)
 		}
 	}
-	eng.disp.st.mu.Unlock()
+	eng.s.disp.mu.Unlock()
 	d.reset()
 	d.dispatch(eng, ins1("plain", 2, userA))
 	if len(d.events()) != 0 {

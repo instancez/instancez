@@ -103,7 +103,7 @@ func TestSweepSendsGroupedLeaves(t *testing.T) {
 	}
 	resetSender(env)
 	expireGateway(env, "gw2")
-	if n := eng.sw.sweep(context.Background(), ""); n != 3 {
+	if n := eng.s.sw.sweep(context.Background(), ""); n != 3 {
 		t.Fatalf("reaped %d", n)
 	}
 	d := sentDiffs(env, "http://gw1", "obs")
@@ -115,7 +115,7 @@ func TestSweepSendsGroupedLeaves(t *testing.T) {
 			t.Fatalf("leave k%d missing: %s", i, d[0])
 		}
 	}
-	eng.sw.sweep(context.Background(), "")
+	eng.s.sw.sweep(context.Background(), "")
 	if len(sentDiffs(env, "http://gw1", "obs")) != 1 {
 		t.Fatal("second sweep must not repeat leaves")
 	}
@@ -257,7 +257,7 @@ SELECT 'd' || g, $1, false, 'k' || g, 'r' || g, '{}' FROM generate_series(1, $2:
 	cdb := &countDB{Database: env.req.Database}
 	env.req = domain.RequestDB{Database: cdb}
 	eng = env.engine("gw1", nil)
-	if got := eng.sw.sweep(context.Background(), ""); got != n {
+	if got := eng.s.sw.sweep(context.Background(), ""); got != n {
 		t.Fatalf("reaped %d", got)
 	}
 	for _, o := range []string{"o1", "o2"} {
@@ -279,7 +279,7 @@ func TestRegressionDeletedPresenceViaCascadeLosesLeaves(t *testing.T) {
 	env := itSetup(t)
 	eng := trackedPair(t, env)
 	expireGateway(env, "gw2")
-	eng.sw.sweep(context.Background(), "")
+	eng.s.sw.sweep(context.Background(), "")
 	d := sentDiffs(env, "http://gw1", "obs")
 	if len(d) != 1 || metasOf(t, d[0], "leaves", "ada")[0]["n"] != float64(1) {
 		t.Fatalf("leave must carry the meta captured before deletion: %v", d)
@@ -293,7 +293,7 @@ func TestGroupLeavesOneDiffPerTopic(t *testing.T) {
 		{Topic: "a", Private: true, Conn: "3", Presence: &PresenceRow{Key: "k", PhxRef: "r3", Meta: json.RawMessage(`{}`)}},
 		{Topic: "b", Conn: "4"},
 	})
-	if len(got) != 2 || len(got[TopicKey{"a", false}]) == 0 || len(got[TopicKey{"a", true}]) == 0 {
+	if len(got) != 2 || len(got[topicKey{"a", false}]) == 0 || len(got[topicKey{"a", true}]) == 0 {
 		t.Fatalf("groups %v", got)
 	}
 	if len(groupLeaves(nil)) != 0 {
@@ -313,7 +313,7 @@ SELECT 'd' || g, $1, false, '1', 'dead', 'b1', '2.0.0', 'anon', true, 'k' || g F
 		env.exec(`INSERT INTO realtime.presence (conn_id, topic, private, key, phx_ref, meta)
 SELECT 'd' || g, $1, false, 'k' || g, 'r' || g, '{}' FROM generate_series(1, 5000) g`, roomTopic)
 		b.StartTimer()
-		eng.sw.sweep(context.Background(), "")
+		eng.s.sw.sweep(context.Background(), "")
 	}
 }
 
@@ -326,7 +326,7 @@ func TestRegressionSweepCapsTopicLocksPerBatch(t *testing.T) {
 SELECT 'd' || g, 'realtime:t' || g, false, '1', 'dead', 'b1', '2.0.0', 'anon' FROM generate_series(1, $1::int) g`, n)
 	total := 0
 	for i := 0; i < 20 && env.count(`SELECT count(*) AS n FROM realtime.subscriptions`) > 0; i++ {
-		total += eng.sw.sweep(context.Background(), "")
+		total += eng.s.sw.sweep(context.Background(), "")
 	}
 	if total != n || len(lk.sizes) < n/reapMaxTopics {
 		t.Fatalf("reaped %d in %d batches", total, len(lk.sizes))

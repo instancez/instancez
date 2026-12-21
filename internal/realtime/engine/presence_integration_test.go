@@ -23,11 +23,12 @@ import (
 
 type countDB struct {
 	domain.Database
-	mu     sync.Mutex
-	sqls   []string
-	begins int
-	before func(sql string)
-	after  func(sql string)
+	mu      sync.Mutex
+	sqls    []string
+	begins  int
+	batches int
+	before  func(sql string)
+	after   func(sql string)
 }
 
 type countTx struct {
@@ -51,8 +52,14 @@ func (c *countDB) note(sql string) {
 
 func (c *countDB) reset() {
 	c.mu.Lock()
-	c.sqls, c.begins = nil, 0
+	c.sqls, c.begins, c.batches = nil, 0, 0
 	c.mu.Unlock()
+}
+
+func (c *countDB) stmts() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.sqls) + c.batches
 }
 
 func (c *countDB) count(sql string) int {
@@ -77,6 +84,13 @@ func (t *countTx) Query(ctx context.Context, sql string, args ...any) ([]map[str
 		t.c.after(sql)
 	}
 	return rows, err
+}
+
+func (t *countTx) QuerySessions(ctx context.Context, s []domain.SessionStmt, to time.Duration) ([][]map[string]any, error) {
+	t.c.mu.Lock()
+	t.c.batches++
+	t.c.mu.Unlock()
+	return t.Tx.QuerySessions(ctx, s, to)
 }
 
 func (t *countTx) QueryRow(ctx context.Context, sql string, args ...any) (map[string]any, error) {

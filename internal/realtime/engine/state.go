@@ -13,14 +13,14 @@ import (
 	"github.com/instancez/instancez/internal/realtime"
 )
 
-type TopicKey struct {
+type topicKey struct {
 	Topic   string
 	Private bool
 }
 
 var serviceSession = domain.Session{Role: domain.JWTRoleService, IsAuthenticated: true}
 
-func lockKey(k TopicKey) string {
+func lockKey(k topicKey) string {
 	return strconv.FormatBool(k.Private) + ":" + k.Topic
 }
 
@@ -29,7 +29,7 @@ type gateway struct {
 	Hosts   []string
 }
 
-func liveGateways(ctx context.Context, tx domain.Tx, keys []TopicKey) (map[TopicKey][]gateway, error) {
+func liveGateways(ctx context.Context, tx domain.Tx, keys []topicKey) (map[topicKey][]gateway, error) {
 	topics := make([]string, len(keys))
 	priv := make([]bool, len(keys))
 	for i, k := range keys {
@@ -55,10 +55,10 @@ type liveRow struct {
 	URL       string `json:"url"`
 }
 
-func groupGateways(rows []liveRow) map[TopicKey][]gateway {
-	out := map[TopicKey][]gateway{}
+func groupGateways(rows []liveRow) map[topicKey][]gateway {
+	out := map[topicKey][]gateway{}
 	for _, r := range rows {
-		k := TopicKey{Topic: r.Topic, Private: r.Private}
+		k := topicKey{Topic: r.Topic, Private: r.Private}
 		if i := slices.IndexFunc(out[k], func(g gateway) bool { return g.ID == r.GatewayID }); i >= 0 {
 			out[k][i].Hosts = append(out[k][i].Hosts, r.Host)
 			continue
@@ -76,13 +76,13 @@ func fanoutMode(gateways int) string {
 }
 
 type fanoutChange struct {
-	key  TopicKey
+	key  topicKey
 	mode string
 	gws  []gateway
 }
 
 // diffFanout lists topics whose gateway count crossed between one and several.
-func diffFanout(prev, cur map[TopicKey][]gateway, keys []TopicKey) []fanoutChange {
+func diffFanout(prev, cur map[topicKey][]gateway, keys []topicKey) []fanoutChange {
 	var out []fanoutChange
 	for _, k := range keys {
 		p, c := len(prev[k]), len(cur[k])
@@ -208,7 +208,7 @@ func integer(v any) (int64, bool) {
 	return 0, false
 }
 
-func topicsOf(keys []TopicKey) []string {
+func topicsOf(keys []topicKey) []string {
 	out := make([]string, len(keys))
 	for i, k := range keys {
 		out[i] = k.Topic

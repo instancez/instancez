@@ -46,9 +46,9 @@ func TestPersistTTLParse(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			ttl, set, err := ParsePersist(json.RawMessage(c.meta))
+			ttl, set, err := parsePersist(json.RawMessage(c.meta))
 			if (err != nil) != c.bad || (!c.bad && (ttl != c.ttl || set != c.set)) {
-				t.Fatalf("ParsePersist(%s) = %d, %v, %v", c.meta, ttl, set, err)
+				t.Fatalf("parsePersist(%s) = %d, %v, %v", c.meta, ttl, set, err)
 			}
 			if c.bad && !errors.Is(err, ErrInvalidTTL) {
 				t.Fatalf("err = %v, want ErrInvalidTTL", err)
@@ -398,11 +398,11 @@ func TestPersistBinary(t *testing.T) {
 func TestBroadcastRESTSenderNilOrReadOnlyDenied(t *testing.T) {
 	f := newBcFix(t, true)
 	ctx := withHost(context.Background(), "h")
-	if _, ack, err := broadcastOne(f.e.disp, ctx, nil, "room", true, "x", json.RawMessage(`1`), nil, 0); err != nil || ack != "unauthorized" {
-		t.Fatalf("nil sender: ack=%q err=%v", ack, err)
-	}
-	if _, ack, err := broadcastOne(f.e.disp, ctx, &Sub{}, "room", true, "x", json.RawMessage(`1`), nil, 0); err != nil || ack != "unauthorized" {
-		t.Fatalf("read-only sender: ack=%q err=%v", ack, err)
+	for name, from := range map[string]*Sub{"nil sender": nil, "read-only sender": {}} {
+		res, err := f.e.s.disp.broadcastMany(ctx, []send{{From: from, RESTSend: RESTSend{Topic: "room", Private: true, Event: "x", Data: json.RawMessage(`1`)}}})
+		if err != nil || res[0].AckErr != "unauthorized" {
+			t.Fatalf("%s: res=%v err=%v", name, res, err)
+		}
 	}
 }
 
@@ -410,9 +410,9 @@ func TestBroadcastRESTRoutesEverythingThroughSender(t *testing.T) {
 	f := newBcFix(t, true)
 	ctx := withHost(context.Background(), "h")
 	from := &Sub{CanWrite: true, CanPersist: true, Private: true}
-	id, ack, err := broadcastOne(f.e.disp, ctx, from, "room", true, "x", json.RawMessage(`{"a":1}`), nil, 30)
-	if err != nil || ack != "" || id != f.insertID {
-		t.Fatalf("id=%q ack=%q err=%v", id, ack, err)
+	res, err := f.e.s.disp.broadcastMany(ctx, []send{{From: from, RESTSend: RESTSend{Topic: "room", Private: true, Event: "x", Data: json.RawMessage(`{"a":1}`), TTL: 30}}})
+	if err != nil || res[0].AckErr != "" || res[0].ID != f.insertID {
+		t.Fatalf("res=%v err=%v", res, err)
 	}
 	if len(f.remote("http://gw1")) != 1 || len(f.remote("http://gw2")) != 1 {
 		t.Fatal("REST send must reach both gateways via the sender")
@@ -423,7 +423,7 @@ func TestBroadcastRESTDBErrorReturned(t *testing.T) {
 	f := newBcFix(t, true)
 	f.recipErr = errors.New("down")
 	from := &Sub{CanWrite: true}
-	if _, _, err := broadcastOne(f.e.disp, context.Background(), from, "room", true, "x", json.RawMessage(`1`), nil, 0); err == nil {
+	if _, err := f.e.s.disp.broadcastMany(context.Background(), []send{{From: from, RESTSend: RESTSend{Topic: "room", Private: true, Event: "x", Data: json.RawMessage(`1`)}}}); err == nil {
 		t.Fatal("want error")
 	}
 }
@@ -558,8 +558,9 @@ func TestBroadcastRejectsInvalidJSON(t *testing.T) {
 	f := newBcFix(t, true)
 	from := &Sub{CanWrite: true}
 	for _, bad := range []string{`{"a":`, `NaN`, `1 2`} {
-		if _, ack, err := broadcastOne(f.e.disp, context.Background(), from, "room", true, "x", json.RawMessage(bad), nil, 0); err != nil || ack != "invalid_payload" {
-			t.Fatalf("%s: ack=%q err=%v", bad, ack, err)
+		res, err := f.e.s.disp.broadcastMany(context.Background(), []send{{From: from, RESTSend: RESTSend{Topic: "room", Private: true, Event: "x", Data: json.RawMessage(bad)}}})
+		if err != nil || res[0].AckErr != "invalid_payload" {
+			t.Fatalf("%s: res=%v err=%v", bad, res, err)
 		}
 	}
 	if len(f.recipArg) != 0 {
@@ -591,13 +592,13 @@ func TestBroadcastManyOneRecipientsQueryAndVerbatim(t *testing.T) {
 	ok := &Sub{CanWrite: true, CanPersist: true, Self: true, Private: true}
 	denied := &Sub{CanWrite: false}
 	sends := []send{
-		{From: ok, Topic: "room", Private: true, Event: "a", Data: json.RawMessage(`{ "x" : 1 }`)},
-		{From: ok, Topic: "room", Private: true, Event: "b", Bin: []byte{1, 2}},
-		{From: denied, Topic: "room", Private: true, Event: "c", Data: json.RawMessage(`{}`)},
-		{From: ok, Topic: "room", Private: true, Event: "", Data: json.RawMessage(`{}`)},
-		{From: ok, Topic: "room", Private: true, Event: "p", Data: json.RawMessage(`{}`), TTL: 60},
+		{From: ok, RESTSend: RESTSend{Topic: "room", Private: true, Event: "a", Data: json.RawMessage(`{ "x" : 1 }`)}},
+		{From: ok, RESTSend: RESTSend{Topic: "room", Private: true, Event: "b", Bin: []byte{1, 2}}},
+		{From: denied, RESTSend: RESTSend{Topic: "room", Private: true, Event: "c", Data: json.RawMessage(`{}`)}},
+		{From: ok, RESTSend: RESTSend{Topic: "room", Private: true, Event: "", Data: json.RawMessage(`{}`)}},
+		{From: ok, RESTSend: RESTSend{Topic: "room", Private: true, Event: "p", Data: json.RawMessage(`{}`), TTL: 60}},
 	}
-	res, err := f.e.disp.broadcastMany(context.Background(), sends)
+	res, err := f.e.s.disp.broadcastMany(context.Background(), sends)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -625,11 +626,11 @@ func TestBroadcastManyOneRecipientsQueryAndVerbatim(t *testing.T) {
 
 func TestBroadcastManyAllRejectedSkipsRecipients(t *testing.T) {
 	f := newBcFix(t, true)
-	res, err := f.e.disp.broadcastMany(context.Background(), []send{{From: &Sub{}, Topic: "room", Event: "a", Data: json.RawMessage(`{}`)}})
+	res, err := f.e.s.disp.broadcastMany(context.Background(), []send{{From: &Sub{}, RESTSend: RESTSend{Topic: "room", Event: "a", Data: json.RawMessage(`{}`)}}})
 	if err != nil || res[0].AckErr != "unauthorized" || len(f.recipArg) != 0 {
 		t.Fatalf("res %v err %v recip %d", res, err, len(f.recipArg))
 	}
-	if res, err := f.e.disp.broadcastMany(context.Background(), nil); err != nil || len(res) != 0 {
+	if res, err := f.e.s.disp.broadcastMany(context.Background(), nil); err != nil || len(res) != 0 {
 		t.Fatalf("empty: %v %v", res, err)
 	}
 }
@@ -637,13 +638,8 @@ func TestBroadcastManyAllRejectedSkipsRecipients(t *testing.T) {
 func TestBroadcastManyRecipientsErrorSurfaces(t *testing.T) {
 	f := newBcFix(t, false)
 	f.recipErr = errors.New("db down")
-	_, err := f.e.disp.broadcastMany(context.Background(), []send{{From: &Sub{CanWrite: true}, Topic: "room", Event: "a", Data: json.RawMessage(`{}`)}})
+	_, err := f.e.s.disp.broadcastMany(context.Background(), []send{{From: &Sub{CanWrite: true}, RESTSend: RESTSend{Topic: "room", Event: "a", Data: json.RawMessage(`{}`)}}})
 	if err == nil {
 		t.Fatal("want error")
 	}
-}
-
-func broadcastOne(d *dispatcher, ctx context.Context, from *Sub, topic string, private bool, event string, data json.RawMessage, bin []byte, persistTTL int) (string, string, error) {
-	id, ack, _, err := d.broadcast(ctx, "", from, topic, private, event, data, bin, persistTTL)
-	return id, ack, err
 }

@@ -19,38 +19,38 @@ type RESTSend struct {
 	TTL     int
 }
 
-func (e *sessions) broadcastREST(ctx context.Context, host string, sess domain.Session, exp *time.Time, msgs []RESTSend) ([]SendResult, error) {
+func (s *sessions) broadcastREST(ctx context.Context, host string, sess domain.Session, exp *time.Time, msgs []RESTSend) ([]SendResult, error) {
 	ctx = withHost(ctx, host)
-	subs := make(map[TopicKey]*Sub, len(msgs))
+	subs := make(map[topicKey]*Sub, len(msgs))
 	sends := make([]send, len(msgs))
 	for i, m := range msgs {
-		k := TopicKey{Topic: m.Topic, Private: m.Private}
-		s, ok := subs[k]
+		k := topicKey{Topic: m.Topic, Private: m.Private}
+		sub, ok := subs[k]
 		if !ok {
-			s = &Sub{
+			sub = &Sub{
 				Topic: topicPrefix + m.Topic, SubTopic: m.Topic, Private: m.Private, Self: true,
 				Session: sess, TokenExp: exp, CanWrite: true,
 			}
 			if m.Private {
-				_, w, err := e.authorizeTopic(ctx, *s, nil, []string{"broadcast", "persistence"})
+				_, w, err := s.authorizeTopic(ctx, *sub, nil, []string{"broadcast", "persistence"})
 				if err != nil {
 					return nil, err
 				}
-				s.CanWrite, s.CanPersist = w[0], w[1]
+				sub.CanWrite, sub.CanPersist = w[0], w[1]
 			}
-			subs[k] = s
+			subs[k] = sub
 		}
-		sends[i] = send{From: s, Topic: m.Topic, Private: m.Private, Event: m.Event, Data: m.Data, Bin: m.Bin, TTL: m.TTL}
+		sends[i] = send{From: sub, RESTSend: m}
 	}
-	return e.disp.broadcastMany(ctx, sends)
+	return s.disp.broadcastMany(ctx, sends)
 }
 
 // ErrUnauthorized is a missing, invalid or expired REST credential.
 var ErrUnauthorized = errors.New("unauthorized")
 
 // authenticateREST: a bearer overrides the apikey and never falls back to anon.
-func (e *sessions) authenticateREST(ctx context.Context, apikey, bearer string) (domain.Session, *time.Time, error) {
-	id, err := e.identify(ctx, apikey, bearer)
+func (s *sessions) authenticateREST(ctx context.Context, apikey, bearer string) (domain.Session, *time.Time, error) {
+	id, err := s.identify(ctx, apikey, bearer)
 	var af *authFailure
 	if errors.As(err, &af) {
 		return domain.Session{}, nil, ErrUnauthorized

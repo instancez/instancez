@@ -64,7 +64,7 @@ func replayInt(raw json.RawMessage, def int64) (n int64, set bool, err error) {
 	return n, true, nil
 }
 
-func (e *sessions) joinReplay(ctx context.Context, tx domain.Tx, j *Join) error {
+func (s *sessions) joinReplay(ctx context.Context, tx domain.Tx, j *Join) error {
 	if r := bytes.TrimSpace(j.Cfg.Broadcast.Replay); len(r) == 0 || string(r) == "null" {
 		return nil
 	}
@@ -82,18 +82,18 @@ func (e *sessions) joinReplay(ctx context.Context, tx domain.Tx, j *Join) error 
 	if !j.Grant.Read {
 		return fail("Unauthorized: You do not have permissions to read from this Channel topic: "+j.Sub.SubTopic, true)
 	}
-	if since > e.d.Now().Add(replayFutureSlack).UnixMilli() {
+	if since > s.d.Now().Add(replayFutureSlack).UnixMilli() {
 		return nil
 	}
 	rows, err := tx.Query(ctx, sqlReplay, j.Sub.SubTopic, since, limit)
 	if err != nil {
-		e.d.Logger.Warn("realtime replay failed", "host", hostOf(ctx), "topic", j.Sub.Topic, "err", err)
+		s.d.Logger.Warn("realtime replay failed", "host", hostOf(ctx), "topic", j.Sub.Topic, "err", err)
 		return fail("UnableToReplayMessages: Realtime was unable to replay messages", false)
 	}
 	for _, r := range rows {
 		m, ok := replayMessage(r)
 		if !ok {
-			e.d.Logger.Warn("realtime replay row is unusable", "host", hostOf(ctx), "id", str(r["id"]))
+			s.d.Logger.Warn("realtime replay row is unusable", "host", hostOf(ctx), "id", str(r["id"]))
 			continue
 		}
 		rm := m.routed(nil)

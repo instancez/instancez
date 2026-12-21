@@ -50,8 +50,6 @@ func (d *dEnv) bcSend(eng *Engine, gw, conn, topic string, payload any) realtime
 	return mustEvent(d.t, eng, gw, conn, "broadcast", "realtime:"+topic, "1", payload, testPK)
 }
 
-func bp(event string, payload any, meta any) map[string]any { return bcast(event, payload, meta) }
-
 func (d *dEnv) delivered(url string) []realtime.Outbound {
 	d.sender.mu.Lock()
 	defer d.sender.mu.Unlock()
@@ -79,7 +77,7 @@ func TestServePathWriteDenied(t *testing.T) {
 	eng := d.eng("gw1", d.req)
 	d.bcJoin(eng, "gw1", "tx", "room", true, map[string]any{"ack": true})
 	d.bcJoin(eng, "gw2", "rx", "room", true, nil)
-	res := d.bcSend(eng, "gw1", "tx", "room", bp("e", 1, nil))
+	res := d.bcSend(eng, "gw1", "tx", "room", bcast("e", 1, nil))
 	if got := ackErr(t, res); got != "unauthorized" {
 		t.Fatalf("ack = %q", got)
 	}
@@ -94,7 +92,7 @@ func TestServePathDeliversAcrossGateways(t *testing.T) {
 	d.bcJoin(eng, "gw1", "tx", "room", true, map[string]any{"ack": true})
 	d.bcJoin(eng, "gw1", "local", "room", true, nil)
 	d.bcJoin(eng, "gw2", "rx", "room", true, nil)
-	res := d.bcSend(eng, "gw1", "tx", "room", bp("e", map[string]any{"k": " v "}, nil))
+	res := d.bcSend(eng, "gw1", "tx", "room", bcast("e", map[string]any{"k": " v "}, nil))
 	if status, _ := replyOf(t, res); status != "ok" {
 		t.Fatalf("ack %s", status)
 	}
@@ -111,7 +109,7 @@ func TestPersistedStoredWithMetaAndTTL(t *testing.T) {
 	eng := d.eng("gw1", d.req)
 	d.bcJoin(eng, "gw1", "tx", "room", true, map[string]any{"ack": true})
 	d.bcJoin(eng, "gw2", "rx", "room", true, nil)
-	res := d.bcSend(eng, "gw1", "tx", "room", bp("e", map[string]any{"a": 1}, map[string]any{"persist": map[string]any{"ttl": 90}}))
+	res := d.bcSend(eng, "gw1", "tx", "room", bcast("e", map[string]any{"a": 1}, map[string]any{"persist": map[string]any{"ttl": 90}}))
 	if status, _ := replyOf(t, res); status != "ok" {
 		t.Fatalf("ack %s", status)
 	}
@@ -137,7 +135,7 @@ func TestPersistedBinaryAndNullPayload(t *testing.T) {
 	} else if status, _ := replyOf(t, res); status != "ok" {
 		t.Fatalf("binary ack %s", status)
 	}
-	d.bcSend(eng, "gw1", "tx", "room", bp("n", nil, map[string]any{"persist": true}))
+	d.bcSend(eng, "gw1", "tx", "room", bcast("n", nil, map[string]any{"persist": true}))
 	bin := d.rows(`SELECT encode(binary_payload, 'hex') AS h FROM realtime.messages WHERE event = 'b'`)
 	nul := d.rows(`SELECT payload::text AS p FROM realtime.messages WHERE event = 'n'`)
 	if len(bin) != 1 || bin[0]["h"] != "00ff07" || len(nul) != 1 || nul[0]["p"] != "null" {
@@ -150,7 +148,7 @@ func TestPersistPublicDeliveredNotStoredIT(t *testing.T) {
 	eng := d.eng("gw1", d.req)
 	d.bcJoin(eng, "gw1", "tx", "pub", false, map[string]any{"ack": true})
 	d.bcJoin(eng, "gw2", "rx", "pub", false, nil)
-	res := d.bcSend(eng, "gw1", "tx", "pub", bp("e", 1, map[string]any{"persist": true}))
+	res := d.bcSend(eng, "gw1", "tx", "pub", bcast("e", 1, map[string]any{"persist": true}))
 	if got := ackErr(t, res); got != "persistence_unauthorized" {
 		t.Fatalf("ack = %q", got)
 	}
@@ -164,7 +162,7 @@ func TestPersistWithoutPersistencePolicyIT(t *testing.T) {
 	eng := d.eng("gw1", d.req)
 	d.bcJoin(eng, "gw1", "tx", "room", true, map[string]any{"ack": true})
 	d.bcJoin(eng, "gw2", "rx", "room", true, nil)
-	res := d.bcSend(eng, "gw1", "tx", "room", bp("e", 1, map[string]any{"persist": true}))
+	res := d.bcSend(eng, "gw1", "tx", "room", bcast("e", 1, map[string]any{"persist": true}))
 	if got := ackErr(t, res); got != "persistence_unauthorized" {
 		t.Fatalf("ack = %q", got)
 	}
@@ -184,7 +182,7 @@ func TestPersistedInsertCreatesMissingPartition(t *testing.T) {
 	if n := d.count(`SELECT count(*) AS n FROM pg_inherits WHERE inhparent = 'realtime.messages'::regclass`); n != 0 {
 		t.Fatalf("partitions left: %d", n)
 	}
-	res := d.bcSend(eng, "gw1", "tx", "room", bp("e", 1, map[string]any{"persist": true}))
+	res := d.bcSend(eng, "gw1", "tx", "room", bcast("e", 1, map[string]any{"persist": true}))
 	if status, _ := replyOf(t, res); status != "ok" || len(d.storedRows()) != 1 {
 		t.Fatalf("status=%s rows=%d (partition messages_%s)", status, len(d.storedRows()), today)
 	}
@@ -195,7 +193,7 @@ func TestSkipBroadcastNotRedelivered(t *testing.T) {
 	eng := d.eng("gw1", d.req)
 	d.bcJoin(eng, "gw1", "tx", "room", true, map[string]any{"ack": true})
 	d.bcJoin(eng, "gw2", "rx", "room", true, nil)
-	d.bcSend(eng, "gw1", "tx", "room", bp("e", 1, map[string]any{"persist": true}))
+	d.bcSend(eng, "gw1", "tx", "room", bcast("e", 1, map[string]any{"persist": true}))
 	rows, _ := d.write(`INSERT INTO realtime.messages (topic, extension, payload, event, private, skip_broadcast) VALUES ('room', 'broadcast', '1', 'e', true, true)`)
 	for _, r := range rows {
 		if r.Kind == 'B' {
@@ -213,7 +211,7 @@ func TestRegressionPersistedNotDoubleDelivered(t *testing.T) {
 	eng := d.eng("gw1", d.req)
 	d.bcJoin(eng, "gw1", "tx", "room", true, map[string]any{"ack": true, "self": true})
 	d.bcJoin(eng, "gw2", "rx", "room", true, nil)
-	res := d.bcSend(eng, "gw1", "tx", "room", bp("e", 1, map[string]any{"persist": true}))
+	res := d.bcSend(eng, "gw1", "tx", "room", bcast("e", 1, map[string]any{"persist": true}))
 	if len(broadcastsTo(res)) != 1 || len(d.delivered("http://gw2")) != 1 {
 		t.Fatalf("local=%d remote=%d, want 1 each", len(broadcastsTo(res)), len(d.delivered("http://gw2")))
 	}
@@ -225,7 +223,7 @@ func TestSelfExcludedUnlessSelf(t *testing.T) {
 		eng := d.eng("gw1", d.req)
 		d.bcJoin(eng, "gw1", "tx", "room", true, map[string]any{"self": self})
 		d.bcJoin(eng, "gw2", "rx", "room", true, nil)
-		res := d.bcSend(eng, "gw1", "tx", "room", bp("e", 1, nil))
+		res := d.bcSend(eng, "gw1", "tx", "room", bcast("e", 1, nil))
 		if got := len(broadcastsTo(res)) == 1; got != self {
 			t.Fatalf("self=%v delivered to sender=%v", self, got)
 		}
@@ -244,7 +242,7 @@ func TestRecipientQueryFilters(t *testing.T) {
 	d.exec(`UPDATE realtime.gateways SET lease_expires = now() - interval '1 minute' WHERE id = 'gw3'`)
 	d.exec(`INSERT INTO realtime.subscriptions (conn_id, topic, private, join_ref, gateway_id, boot, vsn, role, token_exp)
   VALUES ('expired', 'realtime:room', true, '1', 'gw2', 'b1', '2.0.0', 'authenticated', now() - interval '1 second')`)
-	d.bcSend(eng, "gw1", "tx", "room", bp("e", 1, nil))
+	d.bcSend(eng, "gw1", "tx", "room", bcast("e", 1, nil))
 	var conns []string
 	for _, m := range d.delivered("http://gw2") {
 		for _, r := range m.To {
@@ -382,7 +380,7 @@ func BenchmarkPersistedSend(b *testing.B) {
 	eng := d.eng("gw1", d.req)
 	d.bcJoin(eng, "gw1", "tx", "room", true, map[string]any{"ack": true})
 	d.bcJoin(eng, "gw2", "rx", "room", true, nil)
-	frame := bp("e", map[string]any{"k": "v"}, map[string]any{"persist": true})
+	frame := bcast("e", map[string]any{"k": "v"}, map[string]any{"persist": true})
 	var lat []time.Duration
 	b.ResetTimer()
 	for b.Loop() {

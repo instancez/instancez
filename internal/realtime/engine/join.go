@@ -110,29 +110,29 @@ type joinOutcome struct {
 	changes    []fanoutChange
 }
 
-func (e *sessions) join(ctx context.Context, ev realtime.Event) (realtime.Result, error) {
+func (s *sessions) join(ctx context.Context, ev realtime.Event) (realtime.Result, error) {
 	c := chanOf(ev)
-	res, err := e.doJoin(ctx, ev, c)
+	res, err := s.doJoin(ctx, ev, c)
 	var jf *joinFailure
 	switch {
 	case errors.As(err, &jf):
-		e.d.Metrics.Inc("instancez_realtime_joins_total", jf.metric)
-		e.d.Logger.Warn("join denied", "host", ev.Host, "conn_id", ev.Conn, "topic", c.topic, "reason", jf.metric)
+		s.d.Metrics.Inc("instancez_realtime_joins_total", jf.metric)
+		s.d.Logger.Warn("join denied", "host", ev.Host, "conn_id", ev.Conn, "topic", c.topic, "reason", jf.metric)
 		msgs := []realtime.Outbound{replyError(c, jf.reason)}
 		if jf.permanent {
 			msgs = append(msgs, closeMsg(c))
 		}
 		return realtime.Result{Messages: msgs}, nil
 	case err != nil:
-		e.d.Metrics.Inc("instancez_realtime_joins_total", "error")
+		s.d.Metrics.Inc("instancez_realtime_joins_total", "error")
 		return realtime.Result{}, err
 	}
-	e.d.Metrics.Inc("instancez_realtime_joins_total", "ok")
-	e.d.Logger.Info("join ok", "host", ev.Host, "conn_id", ev.Conn, "topic", c.topic)
+	s.d.Metrics.Inc("instancez_realtime_joins_total", "ok")
+	s.d.Logger.Info("join ok", "host", ev.Host, "conn_id", ev.Conn, "topic", c.topic)
 	return res, nil
 }
 
-func (e *sessions) doJoin(ctx context.Context, ev realtime.Event, c chanID) (realtime.Result, error) {
+func (s *sessions) doJoin(ctx context.Context, ev realtime.Event, c chanID) (realtime.Result, error) {
 	f := ev.Frame
 	if r := validateTopic(f.Topic); r != "" {
 		return realtime.Result{}, &joinFailure{reason: r, permanent: true, metric: "invalid"}
@@ -143,11 +143,11 @@ func (e *sessions) doJoin(ctx context.Context, ev realtime.Event, c chanID) (rea
 			return realtime.Result{}, &joinFailure{reason: "InvalidJoinPayload: malformed join payload", permanent: true, metric: "invalid"}
 		}
 	}
-	id, err := e.identify(ctx, ev.APIKey, p.AccessToken)
+	id, err := s.identify(ctx, ev.APIKey, p.AccessToken)
 	if err != nil {
 		return realtime.Result{}, authToJoinFailure(err)
 	}
-	if !p.Config.Private && !e.realtimeConfig().PublicChannelsEnabled() {
+	if !p.Config.Private && !s.realtimeConfig().PublicChannelsEnabled() {
 		return realtime.Result{}, &joinFailure{reason: "PrivateOnly: This project only allows private channels", permanent: true, metric: "unauthorized"}
 	}
 	sub := Sub{
@@ -171,11 +171,11 @@ func (e *sessions) doJoin(ctx context.Context, ev realtime.Event, c chanID) (rea
 	}
 	p.Config.Presence.Key = mustJSON(key)
 
-	lim := e.limits()
+	lim := s.limits()
 	caps := publicCaps
 	// ponytail: authorize runs before the cap check, so an over-cap private join costs one RLS authorize.
 	if sub.Private {
-		if caps, err = e.authorizeChannel(ctx, sub, p.Config.Presence.Enabled); err != nil {
+		if caps, err = s.authorizeChannel(ctx, sub, p.Config.Presence.Enabled); err != nil {
 			return realtime.Result{}, err
 		}
 		if !caps.canJoin() {
@@ -187,20 +187,20 @@ func (e *sessions) doJoin(ctx context.Context, ev realtime.Event, c chanID) (rea
 		}
 	}
 
-	bp, err := e.disp.planBindings(p.Config)
+	bp, err := s.disp.planBindings(p.Config)
 	if err != nil {
 		return realtime.Result{}, err
 	}
 	var out joinOutcome
-	err = e.withTx(ctx, serviceSession, func(tx domain.Tx) error {
+	err = s.withTx(ctx, serviceSession, func(tx domain.Tx) error {
 		var ierr error
-		out, ierr = e.joinTx(ctx, tx, ev, sub, p, id, caps, lim, bp)
+		out, ierr = s.joinTx(ctx, tx, ev, sub, p, id, caps, lim, bp)
 		return ierr
 	})
 	if err != nil {
 		return realtime.Result{}, err
 	}
-	e.r.sendFanout(ctx, ev.Gateway.ID, out.changes)
+	s.r.sendFanout(ctx, ev.Gateway.ID, out.changes)
 
 	j := out.join
 	var msgs []realtime.Outbound
@@ -214,7 +214,7 @@ func (e *sessions) doJoin(ctx context.Context, ev realtime.Event, c chanID) (rea
 		}
 		msgs = append(msgs, m)
 	}
-	msgs = append(msgs, e.r.deliverFrom(ctx, ev.Gateway.ID, out.leaveOut)...)
+	msgs = append(msgs, s.r.deliverFrom(ctx, ev.Gateway.ID, out.leaveOut)...)
 	chans := []realtime.ChannelOp{{Op: "set", Conn: c.conn, Topic: c.topic, JoinRef: c.joinRef, Grant: j.Grant}}
 	chans = append(chans, callerFanoutOps(ev.Gateway.ID, out.changes)...)
 	return realtime.Result{Messages: msgs, Channels: chans}, nil
@@ -265,10 +265,10 @@ type joinRow struct {
 	State []PresenceRow `json:"state"`
 }
 
-func (e *sessions) joinTx(ctx context.Context, tx domain.Tx, ev realtime.Event, sub Sub, p joinPayload, id identity, caps channelCaps, lim realtime.Limits, bp bindingsPlan) (joinOutcome, error) {
+func (s *sessions) joinTx(ctx context.Context, tx domain.Tx, ev realtime.Event, sub Sub, p joinPayload, id identity, caps channelCaps, lim realtime.Limits, bp bindingsPlan) (joinOutcome, error) {
 	var out joinOutcome
 	c := chanOf(ev)
-	key := TopicKey{sub.Topic, sub.Private}
+	key := topicKey{sub.Topic, sub.Private}
 	wantState := p.Config.Presence.Enabled && caps.PresenceRead
 
 	args, err := json.Marshal(joinArgs{
@@ -280,7 +280,7 @@ func (e *sessions) joinTx(ctx context.Context, tx domain.Tx, ev realtime.Event, 
 		PresenceEnabled: p.Config.Presence.Enabled, PresenceKey: presenceKey(p.Config.Presence.Key),
 		CanRead: caps.Read, CanWrite: caps.Write, CanPersist: caps.Persist,
 		CanPresenceRead: caps.PresenceRead, CanPresenceWrite: caps.PresenceWrite,
-		Host: sub.Host, LeaseMS: e.d.LeaseTTL.Milliseconds(), MaxChannels: lim.ChannelsPerConnection,
+		Host: sub.Host, LeaseMS: s.d.LeaseTTL.Milliseconds(), MaxChannels: lim.ChannelsPerConnection,
 		WantState: wantState, Bindings: bp.json(),
 	})
 	if err != nil {
@@ -298,16 +298,16 @@ func (e *sessions) joinTx(ctx context.Context, tx domain.Tx, ev realtime.Event, 
 		return out, fmt.Errorf("realtime._join result: %w", err)
 	}
 	if r.Limit {
-		e.d.Metrics.Inc("instancez_realtime_rate_limited_total", "channels")
+		s.d.Metrics.Inc("instancez_realtime_rate_limited_total", "channels")
 		return out, &joinFailure{reason: "ChannelRateLimitReached: Too many channels", metric: "limit"}
 	}
 	cur := groupGateways(r.Cur)
-	out.changes = diffFanout(groupGateways(r.Prev), cur, []TopicKey{key})
+	out.changes = diffFanout(groupGateways(r.Prev), cur, []topicKey{key})
 	if r.Old != nil {
 		out.dup, out.oldJoinRef = true, r.Old.JoinRef
 		if r.Old.Presence != nil {
 			deleted := []DeletedSub{{Topic: sub.Topic, Private: r.Old.Private, Conn: sub.Conn, JoinRef: r.Old.JoinRef, Presence: r.Old.Presence}}
-			out.leaveOut = withoutConn(e.onLeave(ctx, tx, deleted), sub.Conn, sub.Topic)
+			out.leaveOut = withoutConn(s.onLeave(ctx, tx, deleted), sub.Conn, sub.Topic)
 		}
 	}
 
@@ -326,7 +326,7 @@ func (e *sessions) joinTx(ctx context.Context, tx domain.Tx, ev realtime.Event, 
 	if p.Config.Broadcast.ReplicationReady {
 		j.After = append(j.After, systemMsg(c, "ok", "Replication connection established"))
 	}
-	if err := e.joinReplay(ctx, tx, j); err != nil {
+	if err := s.joinReplay(ctx, tx, j); err != nil {
 		return out, err
 	}
 	if j.Fail != nil {
@@ -405,7 +405,7 @@ func authToJoinFailure(err error) error {
 }
 
 // identify resolves a token or key; a token overrides the socket apikey and never falls back to anon.
-func (e *sessions) identify(ctx context.Context, apikey, token string) (identity, error) {
+func (s *sessions) identify(ctx context.Context, apikey, token string) (identity, error) {
 	if app.KeyTier(apikey) == app.KeyNone {
 		return identity{}, &authFailure{"Invalid API key"}
 	}
@@ -413,14 +413,14 @@ func (e *sessions) identify(ctx context.Context, apikey, token string) (identity
 	if token != "" {
 		key = ""
 	}
-	s, claims, err := app.ResolveSession(ctx, e.d.Keys, key, token)
+	sub, claims, err := app.ResolveSession(ctx, s.d.Keys, key, token)
 	if err != nil {
 		if reason, ok := authReason(err); ok {
 			return identity{}, &authFailure{reason}
 		}
 		return identity{}, err
 	}
-	return identity{session: s, claims: map[string]any(claims), exp: expUnix(claims)}, nil
+	return identity{session: sub, claims: map[string]any(claims), exp: expUnix(claims)}, nil
 }
 
 func authReason(err error) (string, bool) {

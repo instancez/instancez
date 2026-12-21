@@ -13,6 +13,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/instancez/instancez/internal/domain"
 	"github.com/instancez/instancez/internal/realtime"
 )
 
@@ -28,7 +29,7 @@ type Target struct {
 	Host           string // the subscriber's host; empty means the request host
 }
 
-type RoutedMsg struct {
+type routedMsg struct {
 	Event     string
 	Data      json.RawMessage
 	BinaryB64 string
@@ -38,10 +39,7 @@ type RoutedMsg struct {
 }
 
 // router sends batches to gateways and finds who holds a recipient.
-type router struct {
-	*core
-	dropConns func(ctx context.Context, conns []string) error // set by New; breaks the router to sessions cycle
-}
+type router struct{ *core }
 
 type sendJob struct {
 	gw    gateway
@@ -51,7 +49,7 @@ type sendJob struct {
 type jobKey struct{ gw, host string }
 
 // route returns the caller gateway's share and sends every other gateway's share.
-func (rt *router) route(ctx context.Context, caller string, msgs []RoutedMsg) ([]realtime.Outbound, error) {
+func (rt *router) route(ctx context.Context, caller string, msgs []routedMsg) []realtime.Outbound {
 	var mine []realtime.Outbound
 	jobs := map[jobKey]*sendJob{}
 	reqHost := hostOf(ctx)
@@ -78,7 +76,7 @@ func (rt *router) route(ctx context.Context, caller string, msgs []RoutedMsg) ([
 		}
 	}
 	rt.dispatch(ctx, jobs)
-	return mine, nil
+	return mine
 }
 
 func (rt *router) senderFor(gwID string) realtime.Sender {
@@ -255,9 +253,9 @@ func (rt *router) deliverFrom(ctx context.Context, callerGW string, outs []realt
 	for _, r := range rows {
 		where[[2]string{str(r["conn_id"]), str(r["topic"])}] = gateway{ID: str(r["gateway_id"]), URL: str(r["url"]), Hosts: []string{str(r["host"])}}
 	}
-	msgs := make([]RoutedMsg, 0, len(outs))
+	msgs := make([]routedMsg, 0, len(outs))
 	for _, o := range outs {
-		m := RoutedMsg{Event: o.Event, Data: o.Data, BinaryB64: o.BinaryB64, Binary: o.Binary, Meta: o.Meta}
+		m := routedMsg{Event: o.Event, Data: o.Data, BinaryB64: o.BinaryB64, Binary: o.Binary, Meta: o.Meta}
 		for _, r := range o.To {
 			if g, ok := where[[2]string{r.Conn, r.Topic}]; ok {
 				m.To = append(m.To, Target{Recipient: r, GatewayID: g.ID, URL: g.URL, Host: g.Hosts[0]})
@@ -267,6 +265,65 @@ func (rt *router) deliverFrom(ctx context.Context, callerGW string, outs []realt
 			msgs = append(msgs, m)
 		}
 	}
-	routed, _ := rt.route(ctx, callerGW, msgs)
-	return append(mine, routed...)
+	return append(mine, rt.route(ctx, callerGW, msgs)...)
+}
+
+// dropPairsTx deletes the (conns[i], topics[i]) rows; keys are the distinct topics among them.
+func (rt *router) dropPairsTx(ctx context.Context, tx domain.Tx, conns, topics []string, keys []topicKey) ([]realtime.Outbound, []fanoutChange, error) {
+	prev, err := liveGateways(ctx, tx, keys)
+	if err != nil {
+		return nil, nil, err
+	}
+	deleted, err := rt.deletePairs(ctx, tx, conns, topics)
+	if err != nil {
+		return nil, nil, err
+	}
+	outs := rt.onLeave(ctx, tx, deleted)
+	cur, err := liveGateways(ctx, tx, keys)
+	if err != nil {
+		return nil, nil, err
+	}
+	return outs, diffFanout(prev, cur, keys), nil
+}
+
+// dropConns deletes every row of the given conns in one topic-locked tx and tells their peers.
+// The tx has dropBudget; the leaves get their own budget so a slow tx cannot cut delivery short.
+func (rt *router) dropConns(ctx context.Context, conns []string) error {
+	if len(conns) == 0 {
+		return nil
+	}
+	txCtx, cancel := context.WithTimeout(ctx, dropBudget)
+	defer cancel()
+	rows, err := rt.query(txCtx, sqlConnsTopics, conns)
+	if err != nil || len(rows) == 0 {
+		return err
+	}
+	pc, pt := make([]string, len(rows)), make([]string, len(rows))
+	seen := map[topicKey]bool{}
+	var keys []topicKey
+	for i, r := range rows {
+		pc[i], pt[i] = str(r["conn_id"]), str(r["topic"])
+		if k := (topicKey{Topic: pt[i], Private: boolean(r["private"])}); !seen[k] {
+			seen[k] = true
+			keys = append(keys, k)
+		}
+	}
+	var (
+		outs    []realtime.Outbound
+		changes []fanoutChange
+	)
+	err = rt.withTopicLock(txCtx, keys, func(tx domain.Tx) error {
+		var err error
+		outs, changes, err = rt.dropPairsTx(txCtx, tx, pc, pt, keys)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	sendCtx, cancelSend := context.WithTimeout(ctx, dropDeliverBudget)
+	defer cancelSend()
+	rt.sendFanout(sendCtx, "", changes)
+	rt.deliver(sendCtx, outs)
+	rt.d.Logger.Info("disconnect", "host", hostOf(ctx), "reason", "unknown_conn", "conns", len(conns), "channels", len(pc))
+	return nil
 }

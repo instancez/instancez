@@ -14,7 +14,7 @@ import (
 )
 
 // authorizeTopic runs realtime.authorize as the session's own role and rolls the probes back.
-func (e *sessions) authorizeTopic(ctx context.Context, s Sub, read, write []string) (readOK, writeOK []bool, err error) {
+func (s *sessions) authorizeTopic(ctx context.Context, sub Sub, read, write []string) (readOK, writeOK []bool, err error) {
 	if read == nil {
 		read = []string{}
 	}
@@ -22,14 +22,14 @@ func (e *sessions) authorizeTopic(ctx context.Context, s Sub, read, write []stri
 		write = []string{}
 	}
 	ctx, span := realtime.StartSpan(ctx, "realtime.authorize", trace.SpanKindInternal,
-		attribute.Bool("instancez.realtime.private", s.Private))
+		attribute.Bool("instancez.realtime.private", sub.Private))
 	defer func() {
 		span.SetAttributes(attribute.Bool("instancez.realtime.read", slices.Contains(readOK, true)),
 			attribute.Bool("instancez.realtime.write", slices.Contains(writeOK, true)))
 		realtime.EndSpan(span, err)
 	}()
-	err = e.withTx(ctx, s.Session, func(tx domain.Tx) error {
-		row, qerr := tx.QueryRow(ctx, sqlAuthorize, s.SubTopic, read, write)
+	err = s.withTx(ctx, sub.Session, func(tx domain.Tx) error {
+		row, qerr := tx.QueryRow(ctx, sqlAuthorize, sub.SubTopic, read, write)
 		if qerr != nil {
 			return qerr
 		}
@@ -54,9 +54,9 @@ func (e *sessions) authorizeTopic(ctx context.Context, s Sub, read, write []stri
 	}
 	for _, ok := range slices.Concat(readOK, writeOK) {
 		if ok {
-			e.d.Metrics.Inc("instancez_realtime_rls_checks_total", "allow")
+			s.d.Metrics.Inc("instancez_realtime_rls_checks_total", "allow")
 		} else {
-			e.d.Metrics.Inc("instancez_realtime_rls_checks_total", "deny")
+			s.d.Metrics.Inc("instancez_realtime_rls_checks_total", "deny")
 		}
 	}
 	return readOK, writeOK, nil
@@ -85,12 +85,12 @@ type channelCaps struct{ Read, Write, Persist, PresenceRead, PresenceWrite bool 
 func (c channelCaps) canJoin() bool { return c.Read || c.PresenceRead }
 
 // authorizeChannel probes broadcast read, presence read when enabled, and the three write extensions.
-func (e *sessions) authorizeChannel(ctx context.Context, s Sub, presenceEnabled bool) (channelCaps, error) {
+func (s *sessions) authorizeChannel(ctx context.Context, sub Sub, presenceEnabled bool) (channelCaps, error) {
 	read := []string{"broadcast"}
 	if presenceEnabled {
 		read = append(read, "presence")
 	}
-	r, w, err := e.authorizeTopic(ctx, s, read, []string{"broadcast", "presence", "persistence"})
+	r, w, err := s.authorizeTopic(ctx, sub, read, []string{"broadcast", "presence", "persistence"})
 	if err != nil {
 		return channelCaps{}, err
 	}

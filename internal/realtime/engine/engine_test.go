@@ -103,7 +103,7 @@ type fakeTx struct {
 func (t *fakeTx) run(sql string, args []any) ([]map[string]any, error) {
 	t.f.mu.Lock()
 	t.f.stmts = append(t.f.stmts, sql)
-	if _, ok := queryName(sql); !ok {
+	if !registeredSQL[sql] {
 		t.f.unknownSQL = append(t.f.unknownSQL, sql)
 	}
 	t.f.mu.Unlock()
@@ -216,8 +216,8 @@ func newFix(t testing.TB) *fix {
 		DB: domain.RequestDB{Database: f.db}, Keys: km, Config: func() *domain.Config { return f.cfg },
 		Local: realtime.GatewayRef{ID: "gw1"}, LocalSender: f.sender, Remote: f.sender,
 	})
-	f.e.sw.lastSweep = time.Now()
-	f.e.sw.boots["gw1"] = "b1"
+	f.e.s.sw.lastSweep = time.Now()
+	f.e.s.sw.boots["gw1"] = "b1"
 	t.Cleanup(func() {
 		f.db.mu.Lock()
 		defer f.db.mu.Unlock()
@@ -692,22 +692,23 @@ func TestClaimsRebuildForAuthJWT(t *testing.T) {
 	}
 }
 
-func TestSubForRebuildsSession(t *testing.T) {
+func TestLoadSubRebuildsSession(t *testing.T) {
 	f := newFix(t)
 	f.sub = subRowFor("realtime:r", "7", "authenticated", testUA, true, map[string]any{"sub": testUA})
 	f.sub["token_exp"] = int64(1900000000)
 	f.sub["email"] = "u@x.io"
-	s, err := f.e.s.subFor(context.Background(), "c1", "realtime:r")
-	if err != nil || s == nil {
-		t.Fatalf("subFor: %v %v", s, err)
+	row, err := f.e.s.loadSub(context.Background(), "c1", "realtime:r")
+	if err != nil || row == nil {
+		t.Fatalf("loadSub: %v %v", row, err)
 	}
+	s := row.Sub
 	if s.SubTopic != "r" || s.JoinRef != "7" || !s.Private || s.Session.UserID != testUA || s.Session.Email != "u@x.io" ||
 		!strings.HasPrefix(s.Session.JWT, "x.") || s.TokenExp == nil || s.TokenExp.Unix() != 1900000000 {
 		t.Fatalf("sub = %+v", s)
 	}
 	f.sub = nil
-	if s, err := f.e.s.subFor(context.Background(), "c1", "realtime:r"); s != nil || err != nil {
-		t.Fatalf("missing sub = %v %v", s, err)
+	if row, err := f.e.s.loadSub(context.Background(), "c1", "realtime:r"); row != nil || err != nil {
+		t.Fatalf("missing sub = %v %v", row, err)
 	}
 }
 
@@ -1045,19 +1046,19 @@ func TestJoinFanoutCrossing(t *testing.T) {
 }
 
 func TestDiffFanout(t *testing.T) {
-	k := TopicKey{"t", false}
-	mk := func(n int) map[TopicKey][]gateway {
+	k := topicKey{"t", false}
+	mk := func(n int) map[topicKey][]gateway {
 		var g []gateway
 		for i := 0; i < n; i++ {
 			g = append(g, gateway{ID: fmt.Sprint("g", i)})
 		}
-		return map[TopicKey][]gateway{k: g}
+		return map[topicKey][]gateway{k: g}
 	}
 	for _, tc := range []struct {
 		prev, cur int
 		mode      string
 	}{{0, 1, ""}, {1, 1, ""}, {1, 2, "serve"}, {2, 3, ""}, {3, 2, ""}, {2, 1, "local"}, {1, 0, ""}, {2, 0, ""}, {0, 2, "serve"}} {
-		got := diffFanout(mk(tc.prev), mk(tc.cur), []TopicKey{k})
+		got := diffFanout(mk(tc.prev), mk(tc.cur), []topicKey{k})
 		switch {
 		case tc.mode == "" && len(got) != 0, tc.mode != "" && (len(got) != 1 || got[0].mode != tc.mode):
 			t.Errorf("%d->%d: got %+v want %q", tc.prev, tc.cur, got, tc.mode)
@@ -1075,7 +1076,7 @@ func TestWithTopicLockDedupesAndIgnoresHost(t *testing.T) {
 		return nil, nil
 	}
 	ctx := withHost(context.Background(), "a.example.com")
-	err := f.e.s.withTopicLock(ctx, []TopicKey{{"t2", true}, {"t1", false}, {"t2", true}}, func(domain.Tx) error { return nil })
+	err := f.e.s.withTopicLock(ctx, []topicKey{{"t2", true}, {"t1", false}, {"t2", true}}, func(domain.Tx) error { return nil })
 	if err != nil || len(keys) != 2 || !strings.HasPrefix(keys[0], "false:") || keys[0] > keys[1] {
 		t.Fatalf("keys %q err %v", keys, err)
 	}
@@ -1085,7 +1086,7 @@ func TestWithTopicLockDedupesAndIgnoresHost(t *testing.T) {
 		t.Fatal("empty topic list must not lock")
 	}
 	want := errors.New("fn failed")
-	if err := f.e.s.withTopicLock(ctx, []TopicKey{{"t", false}}, func(domain.Tx) error { return want }); !errors.Is(err, want) {
+	if err := f.e.s.withTopicLock(ctx, []topicKey{{"t", false}}, func(domain.Tx) error { return want }); !errors.Is(err, want) {
 		t.Fatalf("err %v", err)
 	}
 	if f.db.rollbacks != 1 {
@@ -1303,7 +1304,7 @@ func TestBroadcastFrameReachesBroadcast(t *testing.T) {
 func TestRouteSplitsCallerShare(t *testing.T) {
 	f := newFix(t)
 	ctx := withHost(context.Background(), "h.example.com")
-	msgs := []RoutedMsg{{
+	msgs := []routedMsg{{
 		Event: "broadcast", Data: json.RawMessage(`{"event":"e"}`),
 		To: []Target{
 			{Recipient: realtime.Recipient{Conn: "a", Topic: "realtime:r", JoinRef: "1"}, GatewayID: "gw1", URL: "http://gw1"},
@@ -1311,9 +1312,9 @@ func TestRouteSplitsCallerShare(t *testing.T) {
 			{Recipient: realtime.Recipient{Conn: "c", Topic: "realtime:r", JoinRef: "1"}, GatewayID: "gw2", URL: "http://gw2"},
 		},
 	}}
-	mine, err := f.e.s.r.route(ctx, "gw1", msgs)
-	if err != nil || len(mine) != 1 || len(mine[0].To) != 1 || mine[0].To[0].Conn != "a" {
-		t.Fatalf("mine=%+v err=%v", mine, err)
+	mine := f.e.s.r.route(ctx, "gw1", msgs)
+	if len(mine) != 1 || len(mine[0].To) != 1 || mine[0].To[0].Conn != "a" {
+		t.Fatalf("mine=%+v", mine)
 	}
 	b := f.sender.batches["http://gw2"]
 	if len(b) != 1 || b[0].Host != "h.example.com" || len(b[0].Messages) != 1 || len(b[0].Messages[0].To) != 2 || string(b[0].Messages[0].Data) != `{"event":"e"}` {
@@ -1327,16 +1328,19 @@ func TestRouteSplitsCallerShare(t *testing.T) {
 func TestRouteEdges(t *testing.T) {
 	f := newFix(t)
 	ctx := context.Background()
-	if mine, err := f.e.s.r.route(ctx, "gw1", nil); err != nil || mine != nil {
-		t.Fatalf("nil msgs: %v %v", mine, err)
+	if mine := f.e.s.r.route(ctx, "gw1", nil); mine != nil {
+		t.Fatalf("nil msgs: %v", mine)
 	}
-	if mine, err := f.e.s.r.route(ctx, "gw1", []RoutedMsg{{Event: "x"}}); err != nil || len(mine) != 0 || len(f.sender.batches) != 0 {
+	if mine := f.e.s.r.route(ctx, "gw1", []routedMsg{{Event: "x"}}); len(mine) != 0 || len(f.sender.batches) != 0 {
 		t.Fatal("message without recipients must vanish")
 	}
 	f.sender.err = errors.New("down")
-	msgs := []RoutedMsg{{Event: "x", To: []Target{{Recipient: realtime.Recipient{Conn: "z"}, GatewayID: "gw9", URL: "http://gw9"}}}}
-	if _, err := f.e.s.r.route(ctx, "gw1", msgs); err != nil {
-		t.Fatalf("send failure must not fail Route: %v", err)
+	msgs := []routedMsg{{Event: "x", To: []Target{{Recipient: realtime.Recipient{Conn: "z"}, GatewayID: "gw9", URL: "http://gw9"}}}}
+	f.e.s.r.route(ctx, "gw1", msgs)
+	var prom strings.Builder
+	f.e.s.d.Metrics.WriteProm(&prom)
+	if !strings.Contains(prom.String(), `reason="http"} 1`) {
+		t.Fatalf("send failure must be counted, not returned: %s", prom.String())
 	}
 }
 
@@ -1348,9 +1352,7 @@ func TestRouteBoundsConcurrency(t *testing.T) {
 		id := fmt.Sprint("gw", i+10)
 		to = append(to, Target{Recipient: realtime.Recipient{Conn: id}, GatewayID: id, URL: "http://" + id})
 	}
-	if _, err := f.e.s.r.route(context.Background(), "gw1", []RoutedMsg{{Event: "x", To: to}}); err != nil {
-		t.Fatal(err)
-	}
+	f.e.s.r.route(context.Background(), "gw1", []routedMsg{{Event: "x", To: to}})
 	if len(f.sender.batches) != 60 || f.sender.maxSeen > maxConcurrentSends || f.sender.maxSeen < 2 {
 		t.Fatalf("batches=%d maxSeen=%d", len(f.sender.batches), f.sender.maxSeen)
 	}
@@ -1366,10 +1368,10 @@ func TestRouteStopsQueueingWhenCtxEnds(t *testing.T) {
 		to = append(to, Target{Recipient: realtime.Recipient{Conn: id}, GatewayID: id, URL: "http://" + id})
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
+	done := make(chan struct{})
 	go func() {
-		_, err := f.e.s.r.route(ctx, "gw1", []RoutedMsg{{Event: "x", To: to}})
-		done <- err
+		f.e.s.r.route(ctx, "gw1", []routedMsg{{Event: "x", To: to}})
+		close(done)
 	}()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -1386,9 +1388,7 @@ func TestRouteStopsQueueingWhenCtxEnds(t *testing.T) {
 	}
 	cancel()
 	close(release)
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
+	<-done
 	if len(f.sender.batches) != maxConcurrentSends {
 		t.Fatalf("sent %d batches, want %d", len(f.sender.batches), maxConcurrentSends)
 	}
@@ -1404,12 +1404,10 @@ func TestRouteUnknownConnIsDroppedBeforeRouteReturns(t *testing.T) {
 	f.sender.unknown = []string{"ghost1", "ghost2", "ghost3"}
 	f.connTopics = []map[string]any{{"conn_id": "ghost1", "topic": "realtime:r", "private": false}, {"conn_id": "ghost2", "topic": "realtime:r", "private": false}}
 	f.deleted = []map[string]any{{"conn_id": "ghost1", "topic": "realtime:r", "private": false, "join_ref": "1"}}
-	msgs := []RoutedMsg{{Event: "x", To: []Target{{Recipient: realtime.Recipient{Conn: "ghost1"}, GatewayID: "gw2", URL: "http://gw2"}}}}
-	if _, err := f.e.s.r.route(withHost(context.Background(), "h"), "gw1", msgs); err != nil {
-		t.Fatal(err)
-	}
+	msgs := []routedMsg{{Event: "x", To: []Target{{Recipient: realtime.Recipient{Conn: "ghost1"}, GatewayID: "gw2", URL: "http://gw2"}}}}
+	f.e.s.r.route(withHost(context.Background(), "h"), "gw1", msgs)
 	if f.db.ran(sqlDeleteSubs) != 1 {
-		t.Fatalf("rows of unknown conns must be deleted before Route returns: %d", f.db.ran(sqlDeleteSubs))
+		t.Fatalf("rows of unknown conns must be deleted before route returns: %d", f.db.ran(sqlDeleteSubs))
 	}
 	if f.db.ran(sqlLockTopics) != 1 || f.db.ran(sqlConnsTopics) != 1 {
 		t.Fatalf("all unknown conns must share one lock tx and one lookup: lock=%d lookup=%d", f.db.ran(sqlLockTopics), f.db.ran(sqlConnsTopics))
@@ -1424,9 +1422,7 @@ func TestRouteUsesLocalSenderForLocalGateway(t *testing.T) {
 		{Recipient: realtime.Recipient{Conn: "a"}, GatewayID: "gw2", URL: "http://gw2"},
 		{Recipient: realtime.Recipient{Conn: "b"}, GatewayID: "gw3", URL: "http://gw3"},
 	}
-	if _, err := f.e.s.r.route(context.Background(), "gw1", []RoutedMsg{{Event: "x", To: to}}); err != nil {
-		t.Fatal(err)
-	}
+	f.e.s.r.route(context.Background(), "gw1", []routedMsg{{Event: "x", To: to}})
 	if len(local.batches["http://gw2"]) != 1 || len(remote.batches["http://gw3"]) != 1 || len(local.batches) != 1 || len(remote.batches) != 1 {
 		t.Fatalf("local=%v remote=%v", local.batches, remote.batches)
 	}
@@ -1467,13 +1463,13 @@ func TestRouteGroupsByTargetHost(t *testing.T) {
 	to := func(conn, gw, host string) Target {
 		return Target{Recipient: realtime.Recipient{Conn: conn, Topic: "realtime:r", JoinRef: "1"}, GatewayID: gw, URL: "http://" + gw, Host: host}
 	}
-	msgs := []RoutedMsg{{Event: "x", To: []Target{
+	msgs := []routedMsg{{Event: "x", To: []Target{
 		to("own", "gw1", "w.example.com"), to("sib", "gw1", "a.example.com"),
 		to("p", "gw2", "a.example.com"), to("q", "gw2", "b.example.com"), to("legacy", "gw2", ""),
 	}}}
-	mine, err := f.e.s.r.route(withHost(context.Background(), "w.example.com"), "gw1", msgs)
-	if err != nil || len(mine) != 1 || len(mine[0].To) != 1 || mine[0].To[0].Conn != "own" {
-		t.Fatalf("caller share must hold only its own host: %+v %v", mine, err)
+	mine := f.e.s.r.route(withHost(context.Background(), "w.example.com"), "gw1", msgs)
+	if len(mine) != 1 || len(mine[0].To) != 1 || mine[0].To[0].Conn != "own" {
+		t.Fatalf("caller share must hold only its own host: %+v", mine)
 	}
 	hosts := map[string][]string{}
 	for url, bs := range f.sender.batches {
@@ -1495,7 +1491,7 @@ func TestRouteGroupsByTargetHost(t *testing.T) {
 
 func TestSendFanoutReachesEveryHostOfAGateway(t *testing.T) {
 	f := newFix(t)
-	ch := fanoutChange{key: TopicKey{"realtime:r", false}, mode: "serve", gws: []gateway{
+	ch := fanoutChange{key: topicKey{"realtime:r", false}, mode: "serve", gws: []gateway{
 		{ID: "gw1", URL: "http://gw1", Hosts: []string{"a.example.com", "b.example.com"}},
 		{ID: "gw2", URL: "http://gw2", Hosts: []string{"a.example.com", "b.example.com"}},
 	}}
@@ -1544,9 +1540,7 @@ func TestRouteCountsAuthFailuresAsUnauthorized(t *testing.T) {
 			f := newFix(t)
 			f.sender.err = &realtime.StatusError{Code: tc.code}
 			to := []Target{{Recipient: realtime.Recipient{Conn: "c"}, GatewayID: "gw2", URL: "http://gw2"}}
-			if _, err := f.e.s.r.route(context.Background(), "gw1", []RoutedMsg{{Event: "x", To: to}}); err != nil {
-				t.Fatal(err)
-			}
+			f.e.s.r.route(context.Background(), "gw1", []routedMsg{{Event: "x", To: to}})
 			var sb strings.Builder
 			f.e.s.d.Metrics.WriteProm(&sb)
 			want := fmt.Sprintf("instancez_realtime_send_errors_total{reason=%q} 1\n", tc.reason)

@@ -53,8 +53,8 @@ func ParsePersistTTL(persist bool, ttl *int) (int, error) {
 	return *ttl, nil
 }
 
-// ParsePersist reads meta.persist: true, {} and {ttl:null} mean the 72 h maximum.
-func ParsePersist(meta json.RawMessage) (ttl int, set bool, err error) {
+// parsePersist reads meta.persist: true, {} and {ttl:null} mean the 72 h maximum.
+func parsePersist(meta json.RawMessage) (ttl int, set bool, err error) {
 	if m := bytes.TrimSpace(meta); len(m) == 0 || string(m) == "null" {
 		return 0, false, nil
 	}
@@ -108,9 +108,9 @@ func (m message) size() int {
 	return len(m.data)
 }
 
-func (m message) routed(to []Target) RoutedMsg {
+func (m message) routed(to []Target) routedMsg {
 	data := append([]byte(`{"event":`), mustJSON(m.event)...)
-	r := RoutedMsg{Event: "broadcast", To: to}
+	r := routedMsg{Event: "broadcast", To: to}
 	if m.isBinary() {
 		r.Binary = true
 		r.BinaryB64 = base64.StdEncoding.EncodeToString(m.bin)
@@ -128,20 +128,21 @@ func validEvent(event string) bool {
 	return len(event) >= 1 && len(event) <= maxEventLen && utf8.ValidString(event)
 }
 
-func (d *dispatcher) broadcast(ctx context.Context, callerGW string, from *Sub, topic string, private bool, event string, data json.RawMessage, bin []byte, persistTTL int) (id, ackErr string, mine []realtime.Outbound, err error) {
-	msg, ackErr, ok := d.prepare(ctx, from, topic, private, event, data, bin, persistTTL)
+func (d *dispatcher) broadcast(ctx context.Context, callerGW string, s send) (ackErr string, mine []realtime.Outbound, err error) {
+	msg, ackErr, ok := d.prepare(ctx, s)
 	if !ok {
-		return "", ackErr, nil, nil
+		return ackErr, nil, nil
 	}
-	mine, err = d.fanOut(ctx, callerGW, []message{msg}, from.Self, from.Conn)
+	mine, err = d.fanOut(ctx, callerGW, []message{msg}, s.From.Self, s.From.Conn)
 	if err != nil {
-		return "", "", nil, err
+		return "", nil, err
 	}
-	return msg.id, ackErr, mine, nil
+	return ackErr, mine, nil
 }
 
 // prepare validates and persists one message; ok is false when it must not be delivered.
-func (d *dispatcher) prepare(ctx context.Context, from *Sub, topic string, private bool, event string, data json.RawMessage, bin []byte, persistTTL int) (msg message, ackErr string, ok bool) {
+func (d *dispatcher) prepare(ctx context.Context, s send) (msg message, ackErr string, ok bool) {
+	from, topic, private, event, data, bin, persistTTL := s.From, s.Topic, s.Private, s.Event, s.Data, s.Bin, s.TTL
 	switch {
 	case from == nil || !from.CanWrite || (from.TokenExp != nil && !from.TokenExp.After(d.d.Now())):
 		return msg, "unauthorized", false
@@ -178,9 +179,9 @@ func (d *dispatcher) prepare(ctx context.Context, from *Sub, topic string, priva
 
 // fanOut fans msgs out with one recipients query for all their topics.
 func (d *dispatcher) fanOut(ctx context.Context, callerGW string, msgs []message, self bool, conn string) ([]realtime.Outbound, error) {
-	keys := make([]TopicKey, 0, len(msgs))
+	keys := make([]topicKey, 0, len(msgs))
 	for _, m := range msgs {
-		if k := (TopicKey{topicPrefix + m.topic, m.private}); !slices.Contains(keys, k) {
+		if k := (topicKey{topicPrefix + m.topic, m.private}); !slices.Contains(keys, k) {
 			keys = append(keys, k)
 		}
 	}
@@ -188,18 +189,13 @@ func (d *dispatcher) fanOut(ctx context.Context, callerGW string, msgs []message
 	if err != nil {
 		return nil, err
 	}
-	var routed []RoutedMsg
+	var routed []routedMsg
 	for _, m := range msgs {
-		if to := targets[TopicKey{topicPrefix + m.topic, m.private}]; len(to) > 0 {
+		if to := targets[topicKey{topicPrefix + m.topic, m.private}]; len(to) > 0 {
 			routed = append(routed, m.routed(to))
 		}
 	}
-	var mine []realtime.Outbound
-	if len(routed) > 0 {
-		if mine, err = d.r.route(ctx, callerGW, routed); err != nil {
-			return nil, err
-		}
-	}
+	mine := d.r.route(ctx, callerGW, routed)
 	path := "serve"
 	if callerGW == "" {
 		path = "rest"
@@ -210,13 +206,8 @@ func (d *dispatcher) fanOut(ctx context.Context, callerGW string, msgs []message
 
 // send is one REST message with its already-resolved sender.
 type send struct {
-	From    *Sub
-	Topic   string
-	Private bool
-	Event   string
-	Data    json.RawMessage
-	Bin     []byte
-	TTL     int
+	RESTSend
+	From *Sub
 }
 
 // SendResult is the per-message outcome of broadcastMany.
@@ -227,7 +218,7 @@ func (d *dispatcher) broadcastMany(ctx context.Context, sends []send) ([]SendRes
 	res := make([]SendResult, len(sends))
 	var msgs []message
 	for i, s := range sends {
-		msg, ackErr, ok := d.prepare(ctx, s.From, s.Topic, s.Private, s.Event, s.Data, s.Bin, s.TTL)
+		msg, ackErr, ok := d.prepare(ctx, s)
 		res[i] = SendResult{ID: msg.id, AckErr: ackErr}
 		if ok {
 			msgs = append(msgs, msg)
@@ -268,7 +259,7 @@ func (d *dispatcher) persist(ctx context.Context, m message, ttl int) (string, e
 }
 
 // recipients finds every readable subscriber of the given topics in one query.
-func (d *dispatcher) recipients(ctx context.Context, keys []TopicKey, self bool, conn string) (map[TopicKey][]Target, error) {
+func (d *dispatcher) recipients(ctx context.Context, keys []topicKey, self bool, conn string) (map[topicKey][]Target, error) {
 	topics := make([]string, len(keys))
 	priv := make([]bool, len(keys))
 	for i, k := range keys {
@@ -278,9 +269,9 @@ func (d *dispatcher) recipients(ctx context.Context, keys []TopicKey, self bool,
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[TopicKey][]Target, len(keys))
+	out := make(map[topicKey][]Target, len(keys))
 	for _, r := range rows {
-		k := TopicKey{Topic: str(r["topic"]), Private: boolean(r["private"])}
+		k := topicKey{Topic: str(r["topic"]), Private: boolean(r["private"])}
 		out[k] = append(out[k], Target{
 			Recipient: realtime.Recipient{Conn: str(r["conn_id"]), Topic: k.Topic, JoinRef: str(r["join_ref"])},
 			GatewayID: str(r["gateway_id"]), URL: str(r["url"]), Host: str(r["host"]),
@@ -306,7 +297,7 @@ func (d *dispatcher) dispatchMessages(ctx context.Context, rows []domain.Capture
 	limit := d.limits().MaxPayload
 	var (
 		msgs []message
-		keys []TopicKey
+		keys []topicKey
 	)
 	for _, r := range rows {
 		var s sentRow
@@ -332,7 +323,7 @@ func (d *dispatcher) dispatchMessages(ctx context.Context, rows []domain.Capture
 			continue
 		}
 		msgs = append(msgs, m)
-		if k := (TopicKey{topicPrefix + m.topic, m.private}); !slices.Contains(keys, k) {
+		if k := (topicKey{topicPrefix + m.topic, m.private}); !slices.Contains(keys, k) {
 			keys = append(keys, k)
 		}
 	}
@@ -344,12 +335,12 @@ func (d *dispatcher) dispatchMessages(ctx context.Context, rows []domain.Capture
 		d.d.Logger.Warn("realtime message recipients failed", "host", hostOf(ctx), "err", err)
 		return
 	}
-	var out []RoutedMsg
+	var out []routedMsg
 	for _, m := range msgs {
-		if to := targets[TopicKey{topicPrefix + m.topic, m.private}]; len(to) > 0 {
+		if to := targets[topicKey{topicPrefix + m.topic, m.private}]; len(to) > 0 {
 			out = append(out, m.routed(to))
 			d.d.Metrics.Inc("instancez_realtime_broadcasts_total", "db")
 		}
 	}
-	d.routeLogged(ctx, out)
+	d.r.route(ctx, "", out)
 }

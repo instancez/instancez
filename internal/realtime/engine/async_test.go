@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -308,14 +309,14 @@ func TestAsyncDispatchBoundariesRunAlone(t *testing.T) {
 
 func TestAsyncDispatchRunsAfterHook(t *testing.T) {
 	var mu sync.Mutex
-	calls := 0
-	a, _ := newAsyncBatch(t, newAsyncRec(), func(context.Context, string) { mu.Lock(); calls++; mu.Unlock() }, 2, 8, 1, time.Second)
+	var hosts []string
+	a, _ := newAsyncBatch(t, newAsyncRec(), func(_ context.Context, host string) { mu.Lock(); hosts = append(hosts, host); mu.Unlock() }, 2, 8, 1, time.Second)
 	for i := int64(1); i <= 5; i++ {
-		a.Dispatch(context.Background(), "", asyncRow("a", i), nil)
+		a.Dispatch(context.Background(), "h1", asyncRow("a", i), nil)
 	}
 	closeOK(t, a)
-	if calls != 5 {
-		t.Fatalf("after called %d times", calls)
+	if want := []string{"h1", "h1", "h1", "h1", "h1"}; !slices.Equal(hosts, want) {
+		t.Fatalf("after hosts = %v, want %v", hosts, want)
 	}
 }
 

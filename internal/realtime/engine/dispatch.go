@@ -63,11 +63,8 @@ type bindEntry struct {
 // dispatcher fans committed changes and messages out to subscribers.
 type dispatcher struct {
 	*core
-	r  *router
-	st dispatchState
-}
+	r *router
 
-type dispatchState struct {
 	mu       sync.Mutex
 	bindings map[bindKey]*bindEntry
 	metaCfg  *domain.Config
@@ -76,13 +73,12 @@ type dispatchState struct {
 }
 
 func (d *dispatcher) tableMetas(cfg *domain.Config) map[tableKey]TableMeta {
-	st := &d.st
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	if st.metas == nil || st.metaCfg != cfg {
-		st.metaCfg, st.metas = cfg, newTableMetas(cfg)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.metas == nil || d.metaCfg != cfg {
+		d.metaCfg, d.metas = cfg, newTableMetas(cfg)
 	}
-	return st.metas
+	return d.metas
 }
 
 // lazyTx opens one read-only service tx on first use and always rolls it back.
@@ -224,17 +220,6 @@ func (d *dispatcher) runDispatch(ctx context.Context, rows []domain.Captured, ge
 	return err
 }
 
-func (d *dispatcher) maxChangesPerTx() int {
-	if d.d.Config == nil {
-		return 0
-	}
-	cfg := d.d.Config()
-	if cfg == nil {
-		return 0
-	}
-	return cfg.Realtime.EffectiveLimits().MaxChangesPerTx
-}
-
 func needsRLS(ch *change, s *boundSub) bool {
 	return ch.rls && s.sess.Role != domain.JWTRoleService
 }
@@ -255,7 +240,7 @@ func (d *dispatcher) sendTooMany(ctx context.Context, tables []tableKey, subs ma
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
-	var out []RoutedMsg
+	var out []routedMsg
 	for _, k := range keys {
 		s := chans[k]
 		count := "more than " + strconv.Itoa(limit)
@@ -263,24 +248,15 @@ func (d *dispatcher) sendTooMany(ctx context.Context, tables []tableKey, subs ma
 			count = strconv.Itoa(t)
 		}
 		msg := fmt.Sprintf("TooManyChanges: %s changes in one transaction exceed max_changes_per_tx (%d); refetch", count, limit)
-		out = append(out, RoutedMsg{Event: "system", To: []Target{s.target(nil)}, Data: mustJSON(map[string]any{
+		out = append(out, routedMsg{Event: "system", To: []Target{s.target(nil)}, Data: mustJSON(map[string]any{
 			"extension": "postgres_changes", "status": "error", "message": msg, "channel": subTopic(s.topic),
 		})})
 	}
-	d.routeLogged(ctx, out)
+	d.r.route(ctx, "", out)
 }
 
 func (s *boundSub) target(ids []int) Target {
 	return Target{Recipient: realtime.Recipient{Conn: s.conn, Topic: s.topic, JoinRef: s.joinRef, IDs: ids}, GatewayID: s.gwID, URL: s.gwURL, Host: s.host}
-}
-
-func (d *dispatcher) routeLogged(ctx context.Context, msgs []RoutedMsg) {
-	if len(msgs) == 0 {
-		return
-	}
-	if _, err := d.r.route(ctx, "", msgs); err != nil {
-		d.d.Logger.Warn("realtime route failed", "host", hostOf(ctx), "err", err)
-	}
 }
 
 // filterRow is the row a filter sees: the new row, or the old row as the subscriber would receive it.
@@ -371,7 +347,7 @@ type frame struct {
 }
 
 func (d *dispatcher) send(ctx context.Context, matches []match) error {
-	var out []RoutedMsg
+	var out []routedMsg
 	for _, m := range matches {
 		if len(m.hits) == 0 {
 			continue
@@ -401,10 +377,10 @@ func (d *dispatcher) send(ctx context.Context, matches []match) error {
 				d.d.Logger.Warn("realtime payload build failed", "table", m.ch.tk.Table, "err", err)
 				continue
 			}
-			out = append(out, RoutedMsg{Event: "postgres_changes", Data: data, To: f.targets})
+			out = append(out, routedMsg{Event: "postgres_changes", Data: data, To: f.targets})
 		}
 	}
-	d.routeLogged(ctx, out)
+	d.r.route(ctx, "", out)
 	return nil
 }
 
@@ -425,34 +401,33 @@ func (d *dispatcher) loadBindings(ctx context.Context, lt *lazyTx, metas map[tab
 	out := map[tableKey][]*boundSub{}
 	sigs := map[tableKey]string{}
 	var miss []tableKey
-	st := &d.st
-	st.mu.Lock()
+	d.mu.Lock()
 	for _, tk := range tables {
 		sig := genSig(gens, tk)
 		sigs[tk] = sig
-		if en := st.bindings[bindKey{host, tk}]; useCache && sig != "" && en != nil && en.sig == sig && now.Sub(en.at) < d.d.BindingCacheTTL {
+		if en := d.bindings[bindKey{host, tk}]; useCache && sig != "" && en != nil && en.sig == sig && now.Sub(en.at) < d.d.BindingCacheTTL {
 			out[tk] = en.subs
 			continue
 		}
 		miss = append(miss, tk)
 	}
-	st.mu.Unlock()
+	d.mu.Unlock()
 	if len(miss) > 0 {
 		fresh, err := d.queryBindings(ctx, lt, metas, miss, now)
 		if err != nil {
 			return nil, err
 		}
-		st.mu.Lock()
-		if st.bindings == nil || len(st.bindings) > maxBindingCache {
-			st.bindings = map[bindKey]*bindEntry{}
+		d.mu.Lock()
+		if d.bindings == nil || len(d.bindings) > maxBindingCache {
+			d.bindings = map[bindKey]*bindEntry{}
 		}
 		for _, tk := range miss {
 			out[tk] = fresh[tk]
 			if useCache && sigs[tk] != "" {
-				st.bindings[bindKey{host, tk}] = &bindEntry{sig: sigs[tk], at: now, subs: fresh[tk]}
+				d.bindings[bindKey{host, tk}] = &bindEntry{sig: sigs[tk], at: now, subs: fresh[tk]}
 			}
 		}
-		st.mu.Unlock()
+		d.mu.Unlock()
 	}
 	for tk, subs := range out {
 		out[tk] = slices.DeleteFunc(slices.Clone(subs), func(s *boundSub) bool { return !s.exp.IsZero() && !s.exp.After(now) })

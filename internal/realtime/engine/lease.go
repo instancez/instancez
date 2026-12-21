@@ -7,13 +7,13 @@ import (
 	"github.com/instancez/instancez/internal/realtime"
 )
 
-func (e *sessions) lease(ctx context.Context, r realtime.LeaseReq) (int, realtime.LeaseResp, error) {
+func (s *sessions) lease(ctx context.Context, r realtime.LeaseReq) (int, realtime.LeaseResp, error) {
 	gw := r.Gateway
 	swept := 0
-	if _, err := e.execCount(ctx, sqlUpsertGateway, gw.ID, gw.Boot, gw.URL, e.d.LeaseTTL.Milliseconds()); err != nil {
+	if err := s.exec(ctx, sqlUpsertGateway, gw.ID, gw.Boot, gw.URL, s.d.LeaseTTL.Milliseconds()); err != nil {
 		return swept, realtime.LeaseResp{}, err
 	}
-	e.sw.noteBoot(ctx, gw)
+	s.sw.noteBoot(ctx, gw)
 
 	conns := make([]string, len(r.Channels))
 	topics := make([]string, len(r.Channels))
@@ -23,39 +23,39 @@ func (e *sessions) lease(ctx context.Context, r realtime.LeaseReq) (int, realtim
 	}
 	unreported := reapQuery{sql: sqlUnreportedRows, rest: []any{gw.ID, gw.Boot, conns, topics, r.Host}}
 	var err error
-	swept, err = e.sw.reap(ctx, gw.ID, unreported)
+	swept, err = s.sw.reap(ctx, gw.ID, unreported)
 	if err != nil {
 		return swept, realtime.LeaseResp{}, err
 	}
-	resp := realtime.LeaseResp{V: realtime.ContractVersion, LeaseMS: int(e.d.LeaseTTL.Milliseconds())}
-	missing, err := e.query(ctx, sqlMissingRows, gw.ID, gw.Boot, conns, topics, joinRefs)
+	resp := realtime.LeaseResp{V: realtime.ContractVersion, LeaseMS: int(s.d.LeaseTTL.Milliseconds())}
+	missing, err := s.query(ctx, sqlMissingRows, gw.ID, gw.Boot, conns, topics, joinRefs)
 	if err != nil {
 		return swept, realtime.LeaseResp{}, err
 	}
 	for _, m := range missing {
 		resp.Missing = append(resp.Missing, [3]string{str(m["conn_id"]), str(m["topic"]), str(m["join_ref"])})
 	}
-	if resp.Channels, err = e.fanoutOps(ctx, gw, r.Host); err != nil {
+	if resp.Channels, err = s.fanoutOps(ctx, gw, r.Host); err != nil {
 		return swept, realtime.LeaseResp{}, err
 	}
-	e.sw.markSwept()
-	swept += e.sw.sweep(ctx, gw.ID)
-	e.sw.maybeMaintain(ctx)
+	s.sw.markSwept()
+	swept += s.sw.sweep(ctx, gw.ID)
+	s.sw.maybeMaintain(ctx)
 	return swept, resp, nil
 }
 
 // fanoutOps states the fanout mode of every topic the gateway holds, healing missed switches.
-func (e *sessions) fanoutOps(ctx context.Context, gw realtime.GatewayRef, host string) ([]realtime.ChannelOp, error) {
-	rows, err := e.query(ctx, sqlGatewayTopics, gw.ID, gw.Boot, host)
+func (s *sessions) fanoutOps(ctx context.Context, gw realtime.GatewayRef, host string) ([]realtime.ChannelOp, error) {
+	rows, err := s.query(ctx, sqlGatewayTopics, gw.ID, gw.Boot, host)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
-	keys := make([]TopicKey, len(rows))
+	keys := make([]topicKey, len(rows))
 	for i, r := range rows {
-		keys[i] = TopicKey{Topic: str(r["topic"]), Private: boolean(r["private"])}
+		keys[i] = topicKey{Topic: str(r["topic"]), Private: boolean(r["private"])}
 	}
-	var live map[TopicKey][]gateway
-	err = e.withTx(ctx, serviceSession, func(tx domain.Tx) (err error) {
+	var live map[topicKey][]gateway
+	err = s.withTx(ctx, serviceSession, func(tx domain.Tx) (err error) {
 		live, err = liveGateways(ctx, tx, keys)
 		return err
 	})

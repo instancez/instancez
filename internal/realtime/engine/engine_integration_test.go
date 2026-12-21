@@ -430,9 +430,9 @@ func TestRouteSendsOthersViaSender(t *testing.T) {
 		{Recipient: realtime.Recipient{Conn: "mine", Topic: "realtime:r", JoinRef: "1"}, GatewayID: "gw1", URL: "http://gw1"},
 		{Recipient: realtime.Recipient{Conn: "ghost", Topic: "realtime:r", JoinRef: "1"}, GatewayID: "gw2", URL: "http://gw2"},
 	}
-	mine, err := eng.s.r.route(withHost(context.Background(), "h"), "gw1", []RoutedMsg{{Event: "broadcast", Data: []byte(`{"event":"e"}`), To: to}})
-	if err != nil || len(mine) != 1 || mine[0].To[0].Conn != "mine" {
-		t.Fatalf("mine=%v err=%v", mine, err)
+	mine := eng.s.r.route(withHost(context.Background(), "h"), "gw1", []routedMsg{{Event: "broadcast", Data: []byte(`{"event":"e"}`), To: to}})
+	if len(mine) != 1 || mine[0].To[0].Conn != "mine" {
+		t.Fatalf("mine=%v", mine)
 	}
 	if len(env.sender.batches["http://gw2"]) != 1 {
 		t.Fatalf("batches %v", env.sender.batches)
@@ -500,16 +500,20 @@ func TestAuthorizeTopicRunsAsUserAndRollsBack(t *testing.T) {
 	}
 }
 
-func TestSubForRoundTrip(t *testing.T) {
+func TestLoadSubRoundTrip(t *testing.T) {
 	env := itSetup(t)
 	eng := env.engine("gw1", nil)
 	mustEvent(t, eng, "gw1", "c1", "phx_join", "realtime:r", "5", map[string]any{"access_token": env.user(testUA, jwt.MapClaims{"email": "e@x.io"})}, testPK)
-	s, err := eng.s.subFor(context.Background(), "c1", "realtime:r")
-	if err != nil || s == nil || s.JoinRef != "5" || s.Session.UserID != testUA || s.Session.Role != "authenticated" || s.Session.Email != "e@x.io" || s.TokenExp == nil || s.Claims["email"] != "e@x.io" {
+	row, err := eng.s.loadSub(context.Background(), "c1", "realtime:r")
+	if err != nil || row == nil {
+		t.Fatalf("loadSub: %v %v", row, err)
+	}
+	s := row.Sub
+	if s.JoinRef != "5" || s.Session.UserID != testUA || s.Session.Role != "authenticated" || s.Session.Email != "e@x.io" || s.TokenExp == nil || s.Claims["email"] != "e@x.io" {
 		t.Fatalf("sub %+v err %v", s, err)
 	}
-	if s, err := eng.s.subFor(context.Background(), "nope", "realtime:r"); s != nil || err != nil {
-		t.Fatalf("missing: %v %v", s, err)
+	if row, err := eng.s.loadSub(context.Background(), "nope", "realtime:r"); row != nil || err != nil {
+		t.Fatalf("missing: %v %v", row, err)
 	}
 }
 

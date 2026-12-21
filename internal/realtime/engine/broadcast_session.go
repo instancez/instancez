@@ -8,8 +8,8 @@ import (
 	"github.com/instancez/instancez/internal/realtime"
 )
 
-func (e *sessions) onBroadcast(ctx context.Context, s Sub, f realtime.Frame) (realtime.Result, error) {
-	c := chanID{conn: s.Conn, topic: f.Topic, joinRef: s.JoinRef, ref: deref(f.Ref)}
+func (s *sessions) onBroadcast(ctx context.Context, sub Sub, f realtime.Frame) (realtime.Result, error) {
+	c := chanID{conn: sub.Conn, topic: f.Topic, joinRef: sub.JoinRef, ref: deref(f.Ref)}
 	var p struct {
 		Event   string          `json:"event"`
 		Payload json.RawMessage `json:"payload"`
@@ -29,7 +29,7 @@ func (e *sessions) onBroadcast(ctx context.Context, s Sub, f realtime.Frame) (re
 		}
 		p.Payload = nil
 	}
-	ttl, _, perr := ParsePersist(p.Meta)
+	ttl, _, perr := parsePersist(p.Meta)
 	var (
 		mine   []realtime.Outbound
 		ackErr string
@@ -38,14 +38,14 @@ func (e *sessions) onBroadcast(ctx context.Context, s Sub, f realtime.Frame) (re
 	if perr != nil {
 		ackErr = "persistence_invalid_ttl"
 	} else {
-		_, ackErr, mine, err = e.disp.broadcast(ctx, s.GatewayID, &s, s.SubTopic, s.Private, p.Event, p.Payload, bin, ttl)
+		ackErr, mine, err = s.disp.broadcast(ctx, sub.GatewayID, send{From: &sub, RESTSend: RESTSend{Topic: sub.SubTopic, Private: sub.Private, Event: p.Event, Data: p.Payload, Bin: bin, TTL: ttl}})
 		if err != nil {
-			e.d.Logger.Warn("realtime broadcast failed", "host", hostOf(ctx), "conn_id", s.Conn, "topic", f.Topic, "err", err)
+			s.d.Logger.Warn("realtime broadcast failed", "host", hostOf(ctx), "conn_id", sub.Conn, "topic", f.Topic, "err", err)
 			ackErr = "unable_to_connect_to_project"
 		}
 	}
 	res := realtime.Result{Messages: mine}
-	if s.Ack && c.ref != "" {
+	if sub.Ack && c.ref != "" {
 		if ackErr == "" {
 			res.Messages = append(res.Messages, reply(c, "ok", map[string]any{}))
 		} else {

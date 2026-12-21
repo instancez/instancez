@@ -72,9 +72,9 @@ func TestReplayServePathRoundTrip(t *testing.T) {
 	eng := d.eng("gw1", d.req)
 	d.bcJoin(eng, "gw1", "tx", "room", true, map[string]any{"ack": true})
 	for i := 1; i <= 3; i++ {
-		d.bcSend(eng, "gw1", "tx", "room", bp("e", map[string]any{"i": i}, map[string]any{"persist": true}))
+		d.bcSend(eng, "gw1", "tx", "room", bcast("e", map[string]any{"i": i}, map[string]any{"persist": true}))
 	}
-	d.bcSend(eng, "gw1", "tx", "room", bp("unpersisted", 1, nil))
+	d.bcSend(eng, "gw1", "tx", "room", bcast("unpersisted", 1, nil))
 	got := replayedMsgs(replayJoinRes(d, eng, "late", "room", map[string]any{}))
 	if len(got) != 3 {
 		t.Fatalf("got %d, want the 3 persisted", len(got))
@@ -198,11 +198,11 @@ func TestReplayUsesIndexOneQuery(t *testing.T) {
 
 	eng, cdb := d.countingEngine("gw1")
 	d.bcJoin(eng, "gw1", "warm", "room0", true, nil)
-	b0 := cdb.stmts.Load()
+	b0 := cdb.stmts()
 	d.bcJoin(eng, "gw1", "plain", "room1", true, nil)
-	b1 := cdb.stmts.Load()
+	b1 := cdb.stmts()
 	d.bcJoin(eng, "gw1", "c1", "room2", true, map[string]any{"replay": map[string]any{}})
-	if plain, withReplay := b1-b0, cdb.stmts.Load()-b1; withReplay != plain+1 {
+	if plain, withReplay := b1-b0, cdb.stmts()-b1; withReplay != plain+1 {
 		t.Fatalf("plain join %d statements, replay join %d, want one more", plain, withReplay)
 	}
 }

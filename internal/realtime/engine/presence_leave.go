@@ -15,19 +15,19 @@ import (
 const sqlDeleteConnPresence = `DELETE FROM realtime.presence WHERE conn_id = $1 AND topic = $2
 RETURNING conn_id, topic, key, phx_ref, meta::text AS meta`
 
-func groupLeaves(deleted []DeletedSub) map[TopicKey]json.RawMessage {
-	leaves := map[TopicKey]map[string][]Meta{}
+func groupLeaves(deleted []DeletedSub) map[topicKey]json.RawMessage {
+	leaves := map[topicKey]map[string][]Meta{}
 	for _, d := range deleted {
 		if d.Presence == nil {
 			continue
 		}
-		k := TopicKey{d.Topic, d.Private}
+		k := topicKey{d.Topic, d.Private}
 		if leaves[k] == nil {
 			leaves[k] = map[string][]Meta{}
 		}
 		leaves[k][d.Presence.Key] = append(leaves[k][d.Presence.Key], Meta{PhxRef: d.Presence.PhxRef, Fields: d.Presence.Meta})
 	}
-	out := make(map[TopicKey]json.RawMessage, len(leaves))
+	out := make(map[topicKey]json.RawMessage, len(leaves))
 	for k, l := range leaves {
 		out[k] = encodeDiff(nil, l)
 	}
@@ -35,8 +35,8 @@ func groupLeaves(deleted []DeletedSub) map[TopicKey]json.RawMessage {
 }
 
 // sortedKeys orders topics so outbound order is deterministic.
-func sortedKeys(m map[TopicKey]json.RawMessage) []TopicKey {
-	return slices.SortedFunc(maps.Keys(m), func(a, b TopicKey) int {
+func sortedKeys(m map[topicKey]json.RawMessage) []topicKey {
+	return slices.SortedFunc(maps.Keys(m), func(a, b topicKey) int {
 		return cmp.Or(strings.Compare(a.Topic, b.Topic), cmp.Compare(btoi(a.Private), btoi(b.Private)))
 	})
 }
@@ -63,9 +63,9 @@ func (e *core) leavePresence(ctx context.Context, tx domain.Tx, deleted []Delete
 		e.d.Logger.Warn("realtime presence leave recipients failed", "host", hostOf(ctx), "err", err)
 		return nil
 	}
-	to := map[TopicKey][]realtime.Recipient{}
+	to := map[topicKey][]realtime.Recipient{}
 	for _, r := range rows {
-		k := TopicKey{str(r["topic"]), boolean(r["private"])}
+		k := topicKey{str(r["topic"]), boolean(r["private"])}
 		to[k] = append(to[k], realtime.Recipient{Conn: str(r["conn_id"]), Topic: k.Topic, JoinRef: str(r["join_ref"])})
 	}
 	var out []realtime.Outbound

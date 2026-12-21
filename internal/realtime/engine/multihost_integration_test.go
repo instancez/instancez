@@ -69,7 +69,7 @@ func TestMultiHostBroadcastBothDirections(t *testing.T) {
 	}
 	for _, from := range []struct{ conn, host, other string }{{"ca", "a.example.com", "cb"}, {"cb", "b.example.com", "ca"}} {
 		d.reset()
-		res := hostEvent(t, eng, from.host, from.conn, "broadcast", "realtime:room", bp("e", map[string]any{"n": 1}, nil))
+		res := hostEvent(t, eng, from.host, from.conn, "broadcast", "realtime:room", bcast("e", map[string]any{"n": 1}, nil))
 		var mine []string
 		for _, m := range res.Messages {
 			for _, r := range m.To {

@@ -35,11 +35,7 @@ type Deps struct {
 	InlineSweep     bool // Lambda: requests sweep, no background goroutine
 }
 
-type Engine struct {
-	s    *sessions
-	disp *dispatcher
-	sw   *sweeper
-}
+type Engine struct{ s *sessions }
 
 // sessions owns the per-connection protocol; it holds no mutable state.
 type sessions struct {
@@ -73,8 +69,7 @@ func New(d Deps) *Engine {
 	disp := &dispatcher{core: c, r: r}
 	sw := &sweeper{core: c, r: r, boots: map[string]string{}}
 	s := &sessions{core: c, disp: disp, r: r, sw: sw}
-	r.dropConns = s.dropConns
-	return &Engine{s: s, disp: disp, sw: sw}
+	return &Engine{s: s}
 }
 
 // InlineSweep reports Lambda mode: requests sweep and no background sweeper runs.
@@ -94,11 +89,11 @@ func hostOf(ctx context.Context) string {
 
 // Dispatch fans committed changes out to subscribers; it never returns an error.
 func (e *Engine) Dispatch(ctx context.Context, host string, rows []domain.Captured, gens []domain.Gen) {
-	e.disp.dispatch(ctx, host, rows, gens)
+	e.s.disp.dispatch(ctx, host, rows, gens)
 }
 
 // MaxChangesPerTx is the current per-transaction capture limit.
-func (e *Engine) MaxChangesPerTx() int { return e.disp.maxChangesPerTx() }
+func (e *Engine) MaxChangesPerTx() int { return e.s.realtimeConfig().EffectiveLimits().MaxChangesPerTx }
 
 // enter checks the contract version, tags ctx with the host and opens the entry span.
 func enter(ctx context.Context, v int, host, name string, attrs ...attribute.KeyValue) (context.Context, trace.Span, error) {
@@ -222,7 +217,7 @@ func (e *Engine) AuthenticateREST(ctx context.Context, apikey, bearer string) (d
 }
 
 // MaybeSweep sweeps dead gateways' rows at most every SweepEvery per process, inside the caller's request.
-func (e *Engine) MaybeSweep(ctx context.Context, host string) { e.sw.maybeSweep(ctx, host) }
+func (e *Engine) MaybeSweep(ctx context.Context, host string) { e.s.sw.maybeSweep(ctx, host) }
 
 // RunSweeper sweeps dead gateways' rows and maintains the tables every SweepEvery until ctx ends.
-func (e *Engine) RunSweeper(ctx context.Context) { e.sw.runSweeper(ctx) }
+func (e *Engine) RunSweeper(ctx context.Context) { e.s.sw.runSweeper(ctx) }

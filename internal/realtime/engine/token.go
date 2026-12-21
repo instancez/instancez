@@ -10,7 +10,7 @@ import (
 	"github.com/instancez/instancez/internal/realtime"
 )
 
-func (e *sessions) accessToken(ctx context.Context, ev realtime.Event, sub *subRow) (realtime.Result, error) {
+func (s *sessions) accessToken(ctx context.Context, ev realtime.Event, sub *subRow) (realtime.Result, error) {
 	c := chanOf(ev)
 	ok := realtime.Result{Messages: []realtime.Outbound{reply(c, "ok", map[string]any{})}}
 	var p struct {
@@ -20,10 +20,10 @@ func (e *sessions) accessToken(ctx context.Context, ev realtime.Event, sub *subR
 	if p.AccessToken == "" {
 		return ok, nil
 	}
-	id, err := e.identify(ctx, ev.APIKey, p.AccessToken)
+	id, err := s.identify(ctx, ev.APIKey, p.AccessToken)
 	var af *authFailure
 	if errors.As(err, &af) {
-		return e.closeChannel(ctx, ev, sub.Sub, systemMsg(c, "error", refreshReason(af.reason)))
+		return s.closeChannel(ctx, ev, sub.Sub, systemMsg(c, "error", refreshReason(af.reason)))
 	}
 	if err != nil {
 		return realtime.Result{}, err
@@ -36,22 +36,22 @@ func (e *sessions) accessToken(ctx context.Context, ev realtime.Event, sub *subR
 	next.Session, next.Claims = id.session, id.claims
 	caps := publicCaps
 	if sub.Private {
-		if caps, err = e.authorizeChannel(ctx, next, sub.PresenceEnabled); err != nil {
+		if caps, err = s.authorizeChannel(ctx, next, sub.PresenceEnabled); err != nil {
 			return realtime.Result{}, err
 		}
 		if !caps.canJoin() {
 			msg := "You no longer have permission to read from this Channel topic: " + sub.SubTopic
-			return e.closeChannel(ctx, ev, sub.Sub, systemMsg(c, "error", msg))
+			return s.closeChannel(ctx, ev, sub.Sub, systemMsg(c, "error", msg))
 		}
 	}
 
-	key := TopicKey{sub.Topic, sub.Private}
+	key := topicKey{sub.Topic, sub.Private}
 	var (
-		gws     map[TopicKey][]gateway
+		gws     map[topicKey][]gateway
 		updated bool
 		leaves  []realtime.Outbound
 	)
-	err = e.withTopicLock(ctx, []TopicKey{key}, func(tx domain.Tx) error {
+	err = s.withTopicLock(ctx, []topicKey{key}, func(tx domain.Tx) error {
 		n, err := tx.Exec(ctx, sqlUpdateIdentity, sub.Conn, sub.Topic, id.session.Role, id.session.UserID, id.session.Email,
 			claimsJSON(id.claims), id.exp, caps.Read, caps.Write, caps.Persist, caps.PresenceRead, caps.PresenceWrite, sub.JoinRef)
 		if err != nil {
@@ -64,12 +64,12 @@ func (e *sessions) accessToken(ctx context.Context, ev realtime.Event, sub *subR
 			}
 		}
 		if updated && !caps.PresenceWrite {
-			if leaves, err = e.dropPresenceTx(ctx, tx, sub.Sub); err != nil {
+			if leaves, err = s.dropPresenceTx(ctx, tx, sub.Sub); err != nil {
 				return err
 			}
 		}
 		var lerr error
-		gws, lerr = liveGateways(ctx, tx, []TopicKey{key})
+		gws, lerr = liveGateways(ctx, tx, []topicKey{key})
 		return lerr
 	})
 	if err != nil {
@@ -80,9 +80,9 @@ func (e *sessions) accessToken(ctx context.Context, ev realtime.Event, sub *subR
 	}
 	grant := &realtime.Grant{
 		Private: sub.Private, Read: caps.Read, Write: caps.Write, Presence: sub.PresenceEnabled,
-		Self: sub.Self, Ack: sub.Ack, Exp: id.exp, Vsn: sub.Vsn, Fanout: fanoutMode(len(gws[key])), Limits: e.limits(),
+		Self: sub.Self, Ack: sub.Ack, Exp: id.exp, Vsn: sub.Vsn, Fanout: fanoutMode(len(gws[key])), Limits: s.limits(),
 	}
-	ok.Messages = append(ok.Messages, e.r.deliverFrom(ctx, ev.Gateway.ID, leaves)...)
+	ok.Messages = append(ok.Messages, s.r.deliverFrom(ctx, ev.Gateway.ID, leaves)...)
 	ok.Channels = []realtime.ChannelOp{{Op: "set", Conn: sub.Conn, Topic: sub.Topic, JoinRef: sub.JoinRef, Grant: grant}}
 	return ok, nil
 }
@@ -95,8 +95,8 @@ func refreshReason(reason string) string {
 }
 
 // closeChannel pushes a system error, drops the subscription and closes the channel.
-func (e *sessions) closeChannel(ctx context.Context, ev realtime.Event, sub Sub, system realtime.Outbound) (realtime.Result, error) {
-	res, err := e.dropSub(ctx, ev, sub)
+func (s *sessions) closeChannel(ctx context.Context, ev realtime.Event, sub Sub, system realtime.Outbound) (realtime.Result, error) {
+	res, err := s.dropSub(ctx, ev, sub)
 	if err != nil {
 		return realtime.Result{}, err
 	}

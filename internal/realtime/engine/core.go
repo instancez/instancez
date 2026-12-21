@@ -37,7 +37,7 @@ func (c *core) query(ctx context.Context, sql string, args ...any) ([]map[string
 }
 
 // withTopicLock runs fn in one service tx holding every topic lock, taken in hash order.
-func (c *core) withTopicLock(ctx context.Context, topics []TopicKey, fn func(tx domain.Tx) error) error {
+func (c *core) withTopicLock(ctx context.Context, topics []topicKey, fn func(tx domain.Tx) error) error {
 	keys := make([]string, 0, len(topics))
 	for _, k := range topics {
 		keys = append(keys, lockKey(k))
@@ -66,20 +66,11 @@ func (c *core) loadSub(ctx context.Context, conn, topic string) (*subRow, error)
 	return &r, nil
 }
 
-func (c *core) subFor(ctx context.Context, conn, topic string) (*Sub, error) {
-	row, err := c.loadSub(ctx, conn, topic)
-	if err != nil || row == nil {
-		return nil, err
-	}
-	return &row.Sub, nil
-}
-
-func (c *core) execCount(ctx context.Context, sql string, args ...any) (n int64, err error) {
-	err = c.withTx(ctx, serviceSession, func(tx domain.Tx) (err error) {
-		n, err = tx.Exec(ctx, sql, args...)
+func (c *core) exec(ctx context.Context, sql string, args ...any) error {
+	return c.withTx(ctx, serviceSession, func(tx domain.Tx) error {
+		_, err := tx.Exec(ctx, sql, args...)
 		return err
 	})
-	return n, err
 }
 
 func (c *core) realtimeConfig() *domain.Realtime {
