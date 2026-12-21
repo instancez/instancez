@@ -1,6 +1,5 @@
 //go:build !unix
 
-// Package procutil holds helpers for test-spawned child processes.
 package procutil
 
 import "os/exec"
