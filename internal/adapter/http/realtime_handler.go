@@ -35,31 +35,6 @@ type RealtimeDeps struct {
 	restRate        restLimiter
 }
 
-// RealtimeParts are the built pieces NewRealtimeDeps assembles.
-type RealtimeParts struct {
-	Engine                 *engine.Engine
-	Hub                    *gateway.Hub            // nil when the gateway is remote
-	Async                  *engine.AsyncDispatcher // nil in sync mode
-	Secret, PreviousSecret string
-	DispatchTimeout        time.Duration
-	LeaseEvery             time.Duration
-}
-
-// NewRealtimeDeps wires enabled realtime deps; the dispatcher is Async when set, else the engine.
-func NewRealtimeDeps(p RealtimeParts) *RealtimeDeps {
-	r := &RealtimeDeps{
-		Engine: p.Engine, Hub: p.Hub, Secret: p.Secret, PreviousSecret: p.PreviousSecret, Enabled: true,
-		async: p.Async, DispatchTimeout: p.DispatchTimeout, leaseEvery: p.LeaseEvery,
-	}
-	switch {
-	case p.Async != nil:
-		r.Dispatcher = p.Async
-	case p.Engine != nil:
-		r.Dispatcher = p.Engine
-	}
-	return r
-}
-
 // maybeSweep sweeps in the request only in Lambda, where no background sweeper runs.
 func (r *RealtimeDeps) maybeSweep(ctx context.Context, host string) {
 	if r.Engine != nil && r.Engine.InlineSweep() {

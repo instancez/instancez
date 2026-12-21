@@ -31,9 +31,9 @@ func NewRealtime(rs realtime.Settings, db domain.RequestDB, km *app.JWTKeyManage
 		LeaseTTL: rs.LeaseTTL, SweepEvery: rs.SweepEvery, BindingCacheTTL: rs.BindingCacheTTL,
 		InlineSweep: rs.Lambda,
 	}
-	parts := RealtimeParts{
-		Secret: rs.GatewaySecret, PreviousSecret: rs.GatewaySecretPrevious,
-		DispatchTimeout: rs.DispatchTimeout, LeaseEvery: leaseInterval(rs.LeaseTTL),
+	rd := &RealtimeDeps{
+		Enabled: true, Secret: rs.GatewaySecret, PreviousSecret: rs.GatewaySecretPrevious,
+		DispatchTimeout: rs.DispatchTimeout, leaseEvery: leaseInterval(rs.LeaseTTL),
 	}
 	up := &localUpstream{}
 	if rs.GatewayURL != "" {
@@ -48,25 +48,27 @@ func NewRealtime(rs realtime.Settings, db domain.RequestDB, km *app.JWTKeyManage
 			advertise = fmt.Sprintf("http://%s:%d", realtime.FirstNonLoopbackIP(), port)
 		}
 		ref := realtime.GatewayRef{ID: "gw-" + realtime.NewConnID(), Boot: realtime.NewBoot(), URL: advertise + "/realtime/v1/_send"}
-		parts.Hub = gateway.NewHub(gateway.Config{
+		rd.Hub = gateway.NewHub(gateway.Config{
 			Ref: ref, Upstream: up, Hosts: realtime.HostPolicy{Open: true, Loose: true}, SingleProject: true, Logger: logger, Metrics: realtime.Default,
 			HeartbeatTimeout: rs.Gateway.HeartbeatTimeout, IdleTimeout: rs.Gateway.IdleTimeout, OutboundQueue: rs.Gateway.OutboundQueue,
 		})
-		deps.Local, deps.LocalSender = ref, parts.Hub
+		deps.Local, deps.LocalSender = ref, rd.Hub
 	}
-	parts.Engine = engine.New(deps)
-	up.eng = parts.Engine
+	rd.Engine = engine.New(deps)
+	up.eng = rd.Engine
+	rd.Dispatcher = rd.Engine
 	if rs.DispatchAsync {
 		o := engine.AsyncOptions{
 			Workers: max(1, min(4, rs.DBPoolMax/2)), Queue: rs.DispatchQueue, Batch: rs.DispatchBatch,
-			Limit: parts.Engine.MaxChangesPerTx, Timeout: rs.DispatchTimeout, Logger: logger, Metrics: realtime.Default,
+			Limit: rd.Engine.MaxChangesPerTx, Timeout: rs.DispatchTimeout, Logger: logger, Metrics: realtime.Default,
 		}
 		if rs.Lambda {
-			o.After = parts.Engine.MaybeSweep
+			o.After = rd.Engine.MaybeSweep
 		}
-		parts.Async = engine.NewAsyncDispatcher(parts.Engine, o)
+		rd.async = engine.NewAsyncDispatcher(rd.Engine, o)
+		rd.Dispatcher = rd.async
 	}
-	return NewRealtimeDeps(parts)
+	return rd
 }
 
 // leaseInterval renews at a third of the TTL, falling back to the default when it is unset.

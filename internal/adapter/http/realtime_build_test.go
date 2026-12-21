@@ -19,15 +19,9 @@ import (
 
 func buildCfg() *domain.Config { return &domain.Config{} }
 
-func settingsOf(t *testing.T, env map[string]string) realtime.Settings {
-	t.Helper()
-	rs, err := realtime.SettingsFromEnv(func(k string) string { return env[k] })
-	require.NoError(t, err)
-	return rs
-}
-
 func TestNewRealtimeDisabledReturnsEmptyDeps(t *testing.T) {
-	rd := NewRealtime(settingsOf(t, map[string]string{"INSTANCEZ_REALTIME_ENABLED": "false"}), domain.RequestDB{}, nil, buildCfg, nil)
+	rd, err := newRTFromEnv(map[string]string{"INSTANCEZ_REALTIME_ENABLED": "false"}, domain.RequestDB{}, nil, buildCfg, nil)
+	require.NoError(t, err)
 	require.False(t, rd.Enabled)
 	require.Nil(t, rd.Engine)
 	require.Nil(t, rd.Hub)
@@ -42,14 +36,16 @@ func TestLeaseIntervalFallsBackOnZeroTTL(t *testing.T) {
 }
 
 func TestNewRealtimeGatewayModes(t *testing.T) {
-	local := NewRealtime(settingsOf(t, nil), domain.RequestDB{}, nil, buildCfg, nil)
+	local, err := newRTFromEnv(nil, domain.RequestDB{}, nil, buildCfg, nil)
+	require.NoError(t, err)
 	require.True(t, local.Enabled)
 	require.NotNil(t, local.Engine)
 	require.NotNil(t, local.Hub, "no gateway URL means an in-process hub")
 
-	remote := NewRealtime(settingsOf(t, map[string]string{
+	remote, err := newRTFromEnv(map[string]string{
 		"INSTANCEZ_REALTIME_GATEWAY_URL": "http://gw:4001", "INSTANCEZ_REALTIME_GATEWAY_SECRET": "s", "INSTANCEZ_REALTIME_GATEWAY_SECRET_PREVIOUS": "p",
-	}), domain.RequestDB{}, nil, buildCfg, nil)
+	}, domain.RequestDB{}, nil, buildCfg, nil)
+	require.NoError(t, err)
 	require.Nil(t, remote.Hub)
 	require.Equal(t, "s", remote.Secret)
 	require.Equal(t, "p", remote.PreviousSecret)
@@ -67,12 +63,15 @@ func TestNewRealtimeDispatchAndSweepModes(t *testing.T) {
 		"server forced sync":  {map[string]string{"INSTANCEZ_REALTIME_DISPATCH_MODE": "sync"}, false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			rd := NewRealtime(settingsOf(t, tc.env), domain.RequestDB{}, nil, buildCfg, nil)
+			rd, err := newRTFromEnv(tc.env, domain.RequestDB{}, nil, buildCfg, nil)
+			require.NoError(t, err)
 			a, isAsync := rd.Dispatcher.(*engine.AsyncDispatcher)
 			require.Equal(t, tc.async, isAsync, "dispatcher %T", rd.Dispatcher)
 			require.Equal(t, tc.inline, rd.Engine.InlineSweep())
 			if isAsync {
 				require.NoError(t, a.Close(context.Background()))
+			} else {
+				require.Same(t, rd.Engine, rd.Dispatcher)
 			}
 		})
 	}

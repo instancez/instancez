@@ -18,7 +18,6 @@ import (
 
 	"github.com/instancez/instancez/internal/app"
 	"github.com/instancez/instancez/internal/domain"
-	"github.com/instancez/instancez/internal/realtime"
 )
 
 const (
@@ -117,7 +116,14 @@ func newBcEnv(t *testing.T, o bcOpts) *bcEnv {
 	e.tx = tx
 	db := domain.RequestDB{Database: &stubDB{beginFn: func(context.Context) (domain.Tx, error) { return tx, o.beginErr }}}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	rd := newTestRealtime(t, db, e.km, func() *domain.Config { return cfg }, func(rs *realtime.Settings) { rs.Lambda = o.inline })
+	env := map[string]string{}
+	if o.inline {
+		env["AWS_LAMBDA_FUNCTION_NAME"] = "fn"
+	}
+	rd, err := newRTFromEnv(env, db, e.km, func() *domain.Config { return cfg }, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
 	e.rd = rd
 	e.srv = NewServer(ServerDeps{Config: cfg, DB: db, Logger: logger, DashboardMode: DashboardDisabled, JWTKeys: e.km, Realtime: rd})
 	t.Cleanup(func() { e.checkSQL(t) })

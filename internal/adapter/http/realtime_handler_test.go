@@ -51,7 +51,7 @@ func newRTEnvDB(t *testing.T, database domain.Database, env map[string]string, t
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	db := domain.RequestDB{Database: database}
-	rd, err := newRTFromEnv(func(k string) string { return env[k] }, db, stubKeys(t), func() *domain.Config { return cfg }, logger)
+	rd, err := newRTFromEnv(env, db, stubKeys(t), func() *domain.Config { return cfg }, logger)
 	if err != nil {
 		t.Fatal(err)
 	}

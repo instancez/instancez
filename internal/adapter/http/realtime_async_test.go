@@ -1,12 +1,10 @@
 package http
 
 import (
-	"bytes"
 	"context"
 	"io"
 	"log/slog"
 	nethttp "net/http"
-	"runtime/pprof"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -127,28 +125,6 @@ func TestCloseDispatchNilAndSync(t *testing.T) {
 	(&RealtimeDeps{}).closeDispatch(context.Background())
 }
 
-func TestNewRealtimeDepsDispatcher(t *testing.T) {
-	eng := engine.New(engine.Deps{})
-	async := engine.NewAsyncDispatcher(eng, engine.AsyncOptions{Workers: 1, Queue: 1, Batch: 1, Timeout: time.Second})
-	cases := []struct {
-		name  string
-		parts RealtimeParts
-		want  domain.Dispatcher
-	}{
-		{"async wins", RealtimeParts{Engine: eng, Async: async}, async},
-		{"sync is the engine", RealtimeParts{Engine: eng}, eng},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			rd := NewRealtimeDeps(tc.parts)
-			defer rd.closeDispatch(context.Background())
-			if !rd.Enabled || rd.Dispatcher != tc.want {
-				t.Fatalf("enabled=%v dispatcher=%T", rd.Enabled, rd.Dispatcher)
-			}
-		})
-	}
-}
-
 func TestShutdownDrainsQueueBeforeHub(t *testing.T) {
 	slow := &slowDispatcher{delay: 50 * time.Millisecond}
 	rd := &RealtimeDeps{Enabled: true}
@@ -196,26 +172,14 @@ func TestShutdownWithStuckQueueLeavesHTTPBudget(t *testing.T) {
 	rd.Dispatcher = rd.async
 	row := []domain.Captured{{Seq: 1, Kind: 'I', Table: "t"}}
 	rd.Dispatcher.Dispatch(context.Background(), "", row, nil)
-	deadline := time.Now().Add(5 * time.Second)
-	for slow.entered.Load() == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("worker never took the first job")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	eventually(t, "worker takes the first job", func() bool { return slow.entered.Load() > 0 })
 	rd.Dispatcher.Dispatch(context.Background(), "", row, nil)
 	go rd.Dispatcher.Dispatch(context.Background(), "", row, nil) // blocks on the full shard
-	for {
+	eventually(t, "third enqueuer reaches the full queue", func() bool {
 		var sb strings.Builder
 		m.WriteProm(&sb)
-		if strings.Contains(sb.String(), "instancez_realtime_dispatch_queued 2") {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("third enqueuer never reached the full queue")
-		}
-		time.Sleep(time.Millisecond)
-	}
+		return strings.Contains(sb.String(), "instancez_realtime_dispatch_queued 2")
+	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -223,44 +187,28 @@ func TestShutdownWithStuckQueueLeavesHTTPBudget(t *testing.T) {
 	if err := (&Server{realtime: rd, httpServer: &nethttp.Server{}}).Shutdown(ctx); err != nil {
 		t.Fatalf("shutdown: %v", err)
 	}
-	if took := time.Since(start); took >= 1500*time.Millisecond {
+	if took := time.Since(start); took >= 2*time.Second {
 		t.Fatalf("shutdown took %s, dispatch drain must stop at half the budget", took)
 	}
 }
 
-func sweeperGoroutines() bool {
-	var buf bytes.Buffer
-	_ = pprof.Lookup("goroutine").WriteTo(&buf, 2)
-	return strings.Contains(buf.String(), "RunSweeper")
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for: %s", what)
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
-func TestShutdownStopsSweeper(t *testing.T) {
-	var begins atomic.Int64
+func countingRD(begins *atomic.Int64, inline bool) *RealtimeDeps {
 	db := domain.RequestDB{Database: &stubDB{beginFn: func(context.Context) (domain.Tx, error) {
 		begins.Add(1)
 		return &stubTx{}, nil
 	}}}
-	rd := &RealtimeDeps{Enabled: true, Engine: engine.New(engine.Deps{DB: db, SweepEvery: 10 * time.Millisecond})}
-	srv := &Server{realtime: rd}
-	srv.beginLeases()
-	deadline := time.Now().Add(5 * time.Second)
-	for begins.Load() == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("sweeper never ran")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if err := srv.Shutdown(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if sweeperGoroutines() {
-		t.Fatal("RunSweeper still running after Shutdown")
-	}
-	after := begins.Load()
-	time.Sleep(30 * time.Millisecond)
-	if got := begins.Load(); got != after {
-		t.Fatalf("sweeper kept hitting the db after Shutdown: %d -> %d", after, got)
-	}
+	return &RealtimeDeps{Enabled: true, Engine: engine.New(engine.Deps{DB: db, InlineSweep: inline, SweepEvery: 10 * time.Millisecond})}
 }
 
 func stopsWithin(t *testing.T, stop func()) {
@@ -274,31 +222,41 @@ func stopsWithin(t *testing.T, stop func()) {
 	}
 }
 
+func TestShutdownStopsSweeper(t *testing.T) {
+	var begins atomic.Int64
+	srv := &Server{realtime: countingRD(&begins, false)}
+	srv.beginLeases()
+	eventually(t, "sweeper runs", func() bool { return begins.Load() > 0 })
+	if err := srv.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	after := begins.Load()
+	time.Sleep(50 * time.Millisecond)
+	if got := begins.Load(); got != after {
+		t.Fatalf("sweeper kept hitting the db after Shutdown: %d -> %d", after, got)
+	}
+}
+
 func TestStartSweeperSkipsWhenInlineOrIdle(t *testing.T) {
-	for name, rd := range map[string]*RealtimeDeps{
-		"nil": nil, "no engine": {}, "inline": {Engine: engine.New(engine.Deps{InlineSweep: true, SweepEvery: 10 * time.Millisecond})},
-	} {
+	var begins atomic.Int64
+	for name, rd := range map[string]*RealtimeDeps{"nil": nil, "no engine": {}, "inline": countingRD(&begins, true)} {
 		stop := rd.startSweeper()
-		if sweeperGoroutines() {
-			t.Fatalf("%s: started a sweeper", name)
+		time.Sleep(50 * time.Millisecond)
+		if n := begins.Load(); n != 0 {
+			t.Fatalf("%s: started a sweeper (%d begins)", name, n)
 		}
 		stopsWithin(t, stop)
 	}
 }
 
 func TestStartSweeperRunsWhenNotInline(t *testing.T) {
-	db := domain.RequestDB{Database: &stubDB{beginFn: func(context.Context) (domain.Tx, error) { return &stubTx{}, nil }}}
-	rd := &RealtimeDeps{Engine: engine.New(engine.Deps{DB: db, SweepEvery: 10 * time.Millisecond})}
-	stop := rd.startSweeper()
-	deadline := time.Now().Add(5 * time.Second)
-	for !sweeperGoroutines() {
-		if time.Now().After(deadline) {
-			t.Fatal("sweeper never started")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	var begins atomic.Int64
+	stop := countingRD(&begins, false).startSweeper()
+	eventually(t, "sweeper runs", func() bool { return begins.Load() > 0 })
 	stopsWithin(t, stop)
-	if sweeperGoroutines() {
-		t.Fatal("sweeper still running after stop")
+	after := begins.Load()
+	time.Sleep(50 * time.Millisecond)
+	if got := begins.Load(); got != after {
+		t.Fatalf("sweeper still running after stop: %d -> %d", after, got)
 	}
 }

@@ -170,7 +170,7 @@ func newEnv(t *testing.T, opts ...envOpt) *env {
 	e := &env{t: t, up: &fakeUp{}, metrics: realtime.NewMetrics()}
 	cfg := Config{
 		Ref: realtime.GatewayRef{ID: "gw-1", Boot: "b1", URL: "http://gw"}, Upstream: e.up, Hosts: policy,
-		Metrics: e.metrics, Logger: slog.New(slog.NewTextHandler(discard{}, nil)),
+		Metrics: e.metrics, Logger: slog.New(slog.DiscardHandler),
 	}
 	for _, o := range opts {
 		o(&cfg, e)
@@ -183,10 +183,6 @@ func newEnv(t *testing.T, opts ...envOpt) *env {
 	t.Cleanup(e.srv.Close)
 	return e
 }
-
-type discard struct{}
-
-func (discard) Write(p []byte) (int, error) { return len(p), nil }
 
 type tc struct {
 	t   *testing.T
