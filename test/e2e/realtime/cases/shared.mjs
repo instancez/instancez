@@ -379,15 +379,17 @@ export const cases = [
       assert(row, 'host B conn joined through its own serve')
       const to = [{ c: row.conn_id, t: 'realtime:foreign', j: row.join_ref }]
       const msg = (host) => ({ host, messages: [{ event: 'broadcast', data: { event: 'x', payload: {}, type: 'broadcast' }, to }] })
+      const isBroadcast = (f) => f.event === 'broadcast'
       const seenBefore = b.frames.length
+      const broadcastsSince = () => b.frames.slice(seenBefore).filter(isBroadcast).length
       const r = await send(`${gwUrl(stack)}/send`, derivedSecret(HOST), msg(HOST))
       assertEq(r.status, 200)
       assertEq(JSON.stringify((await r.json()).unknown ?? []), '[]', 'a conn of another host is ignored, not reported unknown')
       assert(metric(await stack.metrics('gw0'), 'instancez_realtime_messages_dropped_total', 'reason="foreign_conn"') >= 1, 'foreign_conn counted')
       const ok = await send(`${gwUrl(stack)}/send`, derivedSecret(HOST_B), msg(HOST_B))
       assertEq(ok.status, 200)
-      await waitFor(() => b.frames.length > seenBefore, 'control: host B own secret delivers', 5000)
-      assertEq(b.frames.length, seenBefore + 1, 'only the control reached host B, not the foreign frame')
+      await waitFor(() => broadcastsSince() >= 1, 'control: host B own secret delivers', 5000)
+      assertEq(broadcastsSince(), 1, 'only the control reached host B, not the foreign frame')
       b.ws.close()
     },
   },

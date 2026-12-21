@@ -7,7 +7,11 @@ import { deepStrictEqual as deepEqual } from 'node:assert/strict'
 const msg = (event, payload) => ({ type: 'broadcast', event, payload })
 const isProbe = (m) => m.event === 'probe'
 const seqs = (got) => got.filter((m) => !isProbe(m)).map((m) => m.payload.seq)
-const messagesPerSecond = Number(/messages_per_second:\s*(\d+)/.exec(readFileSync(new URL('../instancez.yaml', import.meta.url), 'utf8'))[1])
+const messagesPerSecond = (() => {
+  const m = /messages_per_second:\s*(\d+)/.exec(readFileSync(new URL('../instancez.yaml', import.meta.url), 'utf8'))
+  if (!m) throw new Error('messages_per_second not found in instancez.yaml')
+  return Number(m[1])
+})()
 const range = (n, from = 0) => Array.from({ length: n }, (_, i) => from + i)
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 

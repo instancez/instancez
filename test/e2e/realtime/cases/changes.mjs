@@ -5,7 +5,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createClient } from '@supabase/supabase-js'
 import { newClient, pausePg, unpausePg, freePorts, BIN, DSN, PUBLISHABLE, SECRET } from '../procs.mjs'
-import { join, assert, assertEq, waitFor, sleep, tally, assertDelivered, assertNoDuplicates } from '../util.mjs'
+import { join, assert, assertEq, waitFor, tally, assertDelivered, assertNoDuplicates } from '../util.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 
@@ -175,6 +175,8 @@ export const cases = [
       const dir = mkdtempSync(path.join(tmpdir(), 'inz-rte2e-dev-'))
       const cfg = path.join(dir, 'instancez.yaml')
       copyFileSync(path.join(here, '..', 'instancez.yaml'), cfg)
+      const original = readFileSync(cfg, 'utf8')
+      writeFileSync(cfg, `${readFileSync(cfg, 'utf8')}  rt_other:\n    rls_enabled: false\n    realtime: true\n    fields:\n      - { name: id, type: bigserial, primary_key: true }\n      - { name: title, type: text }\n`)
       const [port] = await freePorts(1)
       const log = []
       const dev = spawn(BIN, ['dev', '--config', cfg, '--port', String(port), '--watch', '--dashboard', 'disabled', '--no-telemetry'], {
@@ -194,6 +196,12 @@ export const cases = [
         const got = []
         const seen = join(sub, 'hot', {}, undefined, (p) => got.push(p))
         await seen.waitFor('SUBSCRIBED', 30000)
+        const fenced = []
+        const other = sub.channel('hot-other')
+        other.on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'rt_other' }, (p) => fenced.push(p))
+        const otherSeen = []
+        other.subscribe((s) => otherSeen.push(s))
+        await waitFor(() => otherSeen.includes('SUBSCRIBED'), 'fence channel SUBSCRIBED', 30000)
         const { data: first, error } = await admin.from('rt_items').insert({ title: 'while-on' }).select().single()
         assert(!error, `insert: ${error?.message}`)
         await waitFor(() => got.length === 1, 'change delivered while realtime is on')
@@ -207,10 +215,17 @@ export const cases = [
         const { data: off, error: offErr } = await admin.from('rt_items').insert({ title: 'while-off' }).select().single()
         assert(!offErr, `REST write after reload: ${offErr?.message}`)
         assert(off.id > first.id, 'write after reload committed')
-        await sleep(1500) // nothing is delivered once realtime is off, so no sentinel can follow
+        const { error: fenceErr } = await admin.from('rt_other').insert({ title: 'fence' })
+        assert(!fenceErr, `fence insert: ${fenceErr?.message}`)
+        await waitFor(() => fenced.length === 1, 'fence row on the still-realtime table arrives after while-off')
         assertEq(got.length, 1, `no change delivered after realtime was turned off (${JSON.stringify(got.slice(1))})`)
         assertEq(dev.exitCode, null, 'inz dev survived the reload')
       } finally {
+        // Restore the shared schema so later cases don't see rt_other as a destructive drop.
+        const reloads = () => log.filter((l) => /config reloaded successfully/.test(l)).length
+        const before = reloads()
+        writeFileSync(cfg, original)
+        await waitFor(() => reloads() > before, 'restore reload applied', 20000).catch(() => {})
         dev.kill('SIGKILL')
       }
     },

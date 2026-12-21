@@ -9,9 +9,10 @@ export const knob = (env, name, dflt) => {
   const v = { ...process.env, ...env }[name]
   if (v === undefined || v === '') return dflt
   if (!DURATION.test(v)) throw new Error(`bad duration ${name}=${v}`)
+  if (v.startsWith('-')) throw new Error(`negative duration ${name}=${v}`)
   let sum = 0
   for (const [, n, u] of v.matchAll(PART)) sum += Number(n) * UNIT[u]
-  return v.startsWith('-') ? -sum : sum
+  return sum
 }
 
 export const KNOBS = {

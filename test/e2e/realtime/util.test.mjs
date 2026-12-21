@@ -10,11 +10,16 @@ test('knob parses Go durations', () => {
   assert.equal(knob({ K: '+2h' }, 'K', 9), 7200)
   assert.equal(knob({ K: '250us' }, 'K', 9), 0.00025)
   assert.equal(knob({ K: '0' }, 'K', 9), 0)
+  assert.equal(knob({ K: '2µs' }, 'K', 9), 0.000002)
 })
 
 test('knob falls back on unset or empty', () => {
   assert.equal(knob({}, 'NOPE_UNSET', 9), 9)
   assert.equal(knob({ K: '' }, 'K', 9), 9)
+})
+
+test('knob rejects negatives like EnvDur', () => {
+  assert.throws(() => knob({ K: '-1s' }, 'K', 9), /negative/)
 })
 
 test('knob rejects garbage', () => {
