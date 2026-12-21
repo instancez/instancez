@@ -15,7 +15,7 @@ for (const f of readdirSync(dir).filter((f) => f.endsWith('.mjs')).sort()) {
 }
 
 process.on('exit', killAll)
-for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { killAll(); process.exit(130) })
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { killAll(); process.exit(sig === 'SIGINT' ? 130 : 143) })
 
 const caseTimeoutMs = Number(process.env.RT_E2E_CASE_TIMEOUT_MS) || 180_000
 const withTimeout = (p, ms, name) => {
