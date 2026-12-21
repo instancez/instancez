@@ -28,13 +28,6 @@ func (f *fakeTx) DrainCommit(context.Context) ([]domain.Captured, []domain.Gen, 
 	return f.rows, f.gens, f.drainErr
 }
 
-type plainTx struct {
-	domain.Tx
-	log *[]string
-}
-
-func (p *plainTx) Commit(context.Context) error { *p.log = append(*p.log, "commit"); return nil }
-
 type spyDispatcher struct {
 	log   *[]string
 	panic bool
@@ -84,7 +77,6 @@ func TestRealtimeCommit(t *testing.T) {
 		}, true, "", false, true, 200, []string{"drain_commit"}},
 		{"tx=rollback emits nothing", func(l *[]string) domain.Tx { return &fakeTx{log: l, rows: row} }, true, "rollback", false, true, 200, []string{"rollback"}},
 		{"capture off commits plainly", func(l *[]string) domain.Tx { return &fakeTx{log: l, rows: row} }, false, "", false, true, 200, []string{"commit"}},
-		{"tx without drainer commits plainly", func(l *[]string) domain.Tx { return &plainTx{log: l} }, true, "", false, true, 200, []string{"commit"}},
 		{"dispatcher panic keeps write ok", func(l *[]string) domain.Tx { return &fakeTx{log: l, rows: row} }, true, "", true, true, 200, []string{"drain_commit", "dispatch"}},
 	}
 	for _, tc := range cases {

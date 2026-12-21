@@ -311,7 +311,7 @@ func TestRealtimeSendPolicyDeniedNotDelivered(t *testing.T) {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}
-	rows, gens, err := tx.(domain.CaptureDrainer).DrainCommit(ctx)
+	rows, gens, err := tx.DrainCommit(ctx)
 	if err != nil {
 		t.Fatalf("drain/commit: %v", err)
 	}

@@ -18,7 +18,6 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/instancez/instancez/internal/realtime"
-	"github.com/instancez/instancez/internal/realtime/phx"
 )
 
 func TestHeartbeatEchoesRef(t *testing.T) {
@@ -743,30 +742,6 @@ func TestBinaryClientBroadcastForwarded(t *testing.T) {
 	if j.Binary || j.PayloadB64 != "" || !strings.Contains(string(j.Payload), `"payload":{"x":1}`) {
 		t.Errorf("json frame %+v %s", j, j.Payload)
 	}
-}
-
-func TestBroadcastFilter(t *testing.T) {
-	e := newEnv(t)
-	e.up.setHandler(joinHandler(realtime.Grant{Write: true}))
-	var seen atomic.Int32
-	e.hub.SetBroadcastFilter(func(c *Conn, m phx.Msg) bool {
-		seen.Add(1)
-		return strings.Contains(string(m.Payload), `"handle"`)
-	})
-	c := e.dial("p1.example.com")
-	c.join("realtime:room", "1")
-	c.send(`["1","2","realtime:room","broadcast",{"handle":true}]`)
-	c.send(`["1","3","realtime:room","broadcast",{"type":"broadcast","event":"e","payload":{}}]`)
-	eventually(t, "unhandled forwarded", func() bool { return len(e.up.kind("frame")) == 2 })
-	if seen.Load() != 2 {
-		t.Errorf("filter saw %d", seen.Load())
-	}
-	if f := e.up.kind("frame")[1].Frame; deref(f.Ref) != "3" {
-		t.Errorf("handled frame was forwarded: %+v", f)
-	}
-	e.hub.SetBroadcastFilter(nil)
-	c.send(`["1","4","realtime:room","broadcast",{"handle":true}]`)
-	eventually(t, "nil filter forwards", func() bool { return len(e.up.kind("frame")) == 3 })
 }
 
 func TestDisconnectForwardedAndStateCleaned(t *testing.T) {

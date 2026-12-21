@@ -38,9 +38,7 @@ type Deps struct {
 }
 
 type Engine struct {
-	d          Deps
-	leaveHooks []LeaveHook
-	handlers   map[string]FrameHandler
+	d Deps
 
 	mu           sync.Mutex
 	lastSweep    time.Time
@@ -69,16 +67,8 @@ func New(d Deps) *Engine {
 	if d.BindingCacheTTL <= 0 {
 		d.BindingCacheTTL = realtime.DefaultBindingCacheTTL
 	}
-	e := &Engine{d: d, handlers: map[string]FrameHandler{}, boots: map[string]string{}}
-	RegisterBroadcast(e)
-	RegisterPresence(e)
-	return e
+	return &Engine{d: d, boots: map[string]string{}}
 }
-
-// OnLeave and Handle must be called before the first Event.
-func (e *Engine) OnLeave(h LeaveHook) { e.leaveHooks = append(e.leaveHooks, h) }
-
-func (e *Engine) Handle(event string, h FrameHandler) { e.handlers[event] = h }
 
 type hostKey struct{}
 
@@ -195,8 +185,8 @@ func (e *Engine) frame(ctx context.Context, ev realtime.Event) (realtime.Result,
 	case "access_token":
 		return e.accessToken(ctx, ev, sub)
 	}
-	if h, ok := e.handlers[f.Event]; ok {
-		return h(ctx, sub.Sub, *f)
+	if f.Event == "broadcast" {
+		return e.onBroadcast(ctx, sub.Sub, *f)
 	}
 	return realtime.Result{}, nil
 }

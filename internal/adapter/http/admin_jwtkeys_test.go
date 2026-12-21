@@ -3,11 +3,13 @@ package http
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/instancez/instancez/internal/app"
@@ -87,9 +89,9 @@ func TestHandleRotateJWTKey(t *testing.T) {
 // (QueryRow -> nil) and rotate's two Exec calls succeed.
 type rotateFakeDB struct{}
 
-func (rotateFakeDB) Close() error                                           { return nil }
-func (rotateFakeDB) Ping(ctx context.Context) error                         { return nil }
-func (rotateFakeDB) EnsureMigrationsTable(ctx context.Context) error         { return nil }
+func (rotateFakeDB) Close() error                                    { return nil }
+func (rotateFakeDB) Ping(ctx context.Context) error                  { return nil }
+func (rotateFakeDB) EnsureMigrationsTable(ctx context.Context) error { return nil }
 func (rotateFakeDB) GetLastMigration(ctx context.Context) (*domain.Migration, error) {
 	return nil, nil
 }
@@ -121,3 +123,11 @@ func (rotateFakeTx) QueryRow(ctx context.Context, q string, a ...any) (map[strin
 func (rotateFakeTx) Exec(ctx context.Context, q string, a ...any) (int64, error) { return 1, nil }
 func (rotateFakeTx) Commit(ctx context.Context) error                            { return nil }
 func (rotateFakeTx) Rollback(ctx context.Context) error                          { return nil }
+
+func (rotateFakeTx) DrainCommit(context.Context) ([]domain.Captured, []domain.Gen, error) {
+	return nil, nil, errors.New("not supported")
+}
+
+func (rotateFakeTx) QuerySessions(context.Context, []domain.SessionStmt, time.Duration) ([][]map[string]any, error) {
+	return nil, errors.New("not supported")
+}

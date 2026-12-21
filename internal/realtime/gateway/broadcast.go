@@ -22,16 +22,14 @@ type fastMsg struct {
 	msg     phx.Msg
 }
 
-// FastPath fans local broadcasts out in-process; anything it cannot prove safe goes to serve.
-func FastPath(h *Hub) BroadcastFilter {
-	return func(c *Conn, m phx.Msg) bool {
-		fm := c.fastPrepare(m)
-		if fm == nil || !c.tryInline() {
-			return false
-		}
-		c.fastDeliver(fm)
-		return true
+// fastBroadcast fans a local broadcast out in-process; anything it cannot prove safe goes to serve.
+func (c *Conn) fastBroadcast(m phx.Msg) bool {
+	fm := c.fastPrepare(m)
+	if fm == nil || !c.tryInline() {
+		return false
 	}
+	c.fastDeliver(fm)
+	return true
 }
 
 // tryInline spends a bucket token only when no earlier frame is queued.

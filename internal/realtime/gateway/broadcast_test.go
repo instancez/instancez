@@ -126,7 +126,7 @@ func (r *fastRig) conn(host, id, vsn string, g realtime.Grant) *Conn {
 	return c
 }
 
-func (r *fastRig) send(c *Conn, m phx.Msg) bool { return (*r.h.filter.Load())(c, m) }
+func (r *fastRig) send(c *Conn, m phx.Msg) bool { return c.fastBroadcast(m) }
 
 func (r *fastRig) broadcasts(path string) string {
 	return fmt.Sprintf(`instancez_realtime_broadcasts_total{path=%q} 1`, path)
@@ -735,12 +735,11 @@ func BenchmarkFastPathFanout100(b *testing.B) {
 		rx[i].setGrant(room, "j", readGrant())
 	}
 	m := jsonBC(room, "1", "e", `{"hello":"world"}`)
-	f := *h.filter.Load()
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		s.bucket.tokens = bucketBurst
-		f(s, m)
+		s.fastBroadcast(m)
 		for _, c := range rx {
 			c.outQ = c.outQ[:0]
 		}

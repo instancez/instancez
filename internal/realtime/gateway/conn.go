@@ -241,7 +241,7 @@ func (c *Conn) handle(typ websocket.MessageType, data []byte) {
 		return
 	}
 	if m.Event == "broadcast" {
-		if f := c.hub.filter.Load(); f != nil && (*f)(c, m) {
+		if c.fastBroadcast(m) {
 			return
 		}
 		if c.rejectOversized(m) {
@@ -460,11 +460,9 @@ func (c *Conn) process(m phx.Msg) {
 				return
 			}
 		}
-		if c.hub.filter.Load() != nil {
-			if fm := c.fastPrepare(m); fm != nil {
-				c.fastDeliver(fm)
-				return
-			}
+		if fm := c.fastPrepare(m); fm != nil {
+			c.fastDeliver(fm)
+			return
 		}
 	}
 	c.forward(m)

@@ -203,21 +203,11 @@ type Dispatcher interface {
 	Dispatch(ctx context.Context, rows []Captured, gens []Gen)
 }
 
-// CaptureDrainer drains the capture buffer and commits in one round trip; *DrainSkipped means committed without rows.
-type CaptureDrainer interface {
-	DrainCommit(ctx context.Context) ([]Captured, []Gen, error)
-}
-
 // SessionStmt is one statement to run under its own session.
 type SessionStmt struct {
 	Session Session
 	SQL     string
 	Args    []any
-}
-
-// SessionBatcher runs statements, each under its own session, in one round trip.
-type SessionBatcher interface {
-	QuerySessions(ctx context.Context, stmts []SessionStmt, timeout time.Duration) ([][]map[string]any, error)
 }
 
 // DrainSkipped means the drain failed outside constraint checking and was rolled back to a savepoint, so the tx can still commit.

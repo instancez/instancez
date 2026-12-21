@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync/atomic"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -18,12 +16,7 @@ import (
 	"github.com/instancez/instancez/internal/realtime/engine"
 )
 
-const (
-	realtimeDepsKey = "realtime_deps"
-	noDrainerLogGap = time.Minute
-)
-
-var lastNoDrainerLog atomic.Int64
+const realtimeDepsKey = "realtime_deps"
 
 // captureNeeds is the per-config answer to "can a write here produce realtime changes".
 type captureNeeds struct {
@@ -82,12 +75,7 @@ func realtimeCommit(c *gin.Context, ctx context.Context, tx domain.Tx, prefer st
 	if !capturing || prefer == "rollback" {
 		return finishTx(c, tx, ctx, prefer)
 	}
-	drainer, canDrain := tx.(domain.CaptureDrainer)
-	if !canDrain {
-		warnNoDrainer()
-		return finishTx(c, tx, ctx, prefer)
-	}
-	rows, gens, err := drainer.DrainCommit(ctx)
+	rows, gens, err := tx.DrainCommit(ctx)
 	var skipped *domain.DrainSkipped
 	if errors.As(err, &skipped) {
 		slog.Warn("realtime drain failed, committing the write without dispatch", "err", skipped.Err)
@@ -100,12 +88,6 @@ func realtimeCommit(c *gin.Context, ctx context.Context, tx domain.Tx, prefer st
 	}
 	afterCommit(c, rows, gens)
 	return true
-}
-
-func warnNoDrainer() {
-	if realtime.LogEvery(&lastNoDrainerLog, noDrainerLogGap) {
-		slog.Warn("realtime capture is on but the transaction cannot drain; changes are not dispatched")
-	}
 }
 
 // afterCommit dispatches drained rows without ever failing the write.

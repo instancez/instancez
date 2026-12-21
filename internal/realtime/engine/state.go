@@ -233,15 +233,11 @@ func (e *Engine) deletePairs(ctx context.Context, tx domain.Tx, conns, topics []
 	return out, nil
 }
 
-func (e *Engine) runLeaveHooks(ctx context.Context, tx domain.Tx, deleted []DeletedSub) []realtime.Outbound {
+func (e *Engine) onLeave(ctx context.Context, tx domain.Tx, deleted []DeletedSub) []realtime.Outbound {
 	if len(deleted) == 0 {
 		return nil
 	}
-	var out []realtime.Outbound
-	for _, h := range e.leaveHooks {
-		out = append(out, h(ctx, tx, deleted)...)
-	}
-	return out
+	return e.leavePresence(ctx, tx, deleted)
 }
 
 func str(v any) string {

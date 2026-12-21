@@ -55,7 +55,7 @@ func (e *Engine) dropPairsTx(ctx context.Context, tx domain.Tx, conns, topics []
 	if err != nil {
 		return nil, nil, err
 	}
-	outs := e.runLeaveHooks(ctx, tx, deleted)
+	outs := e.onLeave(ctx, tx, deleted)
 	cur, err := liveGateways(ctx, tx, keys)
 	if err != nil {
 		return nil, nil, err

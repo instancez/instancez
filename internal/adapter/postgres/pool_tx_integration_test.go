@@ -138,7 +138,7 @@ func TestFinishedTxNeverTouchesConnAgain(t *testing.T) {
 	if _, err := tx.QueryRow(ctx, `select 1`); !errors.Is(err, pgx.ErrTxClosed) {
 		t.Fatalf("queryrow after commit: %v", err)
 	}
-	if _, _, err := tx.(domain.CaptureDrainer).DrainCommit(ctx); !errors.Is(err, pgx.ErrTxClosed) {
+	if _, _, err := tx.DrainCommit(ctx); !errors.Is(err, pgx.ErrTxClosed) {
 		t.Fatalf("drain after commit: %v", err)
 	}
 	// tx2 must still be alive and intact

@@ -57,7 +57,7 @@ LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'boom' USING ERRCODE = 'XX000'; END
 	if _, err := tx.Exec(ctx, `INSERT INTO items (id) VALUES (1)`); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = tx.(domain.CaptureDrainer).DrainCommit(ctx)
+	_, _, err = tx.DrainCommit(ctx)
 	var skipped *domain.DrainSkipped
 	if !errors.As(err, &skipped) {
 		t.Fatalf("want DrainSkipped, got %v", err)
@@ -81,7 +81,7 @@ func TestDrainCommitDeferredConstraintViolationStaysAnError(t *testing.T) {
 	if _, err := tx.Exec(ctx, `INSERT INTO items (id, parent_id) VALUES (1, 999)`); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = tx.(domain.CaptureDrainer).DrainCommit(ctx)
+	_, _, err = tx.DrainCommit(ctx)
 	var skipped *domain.DrainSkipped
 	if err == nil || errors.As(err, &skipped) {
 		t.Fatalf("a deferred FK violation must fail the request, got %v", err)
@@ -101,7 +101,7 @@ func TestDrainCommitCommitsAndReturnsRows(t *testing.T) {
 	if _, err := tx.Exec(ctx, `INSERT INTO items (id) VALUES (1)`); err != nil {
 		t.Fatal(err)
 	}
-	rows, _, err := tx.(domain.CaptureDrainer).DrainCommit(ctx)
+	rows, _, err := tx.DrainCommit(ctx)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("rows=%d err=%v", len(rows), err)
 	}
@@ -130,7 +130,7 @@ func TestDrainCommitEmptyBufferCommits(t *testing.T) {
 	if _, err := tx.Exec(ctx, `INSERT INTO parents (id) VALUES (7)`); err != nil {
 		t.Fatal(err)
 	}
-	rows, gens, err := tx.(domain.CaptureDrainer).DrainCommit(ctx)
+	rows, gens, err := tx.DrainCommit(ctx)
 	if err != nil || len(rows) != 0 || len(gens) != 0 {
 		t.Fatalf("rows=%d gens=%d err=%v", len(rows), len(gens), err)
 	}
@@ -169,8 +169,8 @@ func TestDrainCommitSerializationFailureIsError(t *testing.T) {
 	if _, err := b.Exec(ctx, `INSERT INTO parents (id) VALUES (1)`); err != nil {
 		t.Fatal(err)
 	}
-	_, _, errA := a.(domain.CaptureDrainer).DrainCommit(ctx)
-	_, _, errB := b.(domain.CaptureDrainer).DrainCommit(ctx)
+	_, _, errA := a.DrainCommit(ctx)
+	_, _, errB := b.DrainCommit(ctx)
 	var skipped *domain.DrainSkipped
 	for _, e := range []error{errA, errB} {
 		if errors.As(e, &skipped) {

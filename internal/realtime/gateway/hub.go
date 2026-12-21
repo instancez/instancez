@@ -36,8 +36,6 @@ type Config struct {
 	Now                       func() time.Time
 }
 
-type BroadcastFilter func(c *Conn, m phx.Msg) (handled bool)
-
 type hostState struct {
 	count  int
 	conns  map[string]*Conn
@@ -48,7 +46,6 @@ type Hub struct {
 	cfg     Config
 	log     *slog.Logger
 	metrics *realtime.Metrics
-	filter  atomic.Pointer[BroadcastFilter]
 	after   func(time.Duration) <-chan time.Time
 	sleep   func(context.Context, time.Duration) error
 	epoch   time.Time
@@ -93,7 +90,6 @@ func NewHub(cfg Config) *Hub {
 		after: time.After, sleep: realSleep,
 		conns: map[string]*Conn{}, hosts: map[string]*hostState{}, leaseSem: make(chan struct{}, leaseParallelism),
 	}
-	h.SetBroadcastFilter(FastPath(h))
 	return h
 }
 
@@ -106,14 +102,6 @@ func realSleep(ctx context.Context, d time.Duration) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-}
-
-func (h *Hub) SetBroadcastFilter(f BroadcastFilter) {
-	if f == nil {
-		h.filter.Store(nil)
-		return
-	}
-	h.filter.Store(&f)
 }
 
 func writeError(w http.ResponseWriter, status int, msg string) {

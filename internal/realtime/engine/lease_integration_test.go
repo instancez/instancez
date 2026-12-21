@@ -41,15 +41,6 @@ func leaseReq(gw, boot string, chans ...[3]string) realtime.LeaseReq {
 	return realtime.LeaseReq{V: 1, Gateway: realtime.GatewayRef{ID: gw, Boot: boot, URL: "http://" + gw}, Host: "h.example.com", Channels: chans}
 }
 
-func leftConns(dst *[]string) LeaveHook {
-	return func(_ context.Context, _ domain.Tx, d []DeletedSub) []realtime.Outbound {
-		for _, s := range d {
-			*dst = append(*dst, s.Conn)
-		}
-		return nil
-	}
-}
-
 func TestLeaseRenewsAndReturnsMissing(t *testing.T) {
 	env := itSetup(t)
 	eng := env.engine("gw1", nil)
@@ -130,8 +121,6 @@ func TestLeaseRejectsOtherContractVersion(t *testing.T) {
 func TestRegressionLeaseDeletesUnreportedRows(t *testing.T) {
 	env := itSetup(t)
 	eng := env.engine("gw1", nil)
-	var left []string
-	eng.OnLeave(leftConns(&left))
 	mustEvent(t, eng, "gw1", "old", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
 	mustEvent(t, eng, "gw1", "fresh", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
 	mustEvent(t, eng, "gw1", "kept", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
@@ -144,9 +133,6 @@ func TestRegressionLeaseDeletesUnreportedRows(t *testing.T) {
 	}
 	if got := env.conns(); !slices.Equal(got, []string{"fresh", "kept"}) {
 		t.Fatalf("rows %v", got)
-	}
-	if !slices.Equal(left, []string{"old"}) {
-		t.Fatalf("leave hook saw %v", left)
 	}
 	if env.count(`SELECT count(*) AS n FROM realtime.presence`) != 0 {
 		t.Fatal("presence left behind")
@@ -169,8 +155,6 @@ func TestLeaseNeverTouchesOtherGatewaysRows(t *testing.T) {
 func TestRegressionBootChangeSweepsOldConns(t *testing.T) {
 	env := itSetup(t)
 	eng := env.engine("gw1", nil)
-	var left []string
-	eng.OnLeave(leftConns(&left))
 	mustEvent(t, eng, "gw1", "c1", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
 
 	ev := frameEv("frame", testPK, "phx_join", "realtime:r", "1", "r1", map[string]any{})
@@ -179,8 +163,8 @@ func TestRegressionBootChangeSweepsOldConns(t *testing.T) {
 	if _, err := eng.Event(context.Background(), ev); err != nil {
 		t.Fatal(err)
 	}
-	if got := env.conns(); !slices.Equal(got, []string{"c2"}) || !slices.Equal(left, []string{"c1"}) {
-		t.Fatalf("rows %v left %v", got, left)
+	if got := env.conns(); !slices.Equal(got, []string{"c2"}) {
+		t.Fatalf("rows %v", got)
 	}
 }
 
@@ -259,13 +243,11 @@ func TestRegressionSweepMoreThan5000(t *testing.T) {
 func TestRegressionSweepOrphanRowsWithoutGatewayRow(t *testing.T) {
 	env := itSetup(t)
 	eng := env.engine("gw1", nil)
-	var left []string
-	eng.OnLeave(leftConns(&left))
 	env.insertRows(3, "never-registered", "b1")
 	mustEvent(t, eng, "gw1", "live", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
 	eng.MaybeSweep(context.Background())
-	if got := env.conns(); !slices.Equal(got, []string{"live"}) || len(left) != 3 {
-		t.Fatalf("rows %v left %v", got, left)
+	if got := env.conns(); !slices.Equal(got, []string{"live"}) {
+		t.Fatalf("rows %v", got)
 	}
 }
 
@@ -321,14 +303,12 @@ func TestLeaseWithNoChannelsAndNoRows(t *testing.T) {
 	}
 }
 
-func presenceDiffTo(conns ...string) LeaveHook {
-	return func(_ context.Context, _ domain.Tx, d []DeletedSub) []realtime.Outbound {
-		to := make([]realtime.Recipient, len(conns))
-		for i, c := range conns {
-			to[i] = realtime.Recipient{Conn: c, Topic: "realtime:r", JoinRef: "1"}
-		}
-		return []realtime.Outbound{{Event: "presence_diff", Data: []byte(`{}`), To: to}}
+func presenceDiffTo(conns ...string) []realtime.Outbound {
+	to := make([]realtime.Recipient, len(conns))
+	for i, c := range conns {
+		to[i] = realtime.Recipient{Conn: c, Topic: "realtime:r", JoinRef: "1"}
 	}
+	return []realtime.Outbound{{Event: "presence_diff", Data: []byte(`{}`), To: to}}
 }
 
 func batchesOf(env *itEnv, url string) []realtime.Batch {
@@ -340,11 +320,11 @@ func batchesOf(env *itEnv, url string) []realtime.Batch {
 func TestReaperDeliversLeavesAndFanoutToLiveGatewaysOnly(t *testing.T) {
 	env := itSetup(t)
 	eng := env.engine("gw1", nil)
-	eng.OnLeave(presenceDiffTo("c1", "c2"))
-	mustEvent(t, eng, "gw1", "c1", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
-	mustEvent(t, eng, "gw2", "c2", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
-	env.exec(`INSERT INTO realtime.subscriptions (conn_id, topic, private, join_ref, gateway_id, boot, vsn, role)
-VALUES ('dead1', 'realtime:r', false, '1', 'dead', 'b1', '2.0.0', 'anon')`)
+	joinPresent(t, eng, "gw1", "c1", "realtime:r", "k1")
+	joinPresent(t, eng, "gw2", "c2", "realtime:r", "k2")
+	env.exec(`INSERT INTO realtime.subscriptions (conn_id, topic, private, join_ref, gateway_id, boot, vsn, role, presence_enabled, presence_key)
+VALUES ('dead1', 'realtime:r', false, '1', 'dead', 'b1', '2.0.0', 'anon', true, 'kd')`)
+	env.exec(`INSERT INTO realtime.presence (conn_id, topic, private, key, phx_ref, meta) VALUES ('dead1', 'realtime:r', false, 'kd', 'rd', '{}')`)
 	env.sender.mu.Lock()
 	env.sender.batches = nil
 	env.sender.mu.Unlock()
@@ -386,7 +366,7 @@ func TestDeliverDropsRecipientsOnExpiredGateways(t *testing.T) {
 	env.sender.batches = nil
 	env.sender.mu.Unlock()
 
-	eng.deliver(WithHost(context.Background(), "h"), presenceDiffTo("c2", "c3", "nobody")(nil, nil, nil))
+	eng.deliver(WithHost(context.Background(), "h"), presenceDiffTo("c2", "c3", "nobody"))
 	if len(batchesOf(env, "http://gw3")) != 0 {
 		t.Fatal("expired gateway must get nothing")
 	}

@@ -780,3 +780,11 @@ func TestParseAMR(t *testing.T) {
 		}
 	}
 }
+
+func (t fakeTx) DrainCommit(context.Context) ([]domain.Captured, []domain.Gen, error) {
+	return nil, nil, errors.New("not supported")
+}
+
+func (t fakeTx) QuerySessions(context.Context, []domain.SessionStmt, time.Duration) ([][]map[string]any, error) {
+	return nil, errors.New("not supported")
+}

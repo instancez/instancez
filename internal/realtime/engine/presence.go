@@ -134,9 +134,6 @@ func parseMetaFields(raw json.RawMessage) (json.RawMessage, error) {
 	return json.Marshal(m)
 }
 
-// RegisterPresence installs the presence leave diffs.
-func RegisterPresence(e *Engine) { e.OnLeave(e.leavePresence) }
-
 func replyIfRef(c chanID, status string, response any) []realtime.Outbound {
 	if c.ref == "" {
 		return nil

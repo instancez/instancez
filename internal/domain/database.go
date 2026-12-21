@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"time"
 )
 
 // JWT "role" claim values accepted on the wire (Supabase contract). These
@@ -128,6 +129,8 @@ type Tx interface {
 	Exec(ctx context.Context, query string, args ...any) (int64, error)
 	Commit(ctx context.Context) error
 	Rollback(ctx context.Context) error
+	DrainCommit(ctx context.Context) ([]Captured, []Gen, error)
+	QuerySessions(ctx context.Context, stmts []SessionStmt, timeout time.Duration) ([][]map[string]any, error)
 }
 
 // APIList is the comma-separated anon, authenticated and service roles for GRANT lists.

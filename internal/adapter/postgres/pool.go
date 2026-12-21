@@ -549,6 +549,8 @@ func collectRows(rows pgx.Rows) ([]map[string]any, error) {
 	return results, nil
 }
 
+var _ domain.Tx = (*Tx)(nil)
+
 // Tx is a transaction pinned to one pooled conn; the conn is released exactly once and never touched after.
 type Tx struct {
 	c     *pgxpool.Conn

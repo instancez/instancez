@@ -172,7 +172,7 @@ func (e *Engine) reapBatch(ctx context.Context, callerGW string, q reapQuery, ca
 			return err
 		}
 		deleted = len(gone)
-		outs = e.runLeaveHooks(ctx, tx, gone)
+		outs = e.onLeave(ctx, tx, gone)
 		cur, err = liveGateways(ctx, tx, keys)
 		return err
 	})

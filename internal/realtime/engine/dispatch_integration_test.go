@@ -121,7 +121,7 @@ func (d *dEnv) write(sqls ...string) ([]domain.Captured, []domain.Gen) {
 			d.t.Fatalf("%s: %v", s, err)
 		}
 	}
-	rows, gens, err := tx.(domain.CaptureDrainer).DrainCommit(ctx)
+	rows, gens, err := tx.DrainCommit(ctx)
 	if err != nil {
 		d.t.Fatal(err)
 	}
@@ -206,7 +206,7 @@ func (t *countingTx) Query(ctx context.Context, q string, a ...any) ([]map[strin
 func (t *countingTx) QuerySessions(ctx context.Context, s []domain.SessionStmt, to time.Duration) ([][]map[string]any, error) {
 	t.db.stmts.Add(1)
 	t.db.batches.Add(1)
-	return t.Tx.(domain.SessionBatcher).QuerySessions(ctx, s, to)
+	return t.Tx.QuerySessions(ctx, s, to)
 }
 
 func (d *dEnv) countingEngine(gw string) (*Engine, *countingDB) {
@@ -601,7 +601,7 @@ func TestQuerySessionsGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = otx.Rollback(ctx) }()
-	if _, err := otx.(domain.SessionBatcher).QuerySessions(ctx, []domain.SessionStmt{stmt}, time.Second); err == nil {
+	if _, err := otx.QuerySessions(ctx, []domain.SessionStmt{stmt}, time.Second); err == nil {
 		t.Fatal("owner pool has no roles and must refuse")
 	}
 	rtx, err := d.req.Begin(ctx)
@@ -609,7 +609,7 @@ func TestQuerySessionsGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = rtx.Rollback(ctx) }()
-	b := rtx.(domain.SessionBatcher)
+	b := rtx
 	if res, err := b.QuerySessions(ctx, nil, time.Second); err != nil || res != nil {
 		t.Fatalf("empty batch: %v %v", res, err)
 	}

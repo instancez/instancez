@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -210,11 +209,7 @@ func (e *Engine) runSessions(ctx context.Context, lt *lazyTx, stmts []domain.Ses
 	if err != nil {
 		return nil, err
 	}
-	b, ok := tx.(domain.SessionBatcher)
-	if !ok {
-		return nil, errors.New("transaction cannot batch sessions")
-	}
-	res, err := b.QuerySessions(ctx, stmts, rlsTimeout)
+	res, err := tx.QuerySessions(ctx, stmts, rlsTimeout)
 	if err == nil && len(res) != len(stmts) {
 		err = fmt.Errorf("rls batch returned %d results for %d statements", len(res), len(stmts))
 	}

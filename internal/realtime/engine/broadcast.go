@@ -74,9 +74,6 @@ func ParsePersist(meta json.RawMessage) (ttl int, set bool, err error) {
 	return n, true, nil
 }
 
-// RegisterBroadcast installs the serve-path broadcast frame handler.
-func RegisterBroadcast(e *Engine) { e.Handle("broadcast", e.onBroadcast) }
-
 type message struct {
 	topic   string // without the realtime: prefix
 	private bool

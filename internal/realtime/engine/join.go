@@ -57,11 +57,6 @@ type JoinFail struct {
 	Permanent bool
 }
 
-type (
-	FrameHandler func(ctx context.Context, s Sub, f realtime.Frame) (realtime.Result, error)
-	LeaveHook    func(ctx context.Context, tx domain.Tx, deleted []DeletedSub) []realtime.Outbound
-)
-
 type DeletedSub struct {
 	Topic    string
 	Private  bool
@@ -312,7 +307,7 @@ func (e *Engine) joinTx(ctx context.Context, tx domain.Tx, ev realtime.Event, su
 		out.dup, out.oldJoinRef = true, r.Old.JoinRef
 		if r.Old.Presence != nil {
 			deleted := []DeletedSub{{Topic: sub.Topic, Private: r.Old.Private, Conn: sub.Conn, JoinRef: r.Old.JoinRef, Presence: r.Old.Presence}}
-			out.leaveOut = withoutConn(e.runLeaveHooks(ctx, tx, deleted), sub.Conn, sub.Topic)
+			out.leaveOut = withoutConn(e.onLeave(ctx, tx, deleted), sub.Conn, sub.Topic)
 		}
 	}
 

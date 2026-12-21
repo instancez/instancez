@@ -1100,41 +1100,55 @@ func TestDisconnect(t *testing.T) {
 			t.Fatal("nothing to delete")
 		}
 	})
-	t.Run("deletes every topic with leave hook", func(t *testing.T) {
+	t.Run("deletes every topic", func(t *testing.T) {
 		f := newFix(t)
 		f.connTopics = []map[string]any{{"topic": "realtime:b", "private": true}, {"topic": "realtime:a", "private": false}}
 		f.deleted = []map[string]any{
 			{"conn_id": "c1", "topic": "realtime:b", "private": true, "join_ref": "2"},
 			{"conn_id": "c1", "topic": "realtime:a", "private": false, "join_ref": "1"},
 		}
-		var got []DeletedSub
-		f.e.OnLeave(func(_ context.Context, _ domain.Tx, d []DeletedSub) []realtime.Outbound {
-			got = d
-			return []realtime.Outbound{{Event: "presence_diff", Data: json.RawMessage(`{}`)}}
-		})
 		res := f.event(realtime.Event{V: 1, Kind: "disconnect", Conn: "c1", Gateway: realtime.GatewayRef{ID: "gw1"}})
-		if len(got) != 2 || got[0].Conn != "c1" || len(res.Messages) != 1 || f.db.ran(sqlDeleteSubs) != 1 || f.db.commits < 2 {
-			t.Fatalf("got=%+v res=%+v", got, res)
+		if len(res.Messages) != 0 || f.db.ran(sqlDeleteSubs) != 1 || f.db.commits < 2 {
+			t.Fatalf("res=%+v commits=%d", res, f.db.commits)
 		}
 	})
 }
 
-func TestLeaveHookReceivesPresence(t *testing.T) {
+func TestLeaveEmitsPresenceDiff(t *testing.T) {
 	f := newFix(t)
-	f.sub = subRowFor("realtime:r", "1", "anon", "", false, nil)
-	f.deleted = []map[string]any{{"topic": "realtime:r", "private": false, "join_ref": "1"}}
+	f.connTopics = []map[string]any{{"topic": "realtime:r", "private": false}}
+	f.deleted = []map[string]any{{"conn_id": "c1", "topic": "realtime:r", "private": false, "join_ref": "1"}}
 	prev := f.db.handler
 	f.db.handler = func(sql string, args []any) ([]map[string]any, error) {
-		if sql == sqlDeletePresence {
-			return []map[string]any{{"topic": "realtime:r", "key": "k", "phx_ref": "ref1", "meta": `{"a":1}`}}, nil
+		switch sql {
+		case sqlDeletePresence:
+			return []map[string]any{{"conn_id": "c1", "topic": "realtime:r", "key": "k", "phx_ref": "ref1", "meta": `{"a":1}`}}, nil
+		case sqlPresenceLeaveRecipients:
+			return []map[string]any{{"topic": "realtime:r", "private": false, "conn_id": "peer", "join_ref": "7"}}, nil
+		case sqlRecipientGateways:
+			return []map[string]any{{"conn_id": "peer", "topic": "realtime:r", "gateway_id": "gw1", "url": "http://gw1"}}, nil
 		}
 		return prev(sql, args)
 	}
-	var got []DeletedSub
-	f.e.OnLeave(func(_ context.Context, _ domain.Tx, d []DeletedSub) []realtime.Outbound { got = d; return nil })
-	f.event(frameEv("frame", testPK, "phx_leave", "realtime:r", "1", "3", map[string]any{}))
-	if len(got) != 1 || got[0].Presence == nil || got[0].Presence.Key != "k" || string(got[0].Presence.Meta) != `{"a":1}` || got[0].JoinRef != "1" {
-		t.Fatalf("deleted = %+v", got)
+	res := f.event(realtime.Event{V: 1, Kind: "disconnect", Conn: "c1", Gateway: realtime.GatewayRef{ID: "gw1"}})
+	if len(res.Messages) != 1 || res.Messages[0].Event != "presence_diff" || res.Messages[0].To[0].Conn != "peer" {
+		t.Fatalf("messages %+v", res.Messages)
+	}
+	var diff struct {
+		Leaves map[string]json.RawMessage `json:"leaves"`
+	}
+	if err := json.Unmarshal(res.Messages[0].Data, &diff); err != nil || diff.Leaves["k"] == nil {
+		t.Fatalf("leaves must contain k: %s (%v)", res.Messages[0].Data, err)
+	}
+}
+
+func TestLeaveWithoutPresenceSendsNoDiff(t *testing.T) {
+	f := newFix(t)
+	f.connTopics = []map[string]any{{"topic": "realtime:r", "private": false}}
+	f.deleted = []map[string]any{{"conn_id": "c1", "topic": "realtime:r", "private": false, "join_ref": "1"}}
+	res := f.event(realtime.Event{V: 1, Kind: "disconnect", Conn: "c1", Gateway: realtime.GatewayRef{ID: "gw1"}})
+	if len(res.Messages) != 0 || f.db.ran(sqlPresenceLeaveRecipients) != 0 {
+		t.Fatalf("no presence row, no diff: %+v", res.Messages)
 	}
 }
 
@@ -1142,24 +1156,26 @@ func TestDuplicateJoinReplacesAndClosesOld(t *testing.T) {
 	f := newFix(t)
 	withPresence := map[string]any{"join_ref": "OLD", "private": false, "presence": map[string]any{"key": "k", "phx_ref": "r", "meta": map[string]any{}}}
 	f.joinOld = withPresence
-	called := 0
-	f.e.OnLeave(func(context.Context, domain.Tx, []DeletedSub) []realtime.Outbound {
-		called++
-		return []realtime.Outbound{{Event: "presence_diff", Data: json.RawMessage(`{}`)}}
-	})
+	prev := f.db.handler
+	f.db.handler = func(sql string, args []any) ([]map[string]any, error) {
+		switch sql {
+		case sqlPresenceLeaveRecipients:
+			return []map[string]any{{"topic": "realtime:r", "private": false, "conn_id": "peer", "join_ref": "7"}}, nil
+		case sqlRecipientGateways:
+			return []map[string]any{{"conn_id": "peer", "topic": "realtime:r", "gateway_id": "gw1", "url": "http://gw1"}}, nil
+		}
+		return prev(sql, args)
+	}
 	res := f.event(joinEv(testPK, "realtime:r", map[string]any{}))
 	got := events(res)
 	if got[0] != "phx_close" || res.Messages[0].To[0].JoinRef != "OLD" || got[1] != "phx_reply" || got[len(got)-1] != "presence_diff" {
 		t.Fatalf("got %v", got)
 	}
-	if called != 1 {
-		t.Fatalf("leave hooks ran %d times, want 1", called)
-	}
 	f.joinOld = map[string]any{"join_ref": "OLD", "private": false}
-	called = 0
+	n := f.db.ran(sqlPresenceLeaveRecipients)
 	f.event(joinEv(testPK, "realtime:r", map[string]any{}))
-	if called != 0 {
-		t.Fatal("a rejoin that dropped no presence row must not run leave hooks")
+	if f.db.ran(sqlPresenceLeaveRecipients) != n {
+		t.Fatal("a rejoin that dropped no presence row must not send a leave diff")
 	}
 	f.joinOld = map[string]any{"join_ref": "1", "private": false}
 	res = f.event(joinEv(testPK, "realtime:r", map[string]any{}))
@@ -1205,20 +1221,17 @@ func TestHeartbeatReply(t *testing.T) {
 	}
 }
 
-func TestFrameHandlerDispatch(t *testing.T) {
-	f := newFix(t)
-	f.sub = subRowFor("realtime:r", "1", "authenticated", testUA, false, map[string]any{"sub": testUA})
-	var gotSub Sub
-	f.e.Handle("broadcast", func(_ context.Context, s Sub, fr realtime.Frame) (realtime.Result, error) {
-		gotSub = s
-		return realtime.Result{Messages: []realtime.Outbound{{Event: "x"}}}, nil
-	})
-	res := f.event(frameEv("frame", testPK, "broadcast", "realtime:r", "1", "4", map[string]any{}))
-	if gotSub.Conn != "c1" || gotSub.Session.UserID != testUA || len(res.Messages) != 1 {
-		t.Fatalf("handler got %+v", gotSub)
+func TestBroadcastFrameReachesBroadcast(t *testing.T) {
+	f := newBcFix(t, false)
+	res := f.event(bcEv(bcast("e", map[string]any{"a": 1}, nil)))
+	if len(f.recipArg) != 1 || len(broadcastsTo(res)) == 0 {
+		t.Fatalf("recipient queries=%d messages=%v", len(f.recipArg), events(res))
 	}
-	if res := f.event(frameEv("frame", testPK, "unhandled", "realtime:r", "1", "4", map[string]any{})); len(res.Messages) != 0 {
+	if res := f.event(frameEv("frame", testPK, "unhandled", "realtime:room", "1", "4", map[string]any{})); len(res.Messages) != 0 {
 		t.Fatal("unhandled events on a joined channel are ignored")
+	}
+	if len(f.recipArg) != 1 {
+		t.Fatal("an unhandled event must not reach broadcast")
 	}
 }
 
@@ -1408,4 +1421,8 @@ func TestDeliverFromKeepsBinaryFlag(t *testing.T) {
 	if len(b) != 1 || len(b[0].Messages) != 1 || !b[0].Messages[0].Binary || b[0].Messages[0].BinaryB64 != "AQI=" {
 		t.Fatalf("binary flag lost: %+v", b)
 	}
+}
+
+func (t *fakeTx) DrainCommit(context.Context) ([]domain.Captured, []domain.Gen, error) {
+	return nil, nil, errors.New("not supported")
 }

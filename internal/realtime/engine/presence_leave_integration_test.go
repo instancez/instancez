@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -318,15 +319,10 @@ SELECT 'd' || g, $1, false, 'k' || g, 'r' || g, '{}' FROM generate_series(1, 500
 
 func TestRegressionSweepCapsTopicLocksPerBatch(t *testing.T) {
 	env := itSetup(t)
-	eng := env.engine("gw1", nil)
-	var perBatch []int
-	eng.OnLeave(func(_ context.Context, _ domain.Tx, d []DeletedSub) []realtime.Outbound {
-		topics := map[string]bool{}
-		for _, s := range d {
-			topics[s.Topic] = true
-		}
-		perBatch = append(perBatch, len(topics))
-		return nil
+	lk := &lockSizes{Database: env.req.Database}
+	eng := New(Deps{
+		DB: domain.RequestDB{Database: lk}, Keys: env.km, Config: func() *domain.Config { return &domain.Config{Version: 1} },
+		Local: realtime.GatewayRef{ID: "gw1"}, LocalSender: env.sender, Remote: env.sender,
 	})
 	const n = 3000
 	env.exec(`INSERT INTO realtime.subscriptions (conn_id, topic, private, join_ref, gateway_id, boot, vsn, role)
@@ -335,10 +331,10 @@ SELECT 'd' || g, 'realtime:t' || g, false, '1', 'dead', 'b1', '2.0.0', 'anon' FR
 	for i := 0; i < 20 && env.count(`SELECT count(*) AS n FROM realtime.subscriptions`) > 0; i++ {
 		total += eng.sweep(context.Background(), "")
 	}
-	if total != n || len(perBatch) < n/reapMaxTopics {
-		t.Fatalf("reaped %d in %d batches", total, len(perBatch))
+	if total != n || len(lk.sizes) < n/reapMaxTopics {
+		t.Fatalf("reaped %d in %d batches", total, len(lk.sizes))
 	}
-	for _, c := range perBatch {
+	for _, c := range lk.sizes {
 		if c > reapMaxTopics {
 			t.Fatalf("batch locked %d topics, cap %d", c, reapMaxTopics)
 		}
@@ -375,4 +371,32 @@ func TestRegressionUnknownConnLeaveDeliveryOutlivesDropBudget(t *testing.T) {
 			t.Fatalf("leave send had %v left, a slow drop tx must not shorten it to %v", left, dropBudget)
 		}
 	}
+}
+
+type lockSizes struct {
+	domain.Database
+	mu    sync.Mutex
+	sizes []int
+}
+
+type lockTx struct {
+	domain.Tx
+	db *lockSizes
+}
+
+func (d *lockSizes) Begin(ctx context.Context) (domain.Tx, error) {
+	tx, err := d.Database.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &lockTx{Tx: tx, db: d}, nil
+}
+
+func (t *lockTx) Exec(ctx context.Context, q string, a ...any) (int64, error) {
+	if q == sqlLockTopics {
+		t.db.mu.Lock()
+		t.db.sizes = append(t.db.sizes, len(a[0].([]string)))
+		t.db.mu.Unlock()
+	}
+	return t.Tx.Exec(ctx, q, a...)
 }

@@ -280,7 +280,7 @@ type countingTx struct {
 
 func (t *countingTx) DrainCommit(ctx context.Context) ([]domain.Captured, []domain.Gen, error) {
 	t.db.drains.Add(1)
-	return t.Tx.(domain.CaptureDrainer).DrainCommit(ctx)
+	return t.Tx.DrainCommit(ctx)
 }
 
 func rpcCountServer(t *testing.T, cfg *domain.Config) (*httptest.Server, *countingDB) {
