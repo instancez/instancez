@@ -13,7 +13,7 @@ var realtimeStateTables = []string{"gateways", "subscriptions", "bindings", "bin
 // generateRealtimeSchema emits the realtime schema, state tables, messages and table grants.
 func generateRealtimeSchema(roles domain.Roles) []string {
 	all := "realtime." + strings.Join(realtimeStateTables, ", realtime.")
-	apiRoles := apiRoleList(roles)
+	apiRoles := roles.APIList()
 	users := roles.Anon + ", " + roles.Authenticated
 	return []string{
 		`CREATE SCHEMA IF NOT EXISTS realtime;`,
@@ -104,7 +104,7 @@ END $$;`,
   PRIMARY KEY (id, inserted_at),
   CONSTRAINT messages_payload_xor CHECK (payload IS NULL OR binary_payload IS NULL)
 ) PARTITION BY RANGE (inserted_at);`,
-		MessagesLayoutCheck,
+		messagesLayoutCheck,
 		createIndexOnce("messages_replay_index", `CREATE INDEX messages_replay_index ON realtime.messages
   (topic, inserted_at DESC, (COALESCE(expires_at, 'infinity'::timestamp)))
   WHERE extension = 'broadcast' AND private = true;`),
@@ -130,7 +130,7 @@ ALTER TABLE realtime.subscriptions SET UNLOGGED;
 ALTER TABLE realtime.gateways SET UNLOGGED;
 ALTER TABLE realtime.presence SET UNLOGGED`
 
-const MessagesLayoutCheck = `DO $$ BEGIN
+const messagesLayoutCheck = `DO $$ BEGIN
 IF (SELECT count(*) FROM pg_attribute WHERE attrelid = 'realtime.messages'::regclass AND attname IN ('skip_broadcast', 'binary_payload', 'expires_at') AND NOT attisdropped) < 3 THEN
   RAISE EXCEPTION 'realtime.messages has a foreign layout (missing skip_broadcast, binary_payload or expires_at), probably from a Supabase restore: run DROP SCHEMA realtime CASCADE (or rename the schema) and restart' USING ERRCODE = '55000';
 END IF;
@@ -463,7 +463,7 @@ END $$;`
 
 // generateRealtimeFunctionGrants limits the SECURITY DEFINER helpers; call after generateRealtimeFunctions.
 func generateRealtimeFunctionGrants(roles domain.Roles) []string {
-	apiRoles := apiRoleList(roles)
+	apiRoles := roles.APIList()
 	return []string{
 		`REVOKE ALL ON FUNCTION realtime.maintain() FROM PUBLIC;`,
 		fmt.Sprintf(`GRANT EXECUTE ON FUNCTION realtime.maintain() TO %s;`, roles.Service),
@@ -654,7 +654,3 @@ END $$;`,
 
 // CaptureOn is the WHEN condition the capture triggers share.
 const CaptureOn = `current_setting('realtime.capture', true) IS NOT DISTINCT FROM 'on'`
-
-func apiRoleList(roles domain.Roles) string {
-	return fmt.Sprintf("%s, %s, %s", roles.Anon, roles.Authenticated, roles.Service)
-}

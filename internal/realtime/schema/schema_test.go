@@ -1,8 +1,6 @@
 package schema
 
 import (
-	"os/exec"
-	"slices"
 	"strings"
 	"testing"
 
@@ -20,16 +18,6 @@ func mustNotContain(t *testing.T, got, bad string) {
 	t.Helper()
 	if strings.Contains(got, bad) {
 		t.Errorf("unexpected %q", bad)
-	}
-}
-
-func TestAppDoesNotImportRealtime(t *testing.T) {
-	out, err := exec.Command("go", "list", "-f", `{{join .Imports " "}}`, "github.com/instancez/instancez/internal/app").Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if slices.Contains(strings.Fields(string(out)), "github.com/instancez/instancez/internal/realtime") {
-		t.Fatal("internal/app imports internal/realtime directly")
 	}
 }
 

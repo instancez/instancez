@@ -779,7 +779,7 @@ func isReservedSchema(s string) bool {
 // init, applied uniformly to every schema we manage. CREATE SCHEMA is
 // idempotent so this is safe to re-emit every migration.
 func generateSchemaGrants(schemas []string, roles domain.Roles) []string {
-	rlist := apiRoleList(roles)
+	rlist := roles.APIList()
 	ddl := make([]string, 0, len(schemas)*4+1)
 	// Postgres 14 and older ship the public schema with CREATE granted to
 	// PUBLIC, so anon/authenticated/seed could create objects there. 15 dropped
@@ -858,22 +858,18 @@ END $$;`, seed),
 	}
 }
 
-func apiRoleList(roles domain.Roles) string {
-	return fmt.Sprintf("%s, %s, %s", roles.Anon, roles.Authenticated, roles.Service)
-}
-
 // tableGrantees limits auth tables to service_role; other schemas get every API role.
 func tableGrantees(schema string, roles domain.Roles) string {
 	if schema == "auth" {
 		return roles.Service
 	}
-	return apiRoleList(roles)
+	return roles.APIList()
 }
 
 // generatePrivilegeRevokes strips API-role access to auth.* and migration history; idempotent.
 func generatePrivilegeRevokes(roles domain.Roles) []string {
 	users := fmt.Sprintf("%s, %s", roles.Anon, roles.Authenticated)
-	history := apiRoleList(roles)
+	history := roles.APIList()
 	if roles.Seed != "" {
 		history += ", " + roles.Seed
 	}
@@ -882,7 +878,7 @@ func generatePrivilegeRevokes(roles domain.Roles) []string {
 		fmt.Sprintf("REVOKE ALL ON ALL SEQUENCES IN SCHEMA auth FROM %s;", users),
 		fmt.Sprintf("ALTER DEFAULT PRIVILEGES IN SCHEMA auth REVOKE ALL ON TABLES FROM %s;", users),
 		fmt.Sprintf("ALTER DEFAULT PRIVILEGES IN SCHEMA auth REVOKE ALL ON SEQUENCES FROM %s;", users),
-		fmt.Sprintf("REVOKE ALL ON auth.jwt_keys FROM %s;", apiRoleList(roles)),
+		fmt.Sprintf("REVOKE ALL ON auth.jwt_keys FROM %s;", roles.APIList()),
 		fmt.Sprintf("REVOKE ALL ON _instancez_migrations FROM %s;", history),
 	}
 }

@@ -129,3 +129,8 @@ type Tx interface {
 	Commit(ctx context.Context) error
 	Rollback(ctx context.Context) error
 }
+
+// APIList is the comma-separated anon, authenticated and service roles for GRANT lists.
+func (r Roles) APIList() string {
+	return fmt.Sprintf("%s, %s, %s", r.Anon, r.Authenticated, r.Service)
+}
