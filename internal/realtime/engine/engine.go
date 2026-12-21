@@ -90,7 +90,7 @@ func hostOf(ctx context.Context) string {
 	return h
 }
 
-// Route returns the caller gateway's share and sends every other gateway's share.
+// Route forwards to the router.
 func (e *Engine) Route(ctx context.Context, caller string, msgs []RoutedMsg) ([]realtime.Outbound, error) {
 	return e.r.Route(ctx, caller, msgs)
 }

@@ -95,15 +95,20 @@ func (rt *router) dispatch(ctx context.Context, jobs map[jobKey]*sendJob) {
 	}
 	sem := make(chan struct{}, maxConcurrentSends)
 	var wg sync.WaitGroup
+	skipped := 0
 	for _, j := range jobs {
-		if err := ctx.Err(); err != nil {
-			rt.d.Metrics.Inc("instancez_realtime_send_errors_total", sendErrReason(err))
-			continue
-		}
+		acquired := false
 		select {
 		case sem <- struct{}{}:
+			acquired = true
 		case <-ctx.Done():
-			rt.d.Metrics.Inc("instancez_realtime_send_errors_total", sendErrReason(ctx.Err()))
+		}
+		if err := ctx.Err(); err != nil {
+			if acquired {
+				<-sem
+			}
+			rt.d.Metrics.Inc("instancez_realtime_send_errors_total", sendErrReason(err))
+			skipped++
 			continue
 		}
 		wg.Add(1)
@@ -111,6 +116,9 @@ func (rt *router) dispatch(ctx context.Context, jobs map[jobKey]*sendJob) {
 			defer func() { <-sem; wg.Done() }()
 			rt.sendOne(ctx, *j)
 		}()
+	}
+	if skipped > 0 {
+		rt.d.Logger.Warn("realtime send skipped", "host", hostOf(ctx), "skipped", skipped, "reason", sendErrReason(ctx.Err()))
 	}
 	wg.Wait()
 }
