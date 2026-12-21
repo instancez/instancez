@@ -23,7 +23,7 @@ func recvName(fd *ast.FuncDecl) string {
 	return ""
 }
 
-var guarded = map[string]bool{"router": true, "dispatcher": true, "core": true, "sessions": true, "dispatchState": true}
+var guarded = map[string]bool{"router": true, "dispatcher": true, "core": true, "sessions": true, "sweeper": true, "dispatchState": true}
 
 func failOnEngine(t *testing.T, what string, n ast.Node) {
 	t.Helper()
@@ -69,7 +69,7 @@ func TestPartsDoNotReferenceEngine(t *testing.T) {
 			failOnEngine(t, recv+"."+fd.Name.Name, fd)
 		}
 	}
-	for _, k := range []string{"router", "dispatcher", "core", "sessions", "router type", "dispatcher type", "core type", "sessions type", "dispatchState type"} {
+	for _, k := range []string{"router", "dispatcher", "core", "sessions", "sweeper", "router type", "dispatcher type", "core type", "sessions type", "sweeper type", "dispatchState type"} {
 		if seen[k] == 0 {
 			t.Fatalf("no %s declarations found, got %v", k, seen)
 		}
@@ -89,24 +89,40 @@ func TestEnginePublicSurface(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, d := range f.Decls {
-			if fd, ok := d.(*ast.FuncDecl); ok && recvName(fd) == "Engine" && fd.Name.IsExported() {
-				got = append(got, fd.Name.Name)
+			fd, ok := d.(*ast.FuncDecl)
+			if !ok || recvName(fd) != "Engine" {
+				continue
 			}
+			if !fd.Name.IsExported() {
+				t.Errorf("Engine has unexported method %s in %s", fd.Name.Name, name)
+			}
+			got = append(got, fd.Name.Name)
 		}
 	}
 	slices.Sort(got)
 	want := []string{
 		"AuthenticateREST", "BroadcastREST", "Dispatch", "Event", "InlineSweep", "Lease", "Limits",
-		"MaxChangesPerTx", "MaybeSweep", "PublicChannelsEnabled", "Route", "RunSweeper",
+		"MaxChangesPerTx", "MaybeSweep", "PublicChannelsEnabled", "RunSweeper",
 	}
 	if !slices.Equal(got, want) {
-		t.Fatalf("Engine exported methods = %v, want %v", got, want)
+		t.Fatalf("Engine methods = %v, want %v", got, want)
 	}
+}
+
+func TestPartsExportNothing(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
 	for _, name := range files {
-		f, _ := parser.ParseFile(fset, name, nil, 0)
+		f, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
 		for _, d := range f.Decls {
-			if fd, ok := d.(*ast.FuncDecl); ok && recvName(fd) == "Engine" && !fd.Name.IsExported() {
-				t.Errorf("Engine has unexported method %s in %s", fd.Name.Name, name)
+			if fd, ok := d.(*ast.FuncDecl); ok && (recvName(fd) == "sessions" || recvName(fd) == "sweeper") && fd.Name.IsExported() {
+				t.Errorf("%s.%s is exported", recvName(fd), fd.Name.Name)
 			}
 		}
 	}

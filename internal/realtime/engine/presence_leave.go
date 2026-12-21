@@ -49,7 +49,7 @@ func btoi(b bool) int {
 }
 
 // leavePresence sends one presence_diff per topic with every leave in it.
-func (e *sessions) leavePresence(ctx context.Context, tx domain.Tx, deleted []DeletedSub) []realtime.Outbound {
+func (e *core) leavePresence(ctx context.Context, tx domain.Tx, deleted []DeletedSub) []realtime.Outbound {
 	diffs := groupLeaves(deleted)
 	if len(diffs) == 0 {
 		return nil
@@ -78,7 +78,7 @@ func (e *sessions) leavePresence(ctx context.Context, tx domain.Tx, deleted []De
 }
 
 // dropPresenceTx deletes a conn's presence row and returns the leave diff for its peers.
-func (e *sessions) dropPresenceTx(ctx context.Context, tx domain.Tx, sub Sub) ([]realtime.Outbound, error) {
+func (e *core) dropPresenceTx(ctx context.Context, tx domain.Tx, sub Sub) ([]realtime.Outbound, error) {
 	rows, err := tx.Query(ctx, sqlDeleteConnPresence, sub.Conn, sub.Topic)
 	if err != nil || len(rows) == 0 {
 		return nil, err

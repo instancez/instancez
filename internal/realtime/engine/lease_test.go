@@ -10,22 +10,22 @@ func clockFix(t *testing.T) (*fix, *time.Time) {
 	f := newFix(t)
 	now := time.Unix(1_000_000, 0)
 	f.e.s.d.Now = func() time.Time { return now }
-	f.e.s.lastSweep = time.Time{}
+	f.e.sw.lastSweep = time.Time{}
 	return f, &now
 }
 
 func TestMaintainHourlyOnly(t *testing.T) {
 	f, now := clockFix(t)
 	ctx := context.Background()
-	f.e.s.MaybeMaintain(ctx)
-	f.e.s.MaybeMaintain(ctx)
+	f.e.sw.maybeMaintain(ctx)
+	f.e.sw.maybeMaintain(ctx)
 	*now = now.Add(59 * time.Minute)
-	f.e.s.MaybeMaintain(ctx)
+	f.e.sw.maybeMaintain(ctx)
 	if n := f.db.ran(sqlMaintain); n != 1 {
 		t.Fatalf("maintain ran %d times within the hour", n)
 	}
 	*now = now.Add(2 * time.Minute)
-	f.e.s.MaybeMaintain(ctx)
+	f.e.sw.maybeMaintain(ctx)
 	if n := f.db.ran(sqlMaintain); n != 2 {
 		t.Fatalf("maintain ran %d times, want 2 after the hour", n)
 	}
@@ -35,14 +35,14 @@ func TestMaybeSweepHonoursInterval(t *testing.T) {
 	f, now := clockFix(t)
 	f.e.s.d.SweepEvery = 10 * time.Second
 	ctx := context.Background()
-	f.e.MaybeSweep(ctx, "")
+	f.e.sw.maybeSweep(ctx, "")
 	*now = now.Add(10*time.Second - time.Millisecond)
-	f.e.MaybeSweep(ctx, "")
+	f.e.sw.maybeSweep(ctx, "")
 	if n := f.db.ran(sqlDeadRows); n != 1 {
 		t.Fatalf("swept %d times at +9.999s", n)
 	}
 	*now = now.Add(time.Millisecond)
-	f.e.MaybeSweep(ctx, "")
+	f.e.sw.maybeSweep(ctx, "")
 	if n := f.db.ran(sqlDeadRows); n != 2 {
 		t.Fatalf("swept %d times at +10s, want 2", n)
 	}
@@ -57,7 +57,7 @@ func TestNewDefaultsLeaseSweepAndCache(t *testing.T) {
 
 func TestSweepWithNothingDeadTakesNoLocks(t *testing.T) {
 	f, _ := clockFix(t)
-	f.e.MaybeSweep(context.Background(), "")
+	f.e.sw.maybeSweep(context.Background(), "")
 	if f.db.ran(sqlLockTopics) != 0 || f.db.ran(sqlDeleteSubs) != 0 {
 		t.Fatal("empty sweep must not lock or delete")
 	}
@@ -67,7 +67,7 @@ func TestSweepModeFollowsLambda(t *testing.T) {
 	for _, inline := range []bool{false, true} {
 		f := newFix(t)
 		f.e.s.d.InlineSweep = inline
-		f.e.s.lastSweep = time.Time{}
+		f.e.sw.lastSweep = time.Time{}
 		f.event(frameEv("frame", testPK, "heartbeat", "phoenix", "", "7", map[string]any{}))
 		want := 0
 		if inline {

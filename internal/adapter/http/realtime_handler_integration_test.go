@@ -98,19 +98,9 @@ func TestTwoServeReplicasInProcessCrossDelivery(t *testing.T) {
 				t.Fatalf("join reply %s err %v", msg, err)
 			}
 
-			rows, err := owner.Query(ctx, `SELECT s.conn_id, g.id AS gw, g.url FROM realtime.subscriptions s JOIN realtime.gateways g ON g.id = s.gateway_id`)
-			if err != nil || len(rows) != 1 {
-				t.Fatalf("subscription rows %v err %v", rows, err)
-			}
-			rc := rows[0]
-			data, _ := json.Marshal(map[string]any{"event": "hello", "payload": map[string]any{"n": 1}, "type": "broadcast"})
 			before := sendErrors("unauthorized")
-			_, err = a.rd.Engine.Route(ctx, "", []engine.RoutedMsg{{
-				Event: "broadcast", Data: data,
-				To: []engine.Target{{
-					Recipient: realtime.Recipient{Conn: fmt.Sprint(rc["conn_id"]), Topic: "realtime:room", JoinRef: "1"},
-					GatewayID: fmt.Sprint(rc["gw"]), URL: fmt.Sprint(rc["url"]), Host: "app.test",
-				}},
+			_, err = a.rd.Engine.BroadcastREST(ctx, "app.test", domain.Session{}, nil, []engine.RESTSend{{
+				Topic: "room", Event: "hello", Data: json.RawMessage(`{"n":1}`),
 			}})
 			if err != nil {
 				t.Fatal(err)
@@ -232,4 +222,17 @@ func TestRealtimeAndRESTPoolsDoNotStarve(t *testing.T) {
 	release()
 	hold(restDB)
 	join()
+}
+
+func sendErrors(reason string) int {
+	var sb strings.Builder
+	realtime.Default.WriteProm(&sb)
+	for _, l := range strings.Split(sb.String(), "\n") {
+		if strings.HasPrefix(l, `instancez_realtime_send_errors_total{reason="`+reason+`"}`) {
+			var n int
+			_, _ = fmt.Sscanf(l[strings.LastIndex(l, " ")+1:], "%d", &n)
+			return n
+		}
+	}
+	return 0
 }

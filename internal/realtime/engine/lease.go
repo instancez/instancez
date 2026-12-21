@@ -3,24 +3,9 @@ package engine
 import (
 	"context"
 
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/trace"
-
 	"github.com/instancez/instancez/internal/domain"
 	"github.com/instancez/instancez/internal/realtime"
 )
-
-// Lease renews a gateway's lease, reconciles rows both ways and returns fanout corrections.
-func (e *sessions) Lease(ctx context.Context, r realtime.LeaseReq) (realtime.LeaseResp, error) {
-	if err := realtime.CheckVersion(r.V); err != nil {
-		return realtime.LeaseResp{}, err
-	}
-	ctx, span := realtime.StartSpan(withHost(ctx, r.Host), "realtime.lease", trace.SpanKindServer)
-	swept, resp, err := e.lease(ctx, r)
-	span.SetAttributes(attribute.Int("instancez.realtime.swept", swept))
-	realtime.EndSpan(span, err)
-	return resp, err
-}
 
 func (e *sessions) lease(ctx context.Context, r realtime.LeaseReq) (int, realtime.LeaseResp, error) {
 	gw := r.Gateway
@@ -28,7 +13,7 @@ func (e *sessions) lease(ctx context.Context, r realtime.LeaseReq) (int, realtim
 	if _, err := e.execCount(ctx, sqlUpsertGateway, gw.ID, gw.Boot, gw.URL, e.d.LeaseTTL.Milliseconds()); err != nil {
 		return swept, realtime.LeaseResp{}, err
 	}
-	e.noteBoot(ctx, gw)
+	e.sw.noteBoot(ctx, gw)
 
 	conns := make([]string, len(r.Channels))
 	topics := make([]string, len(r.Channels))
@@ -38,7 +23,7 @@ func (e *sessions) lease(ctx context.Context, r realtime.LeaseReq) (int, realtim
 	}
 	unreported := reapQuery{sql: sqlUnreportedRows, rest: []any{gw.ID, gw.Boot, conns, topics, r.Host}}
 	var err error
-	swept, err = e.reap(ctx, gw.ID, unreported)
+	swept, err = e.sw.reap(ctx, gw.ID, unreported)
 	if err != nil {
 		return swept, realtime.LeaseResp{}, err
 	}
@@ -53,16 +38,10 @@ func (e *sessions) lease(ctx context.Context, r realtime.LeaseReq) (int, realtim
 	if resp.Channels, err = e.fanoutOps(ctx, gw, r.Host); err != nil {
 		return swept, realtime.LeaseResp{}, err
 	}
-	e.markSwept()
-	swept += e.sweep(ctx, gw.ID)
-	e.MaybeMaintain(ctx)
+	e.sw.markSwept()
+	swept += e.sw.sweep(ctx, gw.ID)
+	e.sw.maybeMaintain(ctx)
 	return swept, resp, nil
-}
-
-func (e *sessions) markSwept() {
-	e.mu.Lock()
-	e.lastSweep = e.d.Now()
-	e.mu.Unlock()
 }
 
 // fanoutOps states the fanout mode of every topic the gateway holds, healing missed switches.

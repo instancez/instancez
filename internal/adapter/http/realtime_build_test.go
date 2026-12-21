@@ -2,8 +2,6 @@ package http
 
 import (
 	"context"
-	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -73,29 +71,4 @@ func TestNewRealtimeDispatchAndSweepModes(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestNoSecretSenderCountsUnauthorizedOnce(t *testing.T) {
-	rd := NewRealtime(settingsOf(t, nil), domain.RequestDB{}, nil, buildCfg, nil)
-	t.Cleanup(func() { rd.closeDispatch(context.Background()) })
-	before := sendErrors("unauthorized")
-	_, err := rd.Engine.Route(context.Background(), "", []engine.RoutedMsg{{
-		Event: "broadcast", Data: []byte(`{}`),
-		To: []engine.Target{{Recipient: realtime.Recipient{Conn: "c", Topic: "realtime:r", JoinRef: "1"}, GatewayID: "other", URL: "http://other:1/realtime/v1/_send", Host: "app.test"}},
-	}})
-	require.NoError(t, err)
-	require.Equal(t, before+1, sendErrors("unauthorized"))
-}
-
-func sendErrors(reason string) int {
-	var sb strings.Builder
-	realtime.Default.WriteProm(&sb)
-	for _, l := range strings.Split(sb.String(), "\n") {
-		if strings.HasPrefix(l, `instancez_realtime_send_errors_total{reason="`+reason+`"}`) {
-			var n int
-			_, _ = fmt.Sscanf(l[strings.LastIndex(l, " ")+1:], "%d", &n)
-			return n
-		}
-	}
-	return 0
 }

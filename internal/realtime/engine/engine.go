@@ -7,7 +7,6 @@ import (
 	"io"
 	"log/slog"
 	"strings"
-	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -39,18 +38,15 @@ type Deps struct {
 type Engine struct {
 	s    *sessions
 	disp *dispatcher
+	sw   *sweeper
 }
 
-// sessions owns the per-connection protocol and the sweeper state.
+// sessions owns the per-connection protocol; it holds no mutable state.
 type sessions struct {
 	*core
 	disp *dispatcher
 	r    *router
-
-	mu           sync.Mutex
-	lastSweep    time.Time
-	lastMaintain time.Time
-	boots        map[string]string
+	sw   *sweeper
 }
 
 func New(d Deps) *Engine {
@@ -75,9 +71,10 @@ func New(d Deps) *Engine {
 	c := &core{d: d}
 	r := &router{core: c}
 	disp := &dispatcher{core: c, r: r}
-	s := &sessions{core: c, disp: disp, r: r, boots: map[string]string{}}
+	sw := &sweeper{core: c, r: r, boots: map[string]string{}}
+	s := &sessions{core: c, disp: disp, r: r, sw: sw}
 	r.dropConns = s.dropConns
-	return &Engine{s: s, disp: disp}
+	return &Engine{s: s, disp: disp, sw: sw}
 }
 
 // InlineSweep reports Lambda mode: requests sweep and no background sweeper runs.
@@ -95,11 +92,6 @@ func hostOf(ctx context.Context) string {
 	return h
 }
 
-// Route forwards to the router.
-func (e *Engine) Route(ctx context.Context, caller string, msgs []RoutedMsg) ([]realtime.Outbound, error) {
-	return e.s.r.Route(ctx, caller, msgs)
-}
-
 // Dispatch fans committed changes out to subscribers; it never returns an error.
 func (e *Engine) Dispatch(ctx context.Context, host string, rows []domain.Captured, gens []domain.Gen) {
 	e.disp.Dispatch(ctx, host, rows, gens)
@@ -108,16 +100,25 @@ func (e *Engine) Dispatch(ctx context.Context, host string, rows []domain.Captur
 // MaxChangesPerTx is the current per-transaction capture limit.
 func (e *Engine) MaxChangesPerTx() int { return e.disp.MaxChangesPerTx() }
 
-func (e *Engine) Event(ctx context.Context, ev realtime.Event) (realtime.Result, error) {
-	if err := realtime.CheckVersion(ev.V); err != nil {
-		return realtime.Result{}, err
+// enter checks the contract version, tags ctx with the host and opens the entry span.
+func enter(ctx context.Context, v int, host, name string, attrs ...attribute.KeyValue) (context.Context, trace.Span, error) {
+	if err := realtime.CheckVersion(v); err != nil {
+		return ctx, nil, err
 	}
-	ctx = withHost(ctx, ev.Host)
+	ctx, span := realtime.StartSpan(withHost(ctx, host), name, trace.SpanKindServer, attrs...)
+	return ctx, span, nil
+}
+
+// Event handles one gateway event.
+func (e *Engine) Event(ctx context.Context, ev realtime.Event) (realtime.Result, error) {
 	method, topic := ev.Kind, ""
 	if ev.Frame != nil {
 		method, topic = ev.Frame.Event, ev.Frame.Topic
 	}
-	ctx, span := realtime.StartSpan(ctx, "realtime.event "+realtime.BoundedEvent(method), trace.SpanKindServer, realtime.MessagingAttrs(method, topic)...)
+	ctx, span, err := enter(ctx, ev.V, ev.Host, "realtime.event "+realtime.BoundedEvent(method), realtime.MessagingAttrs(method, topic)...)
+	if err != nil {
+		return realtime.Result{}, err
+	}
 	res, err := e.s.event(ctx, ev)
 	outcome := "ok"
 	switch {
@@ -129,6 +130,18 @@ func (e *Engine) Event(ctx context.Context, ev realtime.Event) (realtime.Result,
 	span.SetAttributes(attribute.String("instancez.realtime.result", outcome))
 	realtime.EndSpan(span, err)
 	return res, err
+}
+
+// Lease renews a gateway's lease, reconciles rows both ways and returns fanout corrections.
+func (e *Engine) Lease(ctx context.Context, r realtime.LeaseReq) (realtime.LeaseResp, error) {
+	ctx, span, err := enter(ctx, r.V, r.Host, "realtime.lease")
+	if err != nil {
+		return realtime.LeaseResp{}, err
+	}
+	swept, resp, err := e.s.lease(ctx, r)
+	span.SetAttributes(attribute.Int("instancez.realtime.swept", swept))
+	realtime.EndSpan(span, err)
+	return resp, err
 }
 
 func unmatchedTopic(ev realtime.Event) realtime.Result {
@@ -198,23 +211,18 @@ func (e *Engine) Limits() realtime.Limits { return e.s.limits() }
 // PublicChannelsEnabled reports whether public channels are allowed.
 func (e *Engine) PublicChannelsEnabled() bool { return e.s.realtimeConfig().PublicChannelsEnabled() }
 
-// Lease renews a gateway's lease, reconciles rows both ways and returns fanout corrections.
-func (e *Engine) Lease(ctx context.Context, r realtime.LeaseReq) (realtime.LeaseResp, error) {
-	return e.s.Lease(ctx, r)
-}
-
 // BroadcastREST authorizes each distinct (Topic, Private) once as sess, then sends in order.
 func (e *Engine) BroadcastREST(ctx context.Context, host string, sess domain.Session, exp *time.Time, msgs []RESTSend) ([]SendResult, error) {
-	return e.s.BroadcastREST(ctx, host, sess, exp, msgs)
+	return e.s.broadcastREST(ctx, host, sess, exp, msgs)
 }
 
-// AuthenticateREST resolves an apikey and optional bearer.
+// AuthenticateREST resolves an apikey and optional bearer to a session and its expiry.
 func (e *Engine) AuthenticateREST(ctx context.Context, apikey, bearer string) (domain.Session, *time.Time, error) {
-	return e.s.AuthenticateREST(ctx, apikey, bearer)
+	return e.s.authenticateREST(ctx, apikey, bearer)
 }
 
-// MaybeSweep sweeps dead gateways' rows at most every SweepEvery per process.
-func (e *Engine) MaybeSweep(ctx context.Context, host string) { e.s.MaybeSweep(ctx, host) }
+// MaybeSweep sweeps dead gateways' rows at most every SweepEvery per process, inside the caller's request.
+func (e *Engine) MaybeSweep(ctx context.Context, host string) { e.sw.maybeSweep(ctx, host) }
 
-// RunSweeper sweeps and maintains the tables every SweepEvery until ctx ends.
-func (e *Engine) RunSweeper(ctx context.Context) { e.s.RunSweeper(ctx) }
+// RunSweeper sweeps dead gateways' rows and maintains the tables every SweepEvery until ctx ends.
+func (e *Engine) RunSweeper(ctx context.Context) { e.sw.runSweeper(ctx) }

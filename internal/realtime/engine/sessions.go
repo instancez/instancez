@@ -29,10 +29,10 @@ func (e *sessions) event(ctx context.Context, ev realtime.Event) (realtime.Resul
 	res.V = realtime.ContractVersion
 	if err == nil && ev.Kind != "connect" {
 		if ev.Kind == "frame" && ev.Frame.Event == "phx_join" {
-			e.noteBoot(ctx, ev.Gateway)
+			e.sw.noteBoot(ctx, ev.Gateway)
 		}
 		if e.d.InlineSweep {
-			e.MaybeSweep(ctx, ev.Host)
+			e.sw.maybeSweep(ctx, ev.Host)
 		}
 	}
 	return res, err

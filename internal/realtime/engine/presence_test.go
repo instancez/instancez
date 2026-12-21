@@ -502,7 +502,7 @@ func BenchmarkPresenceDiffFanout(b *testing.B) {
 	ctx := withHost(context.Background(), "h")
 	b.ReportAllocs()
 	for b.Loop() {
-		if _, err := f.e.Route(ctx, "gw1", []RoutedMsg{{Event: "presence_diff", Data: diff, To: to}}); err != nil {
+		if _, err := f.e.s.r.Route(ctx, "gw1", []RoutedMsg{{Event: "presence_diff", Data: diff, To: to}}); err != nil {
 			b.Fatal(err)
 		}
 		f.sender.mu.Lock()

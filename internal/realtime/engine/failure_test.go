@@ -129,7 +129,7 @@ func TestLeaseFailsOnEachQuery(t *testing.T) {
 				t.Fatalf("err = %v", err)
 			}
 			if q.sql == sqlUpsertGateway {
-				if _, seen := f.e.s.boots["gw2"]; seen {
+				if _, seen := f.e.sw.boots["gw2"]; seen {
 					t.Fatal("noteBoot must not run after a failed upsert")
 				}
 			}
@@ -149,7 +149,7 @@ func TestReapStopsAtSweepBudget(t *testing.T) {
 		return []map[string]any{{"conn_id": "c1", "topic": "realtime:r", "private": false}}, nil
 	})
 	f.deleted = []map[string]any{{"conn_id": "c1", "topic": "realtime:r", "private": false, "join_ref": "1"}}
-	if n := f.e.s.sweep(context.Background(), ""); n == 0 {
+	if n := f.e.sw.sweep(context.Background(), ""); n == 0 {
 		t.Fatal("sweep reaped nothing")
 	}
 	if n := f.db.ran(sqlDeleteSubs); n > 3 {
@@ -161,7 +161,7 @@ func TestSweepQueryFailures(t *testing.T) {
 	t.Run("dead rows query fails", func(t *testing.T) {
 		f := newFix(t)
 		f.failExec[sqlDeadRows] = errBoom
-		if n := f.e.s.sweep(context.Background(), ""); n != 0 {
+		if n := f.e.sw.sweep(context.Background(), ""); n != 0 {
 			t.Fatalf("reaped %d", n)
 		}
 		if f.db.ran(sqlExpireGateways) != 1 {
@@ -179,10 +179,10 @@ func TestSweepQueryFailures(t *testing.T) {
 		})
 		f.deleted = []map[string]any{{"conn_id": "c1", "topic": "realtime:r", "private": false, "join_ref": "1"}}
 		f.failExec[sqlExpireGateways] = errBoom
-		if n := f.e.s.sweep(context.Background(), ""); n != 1 {
+		if n := f.e.sw.sweep(context.Background(), ""); n != 1 {
 			t.Fatalf("reaped %d, want 1", n)
 		}
-		if f.e.s.boots["gw1"] != "b1" {
+		if f.e.sw.boots["gw1"] != "b1" {
 			t.Fatal("failed expiry must keep the boot cache")
 		}
 	})
@@ -191,8 +191,8 @@ func TestSweepQueryFailures(t *testing.T) {
 		f.override(sqlExpireGateways, func([]any) ([]map[string]any, error) {
 			return []map[string]any{{"id": "gw1"}}, nil
 		})
-		f.e.s.sweep(context.Background(), "")
-		if _, ok := f.e.s.boots["gw1"]; ok {
+		f.e.sw.sweep(context.Background(), "")
+		if _, ok := f.e.sw.boots["gw1"]; ok {
 			t.Fatal("expired gateway must leave the boot cache")
 		}
 	})
@@ -241,9 +241,9 @@ func TestMaybeSweepCarriesHost(t *testing.T) {
 	f := newFix(t)
 	var buf strings.Builder
 	f.e.s.d.Logger = slog.New(slog.NewTextHandler(&buf, nil))
-	f.e.s.lastSweep = time.Time{}
+	f.e.sw.lastSweep = time.Time{}
 	f.failExec[sqlDeadRows] = errBoom
-	f.e.MaybeSweep(context.Background(), "a.example.com")
+	f.e.sw.maybeSweep(context.Background(), "a.example.com")
 	if !strings.Contains(buf.String(), "host=a.example.com") {
 		t.Fatalf("sweep log lost the host: %q", buf.String())
 	}

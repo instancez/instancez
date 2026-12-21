@@ -19,8 +19,7 @@ type RESTSend struct {
 	TTL     int
 }
 
-// BroadcastREST authorizes each distinct (Topic, Private) once as sess, then sends in order.
-func (e *sessions) BroadcastREST(ctx context.Context, host string, sess domain.Session, exp *time.Time, msgs []RESTSend) ([]SendResult, error) {
+func (e *sessions) broadcastREST(ctx context.Context, host string, sess domain.Session, exp *time.Time, msgs []RESTSend) ([]SendResult, error) {
 	ctx = withHost(ctx, host)
 	subs := make(map[TopicKey]*Sub, len(msgs))
 	sends := make([]send, len(msgs))
@@ -49,8 +48,8 @@ func (e *sessions) BroadcastREST(ctx context.Context, host string, sess domain.S
 // ErrUnauthorized is a missing, invalid or expired REST credential.
 var ErrUnauthorized = errors.New("unauthorized")
 
-// AuthenticateREST resolves an apikey and optional bearer; a bearer overrides the apikey and never falls back to anon.
-func (e *sessions) AuthenticateREST(ctx context.Context, apikey, bearer string) (domain.Session, *time.Time, error) {
+// authenticateREST: a bearer overrides the apikey and never falls back to anon.
+func (e *sessions) authenticateREST(ctx context.Context, apikey, bearer string) (domain.Session, *time.Time, error) {
 	id, err := e.identify(ctx, apikey, bearer)
 	var af *authFailure
 	if errors.As(err, &af) {

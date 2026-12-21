@@ -276,7 +276,7 @@ func TestRegressionSweepMoreThan5000(t *testing.T) {
 			t.Fatal("rows left after 2 minutes of sweeps")
 		}
 		start := time.Now()
-		eng.s.sweep(context.Background(), "")
+		eng.sw.sweep(context.Background(), "")
 		if d := time.Since(start); d > 5*time.Second {
 			t.Fatalf("one sweep took %v, budget is 2s", d)
 		}
@@ -305,9 +305,9 @@ func TestSweepDeletesLongExpiredGatewayRows(t *testing.T) {
 	env := itSetup(t)
 	eng := env.engine("gw1", nil)
 	env.exec(`INSERT INTO realtime.gateways VALUES ('old', 'b1', 'http://old', now() - interval '11 minutes'), ('recent', 'b1', 'http://r', now() - interval '2 minutes')`)
-	eng.s.boots["old"] = "b1"
+	eng.sw.boots["old"] = "b1"
 	mustEvent(t, eng, "gw1", "c1", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
-	eng.s.sweep(context.Background(), "")
+	eng.sw.sweep(context.Background(), "")
 	ids := env.rows(`SELECT id FROM realtime.gateways ORDER BY id`)
 	if len(ids) != 2 || str(ids[0]["id"]) != "gw1" || str(ids[1]["id"]) != "recent" {
 		t.Fatalf("gateways %v", ids)
@@ -317,7 +317,7 @@ func TestSweepDeletesLongExpiredGatewayRows(t *testing.T) {
 	if !strings.Contains(sb.String(), "instancez_realtime_gateway_leases_expired_total 1\n") {
 		t.Fatalf("expired counter missing:\n%s", sb.String())
 	}
-	if _, ok := eng.s.boots["old"]; ok {
+	if _, ok := eng.sw.boots["old"]; ok {
 		t.Fatal("expired gateway boot not pruned")
 	}
 }

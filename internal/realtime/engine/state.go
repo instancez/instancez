@@ -133,7 +133,7 @@ func sessionFor(role, userID, email string, claims map[string]any) domain.Sessio
 }
 
 // deletePairs removes the (conns[i], topics[i]) rows, with their bindings and presence.
-func (e *sessions) deletePairs(ctx context.Context, tx domain.Tx, conns, topics []string) ([]DeletedSub, error) {
+func (e *core) deletePairs(ctx context.Context, tx domain.Tx, conns, topics []string) ([]DeletedSub, error) {
 	if len(conns) == 0 {
 		return nil, nil
 	}
@@ -170,7 +170,7 @@ func (e *sessions) deletePairs(ctx context.Context, tx domain.Tx, conns, topics 
 	return out, nil
 }
 
-func (e *sessions) onLeave(ctx context.Context, tx domain.Tx, deleted []DeletedSub) []realtime.Outbound {
+func (e *core) onLeave(ctx context.Context, tx domain.Tx, deleted []DeletedSub) []realtime.Outbound {
 	if len(deleted) == 0 {
 		return nil
 	}

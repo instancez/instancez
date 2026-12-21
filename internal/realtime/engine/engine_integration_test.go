@@ -430,7 +430,7 @@ func TestRouteSendsOthersViaSender(t *testing.T) {
 		{Recipient: realtime.Recipient{Conn: "mine", Topic: "realtime:r", JoinRef: "1"}, GatewayID: "gw1", URL: "http://gw1"},
 		{Recipient: realtime.Recipient{Conn: "ghost", Topic: "realtime:r", JoinRef: "1"}, GatewayID: "gw2", URL: "http://gw2"},
 	}
-	mine, err := eng.Route(withHost(context.Background(), "h"), "gw1", []RoutedMsg{{Event: "broadcast", Data: []byte(`{"event":"e"}`), To: to}})
+	mine, err := eng.s.r.Route(withHost(context.Background(), "h"), "gw1", []RoutedMsg{{Event: "broadcast", Data: []byte(`{"event":"e"}`), To: to}})
 	if err != nil || len(mine) != 1 || mine[0].To[0].Conn != "mine" {
 		t.Fatalf("mine=%v err=%v", mine, err)
 	}

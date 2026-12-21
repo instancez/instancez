@@ -398,10 +398,10 @@ func TestPersistBinary(t *testing.T) {
 func TestBroadcastRESTSenderNilOrReadOnlyDenied(t *testing.T) {
 	f := newBcFix(t, true)
 	ctx := withHost(context.Background(), "h")
-	if _, ack, err := f.e.s.Broadcast(ctx, nil, "room", true, "x", json.RawMessage(`1`), nil, 0); err != nil || ack != "unauthorized" {
+	if _, ack, err := broadcastOne(f.e.disp, ctx, nil, "room", true, "x", json.RawMessage(`1`), nil, 0); err != nil || ack != "unauthorized" {
 		t.Fatalf("nil sender: ack=%q err=%v", ack, err)
 	}
-	if _, ack, err := f.e.s.Broadcast(ctx, &Sub{}, "room", true, "x", json.RawMessage(`1`), nil, 0); err != nil || ack != "unauthorized" {
+	if _, ack, err := broadcastOne(f.e.disp, ctx, &Sub{}, "room", true, "x", json.RawMessage(`1`), nil, 0); err != nil || ack != "unauthorized" {
 		t.Fatalf("read-only sender: ack=%q err=%v", ack, err)
 	}
 }
@@ -410,7 +410,7 @@ func TestBroadcastRESTRoutesEverythingThroughSender(t *testing.T) {
 	f := newBcFix(t, true)
 	ctx := withHost(context.Background(), "h")
 	from := &Sub{CanWrite: true, CanPersist: true, Private: true}
-	id, ack, err := f.e.s.Broadcast(ctx, from, "room", true, "x", json.RawMessage(`{"a":1}`), nil, 30)
+	id, ack, err := broadcastOne(f.e.disp, ctx, from, "room", true, "x", json.RawMessage(`{"a":1}`), nil, 30)
 	if err != nil || ack != "" || id != f.insertID {
 		t.Fatalf("id=%q ack=%q err=%v", id, ack, err)
 	}
@@ -423,7 +423,7 @@ func TestBroadcastRESTDBErrorReturned(t *testing.T) {
 	f := newBcFix(t, true)
 	f.recipErr = errors.New("down")
 	from := &Sub{CanWrite: true}
-	if _, _, err := f.e.s.Broadcast(context.Background(), from, "room", true, "x", json.RawMessage(`1`), nil, 0); err == nil {
+	if _, _, err := broadcastOne(f.e.disp, context.Background(), from, "room", true, "x", json.RawMessage(`1`), nil, 0); err == nil {
 		t.Fatal("want error")
 	}
 }
@@ -558,7 +558,7 @@ func TestBroadcastRejectsInvalidJSON(t *testing.T) {
 	f := newBcFix(t, true)
 	from := &Sub{CanWrite: true}
 	for _, bad := range []string{`{"a":`, `NaN`, `1 2`} {
-		if _, ack, err := f.e.s.Broadcast(context.Background(), from, "room", true, "x", json.RawMessage(bad), nil, 0); err != nil || ack != "invalid_payload" {
+		if _, ack, err := broadcastOne(f.e.disp, context.Background(), from, "room", true, "x", json.RawMessage(bad), nil, 0); err != nil || ack != "invalid_payload" {
 			t.Fatalf("%s: ack=%q err=%v", bad, ack, err)
 		}
 	}
@@ -641,4 +641,9 @@ func TestBroadcastManyRecipientsErrorSurfaces(t *testing.T) {
 	if err == nil {
 		t.Fatal("want error")
 	}
+}
+
+func broadcastOne(d *dispatcher, ctx context.Context, from *Sub, topic string, private bool, event string, data json.RawMessage, bin []byte, persistTTL int) (string, string, error) {
+	id, ack, _, err := d.broadcast(ctx, "", from, topic, private, event, data, bin, persistTTL)
+	return id, ack, err
 }
