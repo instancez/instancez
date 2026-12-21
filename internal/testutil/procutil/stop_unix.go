@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// StopGroup sends SIGTERM to c's process group, then SIGKILL after grace.
+// StopGroup sends SIGTERM to c's process group, then SIGKILL after grace; c must not have been waited on.
 func StopGroup(c *exec.Cmd, grace time.Duration) {
 	stop(c, grace,
 		func() { _ = syscall.Kill(-c.Process.Pid, syscall.SIGTERM) },
