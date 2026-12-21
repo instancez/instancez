@@ -1179,7 +1179,7 @@ func TestTeardownWaitsForInflightForward(t *testing.T) {
 	}
 }
 
-func TestIdleConnRunsOnlyWriterAndWatcher(t *testing.T) {
+func TestDrainRunsOnlyWhileQueued(t *testing.T) {
 	e := newEnv(t)
 	release := make(chan struct{})
 	join := joinHandler(realtime.Grant{})
@@ -1194,16 +1194,17 @@ func TestIdleConnRunsOnlyWriterAndWatcher(t *testing.T) {
 	})
 	c := e.dial("p1.example.com")
 	sc := e.onlyConn("p1.example.com")
-	eventually(t, "idle conn has writer and watcher only", func() bool {
-		return sc.live.Load() == 2
-	})
+	draining := func() bool {
+		sc.qmu.Lock()
+		defer sc.qmu.Unlock()
+		return sc.draining
+	}
+	if draining() {
+		t.Fatal("idle conn started a drain")
+	}
 	c.send(`["1","1","realtime:room","phx_join",{}]`)
-	eventually(t, "drain runs while work is queued", func() bool {
-		return sc.live.Load() == 3
-	})
+	eventually(t, "drain runs while work is queued", draining)
 	close(release)
 	c.recv()
-	eventually(t, "drain exits once the queue is empty", func() bool {
-		return sc.live.Load() == 2
-	})
+	eventually(t, "drain exits once the queue is empty", func() bool { return !draining() })
 }

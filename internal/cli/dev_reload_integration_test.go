@@ -136,10 +136,7 @@ func startDevWith(t *testing.T, proj string, flags, env []string) (port int, log
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
-		_ = cmd.Wait()
-	})
+	t.Cleanup(func() { stopGroup(cmd) })
 
 	// Any non-zero status means the server is up (unknown table is 404).
 	deadline := time.Now().Add(3 * time.Minute)
@@ -372,5 +369,18 @@ func TestDevHotReload_IncludedFile(t *testing.T) {
 	}
 	if !waitStatus(port, "notes", 200, 20*time.Second) {
 		t.Fatalf("new included file did not reload (notes = %d)\n%s", restStatus(port, "notes"), logs.String())
+	}
+}
+
+// stopGroup sends SIGTERM to cmd's process group and SIGKILLs it if it hangs.
+func stopGroup(cmd *exec.Cmd) {
+	done := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(done) }()
+	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		<-done
 	}
 }
