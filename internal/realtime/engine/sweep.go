@@ -40,6 +40,21 @@ func (e *Engine) MaybeSweep(ctx context.Context) {
 	}
 }
 
+// RunSweeper sweeps dead gateways' rows and maintains the tables every SweepEvery until ctx ends.
+func (e *Engine) RunSweeper(ctx context.Context) {
+	t := time.NewTicker(e.d.SweepEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			e.sweep(ctx, "")
+			e.MaybeMaintain(ctx)
+		}
+	}
+}
+
 // MaybeMaintain runs realtime.maintain() at most hourly per process.
 func (e *Engine) MaybeMaintain(ctx context.Context) {
 	if !e.due(&e.lastMaintain, maintainEvery) {

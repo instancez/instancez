@@ -18,6 +18,7 @@ import (
 
 	"github.com/instancez/instancez/internal/app"
 	"github.com/instancez/instancez/internal/domain"
+	"github.com/instancez/instancez/internal/realtime"
 )
 
 const (
@@ -50,6 +51,7 @@ type bcOpts struct {
 	writeOK   bool
 	persistOK bool
 	beginErr  error
+	inline    bool
 }
 
 func newBcEnv(t *testing.T, o bcOpts) *bcEnv {
@@ -92,7 +94,13 @@ func newBcEnv(t *testing.T, o bcOpts) *bcEnv {
 		queryFn: func(_ context.Context, q string, _ ...any) ([]map[string]any, error) {
 			e.mu.Lock()
 			defer e.mu.Unlock()
-			if strings.Contains(q, "realtime.subscriptions s") {
+			switch {
+			case strings.Contains(q, "g.id IS NULL"):
+				e.sweeps++
+				return nil, nil
+			case strings.Contains(q, "DELETE FROM realtime.gateways"):
+				return nil, nil
+			case strings.Contains(q, "realtime.subscriptions s"):
 				e.recp++
 				return nil, nil
 			}
@@ -109,15 +117,11 @@ func newBcEnv(t *testing.T, o bcOpts) *bcEnv {
 	e.tx = tx
 	db := domain.RequestDB{Database: &stubDB{beginFn: func(context.Context) (domain.Tx, error) { return tx, o.beginErr }}}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	rd, err := newRTFromEnv(func(string) string { return "" }, db, e.km, func() *domain.Config { return cfg }, logger)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rd.sweeper = func(context.Context) { e.mu.Lock(); e.sweeps++; e.mu.Unlock() }
+	rd := newTestRealtime(t, db, e.km, func() *domain.Config { return cfg }, func(rs *realtime.Settings) { rs.Lambda = o.inline })
 	e.rd = rd
 	e.srv = NewServer(ServerDeps{Config: cfg, DB: db, Logger: logger, DashboardMode: DashboardDisabled, JWTKeys: e.km, Realtime: rd})
-	t.Cleanup(func() { _ = e.srv.Shutdown(context.Background()) })
 	t.Cleanup(func() { e.checkSQL(t) })
+	t.Cleanup(func() { _ = e.srv.Shutdown(context.Background()) })
 	return e
 }
 
@@ -536,11 +540,20 @@ func TestSinglePersist(t *testing.T) {
 }
 
 func TestRESTRunsSweep(t *testing.T) {
-	e := newBcEnv(t, bcOpts{})
-	e.do(t, bcAPI, "application/json", batchOf(1, "r", false), pkHdr())
-	e.do(t, bcAPI+"/r/events/e", "application/json", `{}`, pkHdr())
-	if e.sweeps != 2 {
-		t.Fatalf("sweeps = %d, want 2", e.sweeps)
+	endpoints := map[string]string{"batch": batchOf(1, "r", false), "single": `{}`}
+	paths := map[string]string{"batch": bcAPI, "single": bcAPI + "/r/events/e"}
+	for name, body := range endpoints {
+		for _, inline := range []bool{true, false} {
+			e := newBcEnv(t, bcOpts{inline: inline})
+			e.do(t, paths[name], "application/json", body, pkHdr())
+			want := 0
+			if inline {
+				want = 1
+			}
+			if e.sweeps != want {
+				t.Fatalf("%s inline=%v: sweeps = %d, want %d", name, inline, e.sweeps, want)
+			}
+		}
 	}
 }
 
@@ -574,18 +587,18 @@ func TestBatchBodyCapIsPerMessageWithBoundedTotal(t *testing.T) {
 func TestWriteAckStatuses(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	cases := []struct {
-		ack, body string
-		status    int
+		name, ack, body string
+		status          int
 	}{
-		{"", "", 202},
-		{"persistence_unauthorized", "", 202},
-		{"unauthorized", `{"message":"Unauthorized"}`, 403},
-		{"persistence_failed", `{"message":"Realtime was unable to connect to the project database"}`, 503},
-		{"payload_size_exceeded", `{"errors":{"payload":["Payload size exceeds tenant limit"]}}`, 422},
-		{"weird", `{"errors":{"payload":["weird"]}}`, 422},
+		{"empty", "", "", 202},
+		{"persistence_unauthorized", "persistence_unauthorized", "", 202},
+		{"unauthorized", "unauthorized", `{"message":"Unauthorized"}`, 403},
+		{"persistence_failed", "persistence_failed", `{"message":"Realtime was unable to connect to the project database"}`, 503},
+		{"payload_size_exceeded", "payload_size_exceeded", `{"errors":{"payload":["Payload size exceeds tenant limit"]}}`, 422},
+		{"unknown ack", "weird", `{"errors":{"payload":["weird"]}}`, 422},
 	}
 	for _, tc := range cases {
-		t.Run(tc.ack, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(rec)
 			writeAck(c, tc.ack)

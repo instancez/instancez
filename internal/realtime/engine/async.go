@@ -43,11 +43,27 @@ type AsyncDispatcher struct {
 	lastDropLog atomic.Int64
 }
 
-func NewAsyncDispatcher(next domain.Dispatcher, after func(context.Context), workers, queue, batch int, limit func() int, timeout time.Duration, logger *slog.Logger, metrics *realtime.Metrics) *AsyncDispatcher {
-	workers = max(1, workers)
-	perShard := max(1, (queue+workers-1)/workers)
+// AsyncOptions tune the dispatcher; Workers, Queue and Batch are clamped to at least 1.
+type AsyncOptions struct {
+	Workers, Queue, Batch int
+	Limit                 func() int
+	Timeout               time.Duration
+	After                 func(context.Context) // set only when sweeps run inline (Lambda)
+	Logger                *slog.Logger
+	Metrics               *realtime.Metrics
+}
+
+func NewAsyncDispatcher(next domain.Dispatcher, o AsyncOptions) *AsyncDispatcher {
+	workers := max(1, o.Workers)
+	if o.Logger == nil {
+		o.Logger = slog.Default()
+	}
+	if o.Metrics == nil {
+		o.Metrics = realtime.NewMetrics()
+	}
+	perShard := max(1, (o.Queue+workers-1)/workers)
 	a := &AsyncDispatcher{
-		next: next, after: after, timeout: timeout, batch: max(1, batch), limit: limit, logger: logger, metrics: metrics,
+		next: next, after: o.After, timeout: o.Timeout, batch: max(1, o.Batch), limit: o.Limit, logger: o.Logger, metrics: o.Metrics,
 		shards: make([]chan asyncJob, workers), done: make(chan struct{}), quit: make(chan struct{}),
 	}
 	for i := range a.shards {

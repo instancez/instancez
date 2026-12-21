@@ -578,9 +578,14 @@ func TestRunLeasesTicks(t *testing.T) {
 	}
 	for round := 1; round <= 2; round++ {
 		eventually(t, "lease sent", func() bool {
-			e.clk.Advance(20 * time.Second)
+			if len(lu.hosts()) < round {
+				e.clk.Advance(20 * time.Second)
+			}
 			return len(lu.hosts()) >= round
 		})
+		if n := len(lu.hosts()); n != round {
+			t.Fatalf("round %d: %d lease attempts, want exactly %d", round, n, round)
+		}
 	}
 	cancel()
 	select {

@@ -71,7 +71,7 @@ func newAsync(t *testing.T, next domain.Dispatcher, after func(context.Context),
 func newAsyncBatch(t *testing.T, next domain.Dispatcher, after func(context.Context), workers, queue, batch int, to time.Duration) (*AsyncDispatcher, *realtime.Metrics) {
 	t.Helper()
 	m := realtime.NewMetrics()
-	a := NewAsyncDispatcher(next, after, workers, queue, batch, func() int { return 1000 }, to, slog.New(slog.NewTextHandler(io.Discard, nil)), m)
+	a := NewAsyncDispatcher(next, AsyncOptions{Workers: workers, Queue: queue, Batch: batch, Limit: func() int { return 1000 }, Timeout: to, After: after, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Metrics: m})
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -389,7 +389,7 @@ func TestCloseReleasesBlockedEnqueuerAndHonoursCtx(t *testing.T) {
 	defer close(block)
 	calls := new(atomic.Int32)
 	m := realtime.NewMetrics()
-	a := NewAsyncDispatcher(blockingDispatcher{block, inline, calls}, nil, 1, 1, 500, nil, time.Second, slog.New(slog.NewTextHandler(io.Discard, nil)), m)
+	a := NewAsyncDispatcher(blockingDispatcher{block, inline, calls}, AsyncOptions{Workers: 1, Queue: 1, Batch: 500, Timeout: time.Second, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Metrics: m})
 	row := []domain.Captured{{Seq: 1, Kind: 'I', Table: "t"}}
 	a.Dispatch(context.Background(), row, nil)
 	for calls.Load() == 0 {
@@ -543,5 +543,16 @@ func TestMergeDoesNotMutateCallerRows(t *testing.T) {
 	out := mergeJobs([]asyncJob{{rows: rows}, {rows: asyncRow("a", 2)}})
 	if len(out.rows) != 2 || spare[1].Seq != 0 {
 		t.Fatalf("caller backing array written: %+v", spare)
+	}
+}
+
+func TestNewAsyncDispatcherOptions(t *testing.T) {
+	a := NewAsyncDispatcher(blockingDispatcher{}, AsyncOptions{})
+	t.Cleanup(func() { _ = a.Close(context.Background()) })
+	if len(a.shards) != 1 || cap(a.shards[0]) < 1 || a.batch < 1 {
+		t.Fatalf("shards=%d cap=%d batch=%d", len(a.shards), cap(a.shards[0]), a.batch)
+	}
+	if a.after != nil || a.logger == nil || a.metrics == nil {
+		t.Fatal("nil After must stay nil and logger and metrics default")
 	}
 }

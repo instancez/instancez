@@ -22,8 +22,6 @@ import (
 	"github.com/instancez/instancez/internal/app"
 	"github.com/instancez/instancez/internal/config"
 	"github.com/instancez/instancez/internal/domain"
-	"github.com/instancez/instancez/internal/realtime"
-	"github.com/instancez/instancez/internal/realtime/engine"
 )
 
 const rtSecret = "s3cret-for-app-test"
@@ -122,15 +120,6 @@ func TestRealtimeEnabledFalse(t *testing.T) {
 	}
 }
 
-func TestRealtimeEnabledInvalidValue(t *testing.T) {
-	_, err := newRTFromEnv(func(k string) string {
-		return map[string]string{"INSTANCEZ_REALTIME_ENABLED": "maybe"}[k]
-	}, domain.RequestDB{}, nil, nil, nil)
-	if err == nil {
-		t.Fatal("want error for non-boolean INSTANCEZ_REALTIME_ENABLED")
-	}
-}
-
 func TestGatewayURLDisablesInProcess(t *testing.T) {
 	e := newRTEnv(t, map[string]string{
 		"INSTANCEZ_REALTIME_GATEWAY_URL": "http://gw.internal:4001", "INSTANCEZ_REALTIME_GATEWAY_SECRET": rtSecret,
@@ -147,26 +136,6 @@ func TestGatewayURLDisablesInProcess(t *testing.T) {
 	}
 	if c, _ := e.post(t, "/realtime/v1/_send", "app.test", rtSecret, `{"v":1,"host":"app.test"}`); c != 404 {
 		t.Errorf("_send = %d, want 404 without a hub", c)
-	}
-}
-
-func TestGatewayURLInvalid(t *testing.T) {
-	_, err := newRTFromEnv(func(k string) string {
-		return map[string]string{"INSTANCEZ_REALTIME_GATEWAY_URL": "gw:4001"}[k]
-	}, domain.RequestDB{}, nil, nil, nil)
-	if err == nil {
-		t.Fatal("want error for non-http gateway URL")
-	}
-}
-
-func TestGatewayURLWithoutSecretFailsBoot(t *testing.T) {
-	for _, secret := range []string{"", "   "} {
-		_, err := newRTFromEnv(func(k string) string {
-			return map[string]string{"INSTANCEZ_REALTIME_GATEWAY_URL": "http://gw.internal:4001", "INSTANCEZ_REALTIME_GATEWAY_SECRET": secret}[k]
-		}, domain.RequestDB{}, nil, func() *domain.Config { return nil }, nil)
-		if err == nil || !strings.Contains(err.Error(), "INSTANCEZ_REALTIME_GATEWAY_SECRET") {
-			t.Fatalf("secret %q: want an error naming the secret, got %v", secret, err)
-		}
 	}
 }
 
@@ -358,34 +327,6 @@ func TestEventsAcceptIPLiteralHosts(t *testing.T) {
 	}
 }
 
-func TestNoSecretSenderCountsUnauthorizedOnce(t *testing.T) {
-	e := newRTEnv(t, nil)
-	before := sendErrors("unauthorized")
-	_, err := e.rd.Engine.Route(engine.WithHost(context.Background(), "app.test"), "", []engine.RoutedMsg{{
-		Event: "broadcast", Data: []byte(`{}`),
-		To: []engine.Target{{Recipient: realtime.Recipient{Conn: "c", Topic: "realtime:r", JoinRef: "1"}, GatewayID: "other", URL: "http://other:1/realtime/v1/_send"}},
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := sendErrors("unauthorized"); got != before+1 {
-		t.Errorf("unauthorized send errors = %d, want %d", got, before+1)
-	}
-}
-
-func sendErrors(reason string) int {
-	var sb strings.Builder
-	realtime.Default.WriteProm(&sb)
-	for _, l := range strings.Split(sb.String(), "\n") {
-		if strings.HasPrefix(l, `instancez_realtime_send_errors_total{reason="`+reason+`"}`) {
-			var n int
-			_, _ = fmt.Sscanf(l[strings.LastIndex(l, " ")+1:], "%d", &n)
-			return n
-		}
-	}
-	return 0
-}
-
 func TestLeasesStopOnShutdownEvenBeforeStart(t *testing.T) {
 	e := newRTEnv(t, nil)
 	e.srv.beginLeases()
@@ -464,26 +405,6 @@ func TestRespondEngineErrorStillWarns(t *testing.T) {
 	code, logs := respondLog(t, context.Background(), dbErr)
 	if code != http.StatusInternalServerError || !strings.Contains(logs, "level=WARN") {
 		t.Fatalf("code=%d logs=%s", code, logs)
-	}
-}
-
-func newRTFromEnv(getenv func(string) string, db domain.RequestDB, keys *app.JWTKeyManager, cfg func() *domain.Config, logger *slog.Logger) (*RealtimeDeps, error) {
-	rs, err := realtime.SettingsFromEnv(getenv)
-	if err != nil {
-		return nil, err
-	}
-	return NewRealtimeFromEnv(context.Background(), getenv, rs, db, keys, cfg, logger)
-}
-
-func TestLeaseIntervalFallsBackOnZeroTTL(t *testing.T) {
-	if got := leaseInterval(0); got != realtime.DefaultLeaseTTL/3 {
-		t.Fatalf("zero ttl gave %v", got)
-	}
-	if got := leaseInterval(-time.Second); got != realtime.DefaultLeaseTTL/3 {
-		t.Fatalf("negative ttl gave %v", got)
-	}
-	if got := leaseInterval(30 * time.Second); got != 10*time.Second {
-		t.Fatalf("30s ttl gave %v", got)
 	}
 }
 

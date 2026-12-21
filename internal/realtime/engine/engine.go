@@ -34,6 +34,7 @@ type Deps struct {
 	LeaseTTL        time.Duration
 	SweepEvery      time.Duration
 	BindingCacheTTL time.Duration
+	InlineSweep     bool // Lambda: requests sweep, no background goroutine
 }
 
 type Engine struct {
@@ -137,7 +138,9 @@ func (e *Engine) event(ctx context.Context, ev realtime.Event) (realtime.Result,
 		if ev.Kind == "frame" && ev.Frame.Event == "phx_join" {
 			e.noteBoot(ctx, ev.Gateway)
 		}
-		e.MaybeSweep(ctx)
+		if e.d.InlineSweep {
+			e.MaybeSweep(ctx)
+		}
 	}
 	return res, err
 }

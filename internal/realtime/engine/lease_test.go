@@ -62,3 +62,40 @@ func TestSweepWithNothingDeadTakesNoLocks(t *testing.T) {
 		t.Fatal("empty sweep must not lock or delete")
 	}
 }
+
+func TestSweepModeFollowsLambda(t *testing.T) {
+	for _, inline := range []bool{false, true} {
+		f := newFix(t)
+		f.e.d.InlineSweep = inline
+		f.e.lastSweep = time.Time{}
+		f.event(frameEv("frame", testPK, "heartbeat", "phoenix", "", "7", map[string]any{}))
+		want := 0
+		if inline {
+			want = 1
+		}
+		if n := f.db.ran(sqlDeadRows); n != want {
+			t.Fatalf("InlineSweep=%v: %d sweeps, want %d", inline, n, want)
+		}
+	}
+}
+
+func TestRunSweeperTicksAndStops(t *testing.T) {
+	f := newFix(t)
+	f.e.d.SweepEvery = 10 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { f.e.RunSweeper(ctx); close(done) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for f.db.ran(sqlDeadRows) < 2 {
+		if time.Now().After(deadline) {
+			t.Fatal("sweeper did not tick twice")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("RunSweeper did not return after cancel")
+	}
+}

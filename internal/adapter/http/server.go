@@ -218,12 +218,13 @@ func (s *Server) Start() error {
 	return nil
 }
 
-// beginLeases starts the in-process hub's lease loop unless Shutdown already ran.
+// beginLeases starts the in-process hub's lease loop and the background sweeper unless Shutdown already ran.
 func (s *Server) beginLeases() {
 	s.leaseMu.Lock()
 	defer s.leaseMu.Unlock()
 	if !s.shutDown {
-		s.stopLeases = s.realtime.startLeases()
+		stopLeases, stopSweeper := s.realtime.startLeases(), s.realtime.startSweeper()
+		s.stopLeases = func() { stopLeases(); stopSweeper() }
 	}
 }
 

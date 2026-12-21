@@ -804,7 +804,7 @@ func TestAsyncCoalescingKeepsWireOrderAcrossTxs(t *testing.T) {
 		return base(sql, args)
 	}
 	gate := &gateDisp{next: f.e, started: make(chan struct{}), unlock: make(chan struct{})}
-	a := NewAsyncDispatcher(gate, nil, 1, 16, 500, f.e.MaxChangesPerTx, time.Second, slog.New(slog.NewTextHandler(io.Discard, nil)), realtime.NewMetrics())
+	a := NewAsyncDispatcher(gate, AsyncOptions{Workers: 1, Queue: 16, Batch: 500, Limit: f.e.MaxChangesPerTx, Timeout: time.Second, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Metrics: realtime.NewMetrics()})
 	ctx := WithHost(context.Background(), "h")
 	a.Dispatch(ctx, []domain.Captured{cap2(1, 'I', "plain", msgRow(9), "")}, gens("plain"))
 	<-gate.started

@@ -209,3 +209,56 @@ func TestSettingsDispatchBatch(t *testing.T) {
 		}
 	}
 }
+
+func TestSettingsGatewayEnv(t *testing.T) {
+	const (
+		urlErr    = `INSTANCEZ_REALTIME_GATEWAY_URL: want an http(s) URL, got "ftp://x"`
+		secretErr = "INSTANCEZ_REALTIME_GATEWAY_URL needs INSTANCEZ_REALTIME_GATEWAY_SECRET: without it the gateway cannot reach this server"
+	)
+	cases := []struct {
+		name    string
+		env     map[string]string
+		want    Settings
+		wantErr string
+	}{
+		{"unset", nil, Settings{}, ""},
+		{"url and secrets", map[string]string{
+			"INSTANCEZ_REALTIME_GATEWAY_URL": "  http://gw:4001 ", "INSTANCEZ_REALTIME_GATEWAY_SECRET": "s", "INSTANCEZ_REALTIME_GATEWAY_SECRET_PREVIOUS": "p",
+		}, Settings{GatewayURL: "http://gw:4001", GatewaySecret: "s", GatewaySecretPrevious: "p"}, ""},
+		{"advertise trims slashes", map[string]string{"INSTANCEZ_REALTIME_ADVERTISE_URL": "http://me:1//"}, Settings{AdvertiseURL: "http://me:1"}, ""},
+		{"bad scheme", map[string]string{"INSTANCEZ_REALTIME_GATEWAY_URL": "ftp://x", "INSTANCEZ_REALTIME_GATEWAY_SECRET": "s"}, Settings{}, urlErr},
+		{"no host", map[string]string{"INSTANCEZ_REALTIME_GATEWAY_URL": "gw:4001", "INSTANCEZ_REALTIME_GATEWAY_SECRET": "s"}, Settings{}, "want an http(s) URL"},
+		{"no secret", map[string]string{"INSTANCEZ_REALTIME_GATEWAY_URL": "http://gw:4001"}, Settings{}, secretErr},
+		{"blank secret", map[string]string{"INSTANCEZ_REALTIME_GATEWAY_URL": "http://gw:4001", "INSTANCEZ_REALTIME_GATEWAY_SECRET": "  "}, Settings{}, secretErr},
+		{"disabled skips validation", map[string]string{"INSTANCEZ_REALTIME_ENABLED": "false", "INSTANCEZ_REALTIME_GATEWAY_URL": "ftp://x"}, Settings{GatewayURL: "ftp://x"}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := SettingsFromEnv(env(tc.env))
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s.GatewayURL != tc.want.GatewayURL || s.GatewaySecret != tc.want.GatewaySecret ||
+				s.GatewaySecretPrevious != tc.want.GatewaySecretPrevious || s.AdvertiseURL != tc.want.AdvertiseURL {
+				t.Fatalf("got %+v, want %+v", s, tc.want)
+			}
+		})
+	}
+}
+
+func TestSweepModeFollowsLambda(t *testing.T) {
+	s, err := SettingsFromEnv(env(map[string]string{"AWS_LAMBDA_FUNCTION_NAME": "fn"}))
+	if err != nil || !s.Lambda || s.DispatchAsync {
+		t.Fatalf("lambda: %+v %v", s, err)
+	}
+	s, err = SettingsFromEnv(env(nil))
+	if err != nil || s.Lambda || !s.DispatchAsync {
+		t.Fatalf("server: %+v %v", s, err)
+	}
+}

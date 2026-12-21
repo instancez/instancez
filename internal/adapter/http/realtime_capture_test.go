@@ -204,7 +204,7 @@ func TestAfterCommitOrderAndSweepWithoutRows(t *testing.T) {
 			w := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(w)
 			c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
-			rd := &RealtimeDeps{Enabled: true, DispatchTimeout: time.Second, sweeper: func(context.Context) { log = append(log, "sweep") }}
+			rd := sweepingRD(true, func() { log = append(log, "sweep") })
 			rd.Dispatcher = &writtenCheckDispatcher{log: &log, c: c, t: t}
 			c.Set(realtimeDepsKey, rd)
 			ctx := domain.WithRealtimeCapture(context.Background(), 10)

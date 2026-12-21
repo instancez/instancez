@@ -1,10 +1,12 @@
 package http
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"log/slog"
 	nethttp "net/http"
+	"runtime/pprof"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -42,13 +44,13 @@ func newTestAsync(next domain.Dispatcher, after func(context.Context), workers, 
 
 func newTestAsyncMetrics(next domain.Dispatcher, after func(context.Context), workers, queue int) (*engine.AsyncDispatcher, *realtime.Metrics) {
 	m := realtime.NewMetrics()
-	return engine.NewAsyncDispatcher(next, after, workers, queue, 1, nil, 5*time.Second, slog.New(slog.NewTextHandler(io.Discard, nil)), m), m
+	return engine.NewAsyncDispatcher(next, engine.AsyncOptions{Workers: workers, Queue: queue, Batch: 1, Timeout: 5 * time.Second, After: after, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Metrics: m}), m
 }
 
 func TestAfterCommitAsyncDoesNotWait(t *testing.T) {
 	slow := &slowDispatcher{block: make(chan struct{})}
 	var sweeps atomic.Int32
-	rd := &RealtimeDeps{Enabled: true, DispatchTimeout: time.Second, sweeper: func(context.Context) { sweeps.Add(1) }}
+	rd := sweepingRD(true, func() { sweeps.Add(1) })
 	rd.async = newTestAsync(slow, rd.maybeSweep, 2, 8)
 	rd.Dispatcher = rd.async
 	t.Cleanup(func() {
@@ -78,7 +80,7 @@ func TestAfterCommitAsyncDoesNotWait(t *testing.T) {
 func TestAfterCommitAsyncSweepRunsInWorker(t *testing.T) {
 	slow := &slowDispatcher{}
 	swept := make(chan struct{}, 1)
-	rd := &RealtimeDeps{Enabled: true, DispatchTimeout: time.Second, sweeper: func(context.Context) { swept <- struct{}{} }}
+	rd := sweepingRD(true, func() { swept <- struct{}{} })
 	rd.async = newTestAsync(slow, rd.maybeSweep, 1, 4)
 	rd.Dispatcher = rd.async
 	t.Cleanup(func() { rd.closeDispatch(context.Background()) })
@@ -125,22 +127,23 @@ func TestCloseDispatchNilAndSync(t *testing.T) {
 	(&RealtimeDeps{}).closeDispatch(context.Background())
 }
 
-func TestStartDispatchModes(t *testing.T) {
+func TestNewRealtimeDepsDispatcher(t *testing.T) {
+	eng := engine.New(engine.Deps{})
+	async := engine.NewAsyncDispatcher(eng, engine.AsyncOptions{Workers: 1, Queue: 1, Batch: 1, Timeout: time.Second})
 	cases := []struct {
-		name      string
-		rs        realtime.Settings
-		wantAsync bool
+		name  string
+		parts RealtimeParts
+		want  domain.Dispatcher
 	}{
-		{"async", realtime.Settings{DispatchAsync: true, DispatchQueue: 1, DBPoolMax: 1, DispatchTimeout: time.Second}, true},
-		{"sync", realtime.Settings{DispatchQueue: 1, DBPoolMax: 1}, false},
+		{"async wins", RealtimeParts{Engine: eng, Async: async}, async},
+		{"sync is the engine", RealtimeParts{Engine: eng}, eng},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			rd := &RealtimeDeps{}
-			rd.startDispatch(tc.rs, slog.Default())
+			rd := NewRealtimeDeps(tc.parts)
 			defer rd.closeDispatch(context.Background())
-			if (rd.async != nil) != tc.wantAsync {
-				t.Fatalf("async=%v", rd.async != nil)
+			if !rd.Enabled || rd.Dispatcher != tc.want {
+				t.Fatalf("enabled=%v dispatcher=%T", rd.Enabled, rd.Dispatcher)
 			}
 		})
 	}
@@ -166,15 +169,21 @@ func TestShutdownDrainsQueueBeforeHub(t *testing.T) {
 	}
 }
 
-func TestEmptyCommitStillSweepsInAsyncMode(t *testing.T) {
-	var sweeps atomic.Int32
-	rd := &RealtimeDeps{Enabled: true, DispatchTimeout: time.Second, sweeper: func(context.Context) { sweeps.Add(1) }}
-	rd.async = newTestAsync(&slowDispatcher{}, rd.maybeSweep, 1, 4)
-	rd.Dispatcher = rd.async
-	t.Cleanup(func() { rd.closeDispatch(context.Background()) })
-	commitCase(t, rd, &fakeTx{log: new([]string)}, true, "")
-	if sweeps.Load() != 1 {
-		t.Fatalf("sweeps=%d", sweeps.Load())
+func TestEmptyCommitSweepsInAsyncModeOnlyWhenInline(t *testing.T) {
+	for _, inline := range []bool{true, false} {
+		var sweeps atomic.Int32
+		rd := sweepingRD(inline, func() { sweeps.Add(1) })
+		rd.async = newTestAsync(&slowDispatcher{}, rd.maybeSweep, 1, 4)
+		rd.Dispatcher = rd.async
+		t.Cleanup(func() { rd.closeDispatch(context.Background()) })
+		commitCase(t, rd, &fakeTx{log: new([]string)}, true, "")
+		want := int32(0)
+		if inline {
+			want = 1
+		}
+		if sweeps.Load() != want {
+			t.Fatalf("inline=%v: sweeps=%d, want %d", inline, sweeps.Load(), want)
+		}
 	}
 }
 
@@ -216,5 +225,53 @@ func TestShutdownWithStuckQueueLeavesHTTPBudget(t *testing.T) {
 	}
 	if took := time.Since(start); took >= 1500*time.Millisecond {
 		t.Fatalf("shutdown took %s, dispatch drain must stop at half the budget", took)
+	}
+}
+
+func sweeperGoroutines() bool {
+	var buf bytes.Buffer
+	_ = pprof.Lookup("goroutine").WriteTo(&buf, 2)
+	return strings.Contains(buf.String(), "RunSweeper")
+}
+
+func TestShutdownStopsSweeper(t *testing.T) {
+	var begins atomic.Int64
+	db := domain.RequestDB{Database: &stubDB{beginFn: func(context.Context) (domain.Tx, error) {
+		begins.Add(1)
+		return &stubTx{}, nil
+	}}}
+	rd := &RealtimeDeps{Enabled: true, Engine: engine.New(engine.Deps{DB: db, SweepEvery: 10 * time.Millisecond})}
+	srv := &Server{realtime: rd}
+	srv.beginLeases()
+	deadline := time.Now().Add(5 * time.Second)
+	for begins.Load() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("sweeper never ran")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := srv.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if sweeperGoroutines() {
+		t.Fatal("RunSweeper still running after Shutdown")
+	}
+	after := begins.Load()
+	time.Sleep(30 * time.Millisecond)
+	if got := begins.Load(); got != after {
+		t.Fatalf("sweeper kept hitting the db after Shutdown: %d -> %d", after, got)
+	}
+}
+
+func TestStartSweeperSkipsWhenInlineOrIdle(t *testing.T) {
+	eng := engine.New(engine.Deps{SweepEvery: 10 * time.Millisecond})
+	for name, rd := range map[string]*RealtimeDeps{
+		"nil": nil, "no engine": {}, "inline": {Engine: eng, inlineSweep: true},
+	} {
+		stop := rd.startSweeper()
+		if sweeperGoroutines() {
+			t.Fatalf("%s: started a sweeper", name)
+		}
+		stop()
 	}
 }

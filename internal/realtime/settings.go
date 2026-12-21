@@ -1,8 +1,11 @@
 package realtime
 
 import (
+	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -43,6 +46,12 @@ type Settings struct {
 	BindingCacheTTL time.Duration
 
 	Gateway GatewaySettings
+
+	GatewayURL            string // INSTANCEZ_REALTIME_GATEWAY_URL, trimmed, http(s)
+	GatewaySecret         string // INSTANCEZ_REALTIME_GATEWAY_SECRET
+	GatewaySecretPrevious string // INSTANCEZ_REALTIME_GATEWAY_SECRET_PREVIOUS
+	AdvertiseURL          string // INSTANCEZ_REALTIME_ADVERTISE_URL, trailing "/" trimmed
+	Lambda                bool   // AWS_LAMBDA_FUNCTION_NAME is set
 }
 
 // GatewaySettings are the socket knobs shared by inz gateway and the in-process hub.
@@ -74,6 +83,7 @@ func SettingsFromEnv(getenv func(string) string) (Settings, error) {
 		}
 		s.Enabled = b
 	}
+	s.Lambda = getenv("AWS_LAMBDA_FUNCTION_NAME") != ""
 	var err error
 	if s.Caps, err = CapsFromEnv(getenv); err != nil {
 		return Settings{}, err
@@ -81,7 +91,7 @@ func SettingsFromEnv(getenv func(string) string) (Settings, error) {
 	if s.DBPoolMax, err = EnvInt(getenv, "INSTANCEZ_REALTIME_DB_POOL_MAX", defaultDBPoolMax, 1); err != nil {
 		return Settings{}, err
 	}
-	if s.DispatchAsync, err = dispatchAsync(getenv); err != nil {
+	if s.DispatchAsync, err = dispatchAsync(getenv, s.Lambda); err != nil {
 		return Settings{}, err
 	}
 	if s.DispatchQueue, err = EnvInt(getenv, "INSTANCEZ_REALTIME_DISPATCH_QUEUE", defaultDispatchQueue, 1); err != nil {
@@ -105,13 +115,35 @@ func SettingsFromEnv(getenv func(string) string) (Settings, error) {
 	if s.Gateway, err = GatewaySettingsFromEnv(getenv); err != nil {
 		return Settings{}, err
 	}
+	s.GatewayURL = strings.TrimSpace(getenv("INSTANCEZ_REALTIME_GATEWAY_URL"))
+	s.GatewaySecret = getenv("INSTANCEZ_REALTIME_GATEWAY_SECRET")
+	s.GatewaySecretPrevious = getenv("INSTANCEZ_REALTIME_GATEWAY_SECRET_PREVIOUS")
+	s.AdvertiseURL = strings.TrimRight(getenv("INSTANCEZ_REALTIME_ADVERTISE_URL"), "/")
+	if s.Enabled {
+		if err := s.validateGateway(); err != nil {
+			return Settings{}, err
+		}
+	}
 	return s, nil
 }
 
-func dispatchAsync(getenv func(string) string) (bool, error) {
+func (s Settings) validateGateway() error {
+	if s.GatewayURL == "" {
+		return nil
+	}
+	if strings.TrimSpace(s.GatewaySecret) == "" {
+		return errors.New("INSTANCEZ_REALTIME_GATEWAY_URL needs INSTANCEZ_REALTIME_GATEWAY_SECRET: without it the gateway cannot reach this server")
+	}
+	if u, err := url.Parse(s.GatewayURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("INSTANCEZ_REALTIME_GATEWAY_URL: want an http(s) URL, got %q", s.GatewayURL)
+	}
+	return nil
+}
+
+func dispatchAsync(getenv func(string) string, lambda bool) (bool, error) {
 	switch v := getenv("INSTANCEZ_REALTIME_DISPATCH_MODE"); v {
 	case "":
-		return getenv("AWS_LAMBDA_FUNCTION_NAME") == "", nil
+		return !lambda, nil
 	case "async":
 		return true, nil
 	case "sync":
