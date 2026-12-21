@@ -55,7 +55,6 @@ type Conn struct {
 	outInflight int // frames in the batch the writer is sending
 	outWake     chan struct{}
 	wg          sync.WaitGroup
-	workWake    chan struct{}
 	wake        chan struct{}
 	lastRecv    atomic.Int64
 
@@ -400,49 +399,27 @@ func (c *Conn) enqueue(m phx.Msg) {
 	}
 	c.queue = append(c.queue, m)
 	c.queued += msgBytes(m)
+	start := !c.draining
+	if start {
+		c.draining = true
+		// Callers are readLoop (before teardown's Wait) or watch (holds its own count).
+		c.wg.Add(1)
+	}
 	c.qmu.Unlock()
-	select {
-	case c.workWake <- struct{}{}:
-	default:
+	if start {
+		go c.drain()
 	}
 }
 
-func (c *Conn) work() {
+func (c *Conn) drain() {
 	defer c.wg.Done()
 	for {
-		select {
-		case <-c.ctx.Done():
-			c.clearQueue()
-			return
-		case <-c.workWake:
-		}
-		if !c.drainQueue() {
-			return
-		}
-	}
-}
-
-func (c *Conn) clearQueue() {
-	c.qmu.Lock()
-	c.queue, c.queued, c.draining = nil, 0, false
-	c.qmu.Unlock()
-}
-
-// drainQueue processes queued frames in order and reports false once the conn is closing.
-func (c *Conn) drainQueue() bool {
-	for {
 		c.qmu.Lock()
-		if c.ctx.Err() != nil || c.closing.Load() {
+		if len(c.queue) == 0 || c.ctx.Err() != nil || c.closing.Load() {
+			c.queue, c.queued, c.draining = nil, 0, false
 			c.qmu.Unlock()
-			c.clearQueue()
-			return false
+			return
 		}
-		if len(c.queue) == 0 {
-			c.draining = false
-			c.qmu.Unlock()
-			return true
-		}
-		c.draining = true
 		m := c.queue[0]
 		c.queue[0] = phx.Msg{}
 		c.queue = c.queue[1:]

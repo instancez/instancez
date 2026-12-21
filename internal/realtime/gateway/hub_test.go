@@ -1189,7 +1189,7 @@ func TestTeardownWaitsForInflightForward(t *testing.T) {
 			select {
 			case <-disconnectSeen:
 				late.Store(true)
-			case <-time.After(500 * time.Millisecond):
+			case <-time.After(100 * time.Millisecond):
 			}
 		}
 		return join(ctx, ev)
@@ -1202,4 +1202,44 @@ func TestTeardownWaitsForInflightForward(t *testing.T) {
 	if late.Load() {
 		t.Error("disconnect forwarded while the join forward was still running")
 	}
+}
+
+// connGoroutines counts this conn's goroutines by the receiver address in the stack dump.
+func connGoroutines(c *Conn) (writer, watch, drain int) {
+	buf := make([]byte, 1<<22)
+	stacks := string(buf[:runtime.Stack(buf, true)])
+	ptr := fmt.Sprintf("(%p", c)
+	return strings.Count(stacks, "(*Conn).writeLoop"+ptr), strings.Count(stacks, "(*Conn).watch"+ptr), strings.Count(stacks, "(*Conn).drain"+ptr)
+}
+
+func TestIdleConnRunsOnlyWriterAndWatcher(t *testing.T) {
+	e := newEnv(t)
+	release := make(chan struct{})
+	join := joinHandler(realtime.Grant{})
+	e.up.setHandler(func(ctx context.Context, ev realtime.Event) (realtime.Result, error) {
+		if ev.Kind == "frame" && ev.Frame.Event == "phx_join" {
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+		return join(ctx, ev)
+	})
+	c := e.dial("p1.example.com")
+	sc := e.onlyConn("p1.example.com")
+	eventually(t, "idle conn has writer and watcher only", func() bool {
+		w, wa, d := connGoroutines(sc)
+		return w == 1 && wa == 1 && d == 0
+	})
+	c.send(`["1","1","realtime:room","phx_join",{}]`)
+	eventually(t, "drain runs while work is queued", func() bool {
+		_, _, d := connGoroutines(sc)
+		return d == 1
+	})
+	close(release)
+	c.recv()
+	eventually(t, "drain exits once the queue is empty", func() bool {
+		_, _, d := connGoroutines(sc)
+		return d == 0
+	})
 }
