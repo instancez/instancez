@@ -320,7 +320,7 @@ func TestDispatchTooManyChanges(t *testing.T) {
 		t.Fatal("no rls on overflow")
 	}
 	var prom strings.Builder
-	f.e.d.Metrics.WriteProm(&prom)
+	f.e.s.d.Metrics.WriteProm(&prom)
 	for _, want := range []string{`table="messages",type="too_many"} 1`, `table="plain",type="too_many"} 1`} {
 		if !strings.Contains(prom.String(), want) {
 			t.Errorf("missing metric %s", want)
@@ -455,7 +455,7 @@ func TestDispatchRLSDenyAndAllow(t *testing.T) {
 		t.Fatalf("recipients %v", got)
 	}
 	var prom strings.Builder
-	f.e.d.Metrics.WriteProm(&prom)
+	f.e.s.d.Metrics.WriteProm(&prom)
 	if !strings.Contains(prom.String(), `result="allow"} 1`) || !strings.Contains(prom.String(), `result="deny"} 1`) {
 		t.Fatalf("metrics: %s", prom.String())
 	}
@@ -469,7 +469,7 @@ func TestDispatchRLSFailsClosed(t *testing.T) {
 		t.Fatal("rls error must drop events")
 	}
 	var prom strings.Builder
-	f.e.d.Metrics.WriteProm(&prom)
+	f.e.s.d.Metrics.WriteProm(&prom)
 	if !strings.Contains(prom.String(), `result="error"} 1`) {
 		t.Fatalf("metrics: %s", prom.String())
 	}
@@ -630,7 +630,7 @@ func TestDispatchBindingCache(t *testing.T) {
 		t.Fatalf("a wildcard gen change must reload, binding queries = %d", f.bindCall)
 	}
 	now := time.Now().Add(6 * time.Second)
-	f.e.d.Now = func() time.Time { return now }
+	f.e.s.d.Now = func() time.Time { return now }
 	f.e.Dispatch(context.Background(), "h", []domain.Captured{row}, []domain.Gen{{Schema: "public", Table: "plain", Gen: 2}, {Schema: "*", Table: "*", Gen: 1}})
 	if f.bindCall != 4 {
 		t.Fatalf("lease cache ttl is 5s, binding queries = %d", f.bindCall)
@@ -644,12 +644,12 @@ func TestDispatchBindingCache(t *testing.T) {
 
 func TestBindingCacheTTLHonoured(t *testing.T) {
 	f := newDfix(t, bnd2{conn: "c1", topic: "realtime:a", id: 1, table: "plain"})
-	f.e.d.BindingCacheTTL = time.Second
+	f.e.s.d.BindingCacheTTL = time.Second
 	row := cap2(1, 'I', "plain", msgRow(1), "")
 	gens := []domain.Gen{{Schema: "public", Table: "plain", Gen: 2}}
 	start := time.Now()
 	at := start
-	f.e.d.Now = func() time.Time { return at }
+	f.e.s.d.Now = func() time.Time { return at }
 	dispatch := func() { f.e.Dispatch(context.Background(), "h", []domain.Captured{row}, gens) }
 	dispatch()
 	at = start.Add(500 * time.Millisecond)
@@ -687,7 +687,7 @@ func TestDispatchChangesTotalLabelsConfigTablesOnly(t *testing.T) {
 	f := newDfix(t)
 	f.run(cap2(1, 'I', "plain", msgRow(1), ""), cap2(2, 'U', "plain", msgRow(1), msgRow(1)), cap2(3, 'I', `evil"table`, msgRow(1), ""))
 	var prom strings.Builder
-	f.e.d.Metrics.WriteProm(&prom)
+	f.e.s.d.Metrics.WriteProm(&prom)
 	for _, want := range []string{`table="plain",type="INSERT"} 1`, `table="plain",type="UPDATE"} 1`} {
 		if !strings.Contains(prom.String(), want) {
 			t.Errorf("missing %s", want)
@@ -752,7 +752,7 @@ func TestDispatchCacheIsolatedPerHost(t *testing.T) {
 func TestDispatchUnsafePKTypeDeniedAndLoggedOnce(t *testing.T) {
 	f := newDfix(t, bnd2{conn: "c1", topic: "realtime:a", user: testUA, id: 1})
 	var logs strings.Builder
-	f.e.d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	f.e.s.d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
 	m := f.cfg.Tables["messages"]
 	m.Fields = []domain.Field{{Name: "id", Type: `weird"type`, PrimaryKey: true}, {Name: "body", Type: "text"}}
 	f.cfg.Tables["messages"] = m

@@ -7,7 +7,7 @@ import (
 	"github.com/instancez/instancez/internal/realtime"
 )
 
-func (e *Engine) leave(ctx context.Context, ev realtime.Event, sub *subRow) (realtime.Result, error) {
+func (e *sessions) leave(ctx context.Context, ev realtime.Event, sub *subRow) (realtime.Result, error) {
 	res, err := e.dropSub(ctx, ev, sub.Sub)
 	if err != nil {
 		return realtime.Result{}, err
@@ -19,7 +19,7 @@ func (e *Engine) leave(ctx context.Context, ev realtime.Event, sub *subRow) (rea
 }
 
 // dropSub deletes one subscription and returns its del op, fanout ops and leave-hook pushes.
-func (e *Engine) dropSub(ctx context.Context, ev realtime.Event, sub Sub) (realtime.Result, error) {
+func (e *sessions) dropSub(ctx context.Context, ev realtime.Event, sub Sub) (realtime.Result, error) {
 	key := TopicKey{sub.Topic, sub.Private}
 	var (
 		outs    []realtime.Outbound
@@ -41,12 +41,12 @@ func (e *Engine) dropSub(ctx context.Context, ev realtime.Event, sub Sub) (realt
 }
 
 // dropTx deletes a conn's rows for keys inside a topic-locked tx and reports fanout flips.
-func (e *Engine) dropTx(ctx context.Context, tx domain.Tx, conn string, keys []TopicKey) ([]realtime.Outbound, []fanoutChange, error) {
+func (e *sessions) dropTx(ctx context.Context, tx domain.Tx, conn string, keys []TopicKey) ([]realtime.Outbound, []fanoutChange, error) {
 	return e.dropPairsTx(ctx, tx, repeat(conn, len(keys)), topicsOf(keys), keys)
 }
 
 // dropPairsTx deletes the (conns[i], topics[i]) rows; keys are the distinct topics among them.
-func (e *Engine) dropPairsTx(ctx context.Context, tx domain.Tx, conns, topics []string, keys []TopicKey) ([]realtime.Outbound, []fanoutChange, error) {
+func (e *sessions) dropPairsTx(ctx context.Context, tx domain.Tx, conns, topics []string, keys []TopicKey) ([]realtime.Outbound, []fanoutChange, error) {
 	prev, err := liveGateways(ctx, tx, keys)
 	if err != nil {
 		return nil, nil, err
@@ -64,7 +64,7 @@ func (e *Engine) dropPairsTx(ctx context.Context, tx domain.Tx, conns, topics []
 }
 
 // dropConn deletes every row of a conn, taking topic locks in one sorted batch.
-func (e *Engine) dropConn(ctx context.Context, callerGW, conn, host, reason string) (realtime.Result, error) {
+func (e *sessions) dropConn(ctx context.Context, callerGW, conn, host, reason string) (realtime.Result, error) {
 	rows, err := e.query(ctx, sqlConnTopics, conn)
 	if err != nil || len(rows) == 0 {
 		return realtime.Result{}, err
@@ -93,7 +93,7 @@ func (e *Engine) dropConn(ctx context.Context, callerGW, conn, host, reason stri
 
 // dropConns deletes every row of the given conns in one topic-locked tx and tells their peers.
 // The tx has dropBudget; the leaves get their own budget so a slow tx cannot cut delivery short.
-func (e *Engine) dropConns(ctx context.Context, conns []string) error {
+func (e *sessions) dropConns(ctx context.Context, conns []string) error {
 	if len(conns) == 0 {
 		return nil
 	}

@@ -10,7 +10,7 @@ import (
 	"github.com/instancez/instancez/internal/realtime"
 )
 
-func (e *Engine) accessToken(ctx context.Context, ev realtime.Event, sub *subRow) (realtime.Result, error) {
+func (e *sessions) accessToken(ctx context.Context, ev realtime.Event, sub *subRow) (realtime.Result, error) {
 	c := chanOf(ev)
 	ok := realtime.Result{Messages: []realtime.Outbound{reply(c, "ok", map[string]any{})}}
 	var p struct {
@@ -95,7 +95,7 @@ func refreshReason(reason string) string {
 }
 
 // closeChannel pushes a system error, drops the subscription and closes the channel.
-func (e *Engine) closeChannel(ctx context.Context, ev realtime.Event, sub Sub, system realtime.Outbound) (realtime.Result, error) {
+func (e *sessions) closeChannel(ctx context.Context, ev realtime.Event, sub Sub, system realtime.Outbound) (realtime.Result, error) {
 	res, err := e.dropSub(ctx, ev, sub)
 	if err != nil {
 		return realtime.Result{}, err

@@ -395,7 +395,7 @@ func TestLeavesGroupedPerTopic(t *testing.T) {
 		{Topic: "realtime:r", Conn: "c"},
 		{Topic: "realtime:r", Private: true, Conn: "d", Presence: p("u", "r3")},
 	}
-	outs := f.e.leavePresence(context.Background(), &fakeTx{f: f.db}, deleted)
+	outs := f.e.s.leavePresence(context.Background(), &fakeTx{f: f.db}, deleted)
 	if queries != 1 || len(outs) != 2 {
 		t.Fatalf("queries=%d outs=%d", queries, len(outs))
 	}
@@ -415,7 +415,7 @@ func TestLeavesGroupedPerTopic(t *testing.T) {
 
 func TestLeaveWithoutPresenceDoesNoQuery(t *testing.T) {
 	f := newFix(t)
-	outs := f.e.leavePresence(context.Background(), &fakeTx{f: f.db}, []DeletedSub{{Topic: "realtime:r", Conn: "a"}})
+	outs := f.e.s.leavePresence(context.Background(), &fakeTx{f: f.db}, []DeletedSub{{Topic: "realtime:r", Conn: "a"}})
 	if outs != nil || f.db.ran(sqlPresenceLeaveRecipients) != 0 {
 		t.Fatal("nothing tracked, nothing to send")
 	}
@@ -424,7 +424,7 @@ func TestLeaveWithoutPresenceDoesNoQuery(t *testing.T) {
 func TestLeaveWithNoRecipientsSendsNothing(t *testing.T) {
 	f := newFix(t)
 	deleted := []DeletedSub{{Topic: "realtime:r", Conn: "a", Presence: &PresenceRow{Key: "u", PhxRef: "r", Meta: json.RawMessage(`{}`)}}}
-	if outs := f.e.leavePresence(context.Background(), &fakeTx{f: f.db}, deleted); len(outs) != 0 {
+	if outs := f.e.s.leavePresence(context.Background(), &fakeTx{f: f.db}, deleted); len(outs) != 0 {
 		t.Fatalf("outs %+v", outs)
 	}
 }

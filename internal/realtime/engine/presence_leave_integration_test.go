@@ -103,7 +103,7 @@ func TestSweepSendsGroupedLeaves(t *testing.T) {
 	}
 	resetSender(env)
 	expireGateway(env, "gw2")
-	if n := eng.sweep(context.Background(), ""); n != 3 {
+	if n := eng.s.sweep(context.Background(), ""); n != 3 {
 		t.Fatalf("reaped %d", n)
 	}
 	d := sentDiffs(env, "http://gw1", "obs")
@@ -115,7 +115,7 @@ func TestSweepSendsGroupedLeaves(t *testing.T) {
 			t.Fatalf("leave k%d missing: %s", i, d[0])
 		}
 	}
-	eng.sweep(context.Background(), "")
+	eng.s.sweep(context.Background(), "")
 	if len(sentDiffs(env, "http://gw1", "obs")) != 1 {
 		t.Fatal("second sweep must not repeat leaves")
 	}
@@ -257,7 +257,7 @@ SELECT 'd' || g, $1, false, 'k' || g, 'r' || g, '{}' FROM generate_series(1, $2:
 	cdb := &countDB{Database: env.req.Database}
 	env.req = domain.RequestDB{Database: cdb}
 	eng = env.engine("gw1", nil)
-	if got := eng.sweep(context.Background(), ""); got != n {
+	if got := eng.s.sweep(context.Background(), ""); got != n {
 		t.Fatalf("reaped %d", got)
 	}
 	for _, o := range []string{"o1", "o2"} {
@@ -279,7 +279,7 @@ func TestRegressionDeletedPresenceViaCascadeLosesLeaves(t *testing.T) {
 	env := itSetup(t)
 	eng := trackedPair(t, env)
 	expireGateway(env, "gw2")
-	eng.sweep(context.Background(), "")
+	eng.s.sweep(context.Background(), "")
 	d := sentDiffs(env, "http://gw1", "obs")
 	if len(d) != 1 || metasOf(t, d[0], "leaves", "ada")[0]["n"] != float64(1) {
 		t.Fatalf("leave must carry the meta captured before deletion: %v", d)
@@ -313,7 +313,7 @@ SELECT 'd' || g, $1, false, '1', 'dead', 'b1', '2.0.0', 'anon', true, 'k' || g F
 		env.exec(`INSERT INTO realtime.presence (conn_id, topic, private, key, phx_ref, meta)
 SELECT 'd' || g, $1, false, 'k' || g, 'r' || g, '{}' FROM generate_series(1, 5000) g`, roomTopic)
 		b.StartTimer()
-		eng.sweep(context.Background(), "")
+		eng.s.sweep(context.Background(), "")
 	}
 }
 
@@ -326,7 +326,7 @@ func TestRegressionSweepCapsTopicLocksPerBatch(t *testing.T) {
 SELECT 'd' || g, 'realtime:t' || g, false, '1', 'dead', 'b1', '2.0.0', 'anon' FROM generate_series(1, $1::int) g`, n)
 	total := 0
 	for i := 0; i < 20 && env.count(`SELECT count(*) AS n FROM realtime.subscriptions`) > 0; i++ {
-		total += eng.sweep(context.Background(), "")
+		total += eng.s.sweep(context.Background(), "")
 	}
 	if total != n || len(lk.sizes) < n/reapMaxTopics {
 		t.Fatalf("reaped %d in %d batches", total, len(lk.sizes))
@@ -345,7 +345,7 @@ func TestRegressionUnknownConnLeaveReachesPeersOnItsGateway(t *testing.T) {
 	joinPresent(t, eng, "gw1", "trk", roomTopic, "ada")
 	presFrame(t, eng, "gw1", "trk", roomTopic, "track", map[string]any{"n": 1})
 	resetSender(env)
-	eng.r.dropUnknown(context.Background(), "h", []string{"trk"})
+	eng.s.r.dropUnknown(context.Background(), "h", []string{"trk"})
 	if leavesSeen(t, env, "obs", "ada") != 1 {
 		t.Fatalf("peer on the same gateway must get the leave over /send: %v", sentDiffs(env, "http://gw1", "obs"))
 	}
@@ -359,7 +359,7 @@ func TestRegressionUnknownConnLeaveDeliveryOutlivesDropBudget(t *testing.T) {
 	presFrame(t, eng, "gw1", "trk", roomTopic, "track", map[string]any{"n": 1})
 	resetSender(env)
 	env.sender.left = nil
-	eng.r.dropUnknown(context.Background(), "h", []string{"trk"})
+	eng.s.r.dropUnknown(context.Background(), "h", []string{"trk"})
 	if len(env.sender.left) == 0 {
 		t.Fatal("no leave was sent")
 	}

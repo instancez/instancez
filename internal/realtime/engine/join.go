@@ -110,7 +110,7 @@ type joinOutcome struct {
 	changes    []fanoutChange
 }
 
-func (e *Engine) join(ctx context.Context, ev realtime.Event) (realtime.Result, error) {
+func (e *sessions) join(ctx context.Context, ev realtime.Event) (realtime.Result, error) {
 	c := chanOf(ev)
 	res, err := e.doJoin(ctx, ev, c)
 	var jf *joinFailure
@@ -132,7 +132,7 @@ func (e *Engine) join(ctx context.Context, ev realtime.Event) (realtime.Result, 
 	return res, nil
 }
 
-func (e *Engine) doJoin(ctx context.Context, ev realtime.Event, c chanID) (realtime.Result, error) {
+func (e *sessions) doJoin(ctx context.Context, ev realtime.Event, c chanID) (realtime.Result, error) {
 	f := ev.Frame
 	if r := validateTopic(f.Topic); r != "" {
 		return realtime.Result{}, &joinFailure{reason: r, permanent: true, metric: "invalid"}
@@ -265,7 +265,7 @@ type joinRow struct {
 	State []PresenceRow `json:"state"`
 }
 
-func (e *Engine) joinTx(ctx context.Context, tx domain.Tx, ev realtime.Event, sub Sub, p joinPayload, id identity, caps channelCaps, lim realtime.Limits, bp bindingsPlan) (joinOutcome, error) {
+func (e *sessions) joinTx(ctx context.Context, tx domain.Tx, ev realtime.Event, sub Sub, p joinPayload, id identity, caps channelCaps, lim realtime.Limits, bp bindingsPlan) (joinOutcome, error) {
 	var out joinOutcome
 	c := chanOf(ev)
 	key := TopicKey{sub.Topic, sub.Private}
@@ -405,7 +405,7 @@ func authToJoinFailure(err error) error {
 }
 
 // identify resolves a token or key; a token overrides the socket apikey and never falls back to anon.
-func (e *Engine) identify(ctx context.Context, apikey, token string) (identity, error) {
+func (e *sessions) identify(ctx context.Context, apikey, token string) (identity, error) {
 	if app.KeyTier(apikey) == app.KeyNone {
 		return identity{}, &authFailure{"Invalid API key"}
 	}

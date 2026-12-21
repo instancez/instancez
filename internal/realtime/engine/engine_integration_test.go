@@ -484,18 +484,18 @@ func TestAuthorizeTopicRunsAsUserAndRollsBack(t *testing.T) {
 	eng := env.engine("gw1", nil)
 	anon := Sub{SubTopic: "r", Session: domain.Session{Role: "anon"}}
 	user := Sub{SubTopic: "r", Session: domain.Session{Role: "authenticated", UserID: testUA, IsAuthenticated: true}}
-	r, w, err := eng.authorizeTopic(context.Background(), anon, []string{"broadcast"}, []string{"broadcast"})
+	r, w, err := eng.s.authorizeTopic(context.Background(), anon, []string{"broadcast"}, []string{"broadcast"})
 	if err != nil || r[0] || w[0] {
 		t.Fatalf("anon: %v %v %v", r, w, err)
 	}
-	r, w, err = eng.authorizeTopic(context.Background(), user, []string{"broadcast", "presence"}, []string{"broadcast", "presence", "persistence"})
+	r, w, err = eng.s.authorizeTopic(context.Background(), user, []string{"broadcast", "presence"}, []string{"broadcast", "presence", "persistence"})
 	if err != nil || !r[0] || !r[1] || !w[0] || !w[1] || w[2] {
 		t.Fatalf("user: %v %v %v", r, w, err)
 	}
 	if n := env.count(`SELECT count(*) AS n FROM realtime.messages`); n != 0 {
 		t.Fatalf("%d probe rows leaked", n)
 	}
-	if r, w, err := eng.authorizeTopic(context.Background(), user, nil, nil); err != nil || len(r) != 0 || len(w) != 0 {
+	if r, w, err := eng.s.authorizeTopic(context.Background(), user, nil, nil); err != nil || len(r) != 0 || len(w) != 0 {
 		t.Fatalf("empty lists: %v %v %v", r, w, err)
 	}
 }
@@ -504,11 +504,11 @@ func TestSubForRoundTrip(t *testing.T) {
 	env := itSetup(t)
 	eng := env.engine("gw1", nil)
 	mustEvent(t, eng, "gw1", "c1", "phx_join", "realtime:r", "5", map[string]any{"access_token": env.user(testUA, jwt.MapClaims{"email": "e@x.io"})}, testPK)
-	s, err := eng.SubFor(context.Background(), "c1", "realtime:r")
+	s, err := eng.s.SubFor(context.Background(), "c1", "realtime:r")
 	if err != nil || s == nil || s.JoinRef != "5" || s.Session.UserID != testUA || s.Session.Role != "authenticated" || s.Session.Email != "e@x.io" || s.TokenExp == nil || s.Claims["email"] != "e@x.io" {
 		t.Fatalf("sub %+v err %v", s, err)
 	}
-	if s, err := eng.SubFor(context.Background(), "nope", "realtime:r"); s != nil || err != nil {
+	if s, err := eng.s.SubFor(context.Background(), "nope", "realtime:r"); s != nil || err != nil {
 		t.Fatalf("missing: %v %v", s, err)
 	}
 }

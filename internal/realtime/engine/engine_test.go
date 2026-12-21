@@ -216,8 +216,8 @@ func newFix(t testing.TB) *fix {
 		DB: domain.RequestDB{Database: f.db}, Keys: km, Config: func() *domain.Config { return f.cfg },
 		Local: realtime.GatewayRef{ID: "gw1"}, LocalSender: f.sender, Remote: f.sender,
 	})
-	f.e.lastSweep = time.Now()
-	f.e.boots["gw1"] = "b1"
+	f.e.s.lastSweep = time.Now()
+	f.e.s.boots["gw1"] = "b1"
 	t.Cleanup(func() {
 		f.db.mu.Lock()
 		defer f.db.mu.Unlock()
@@ -424,7 +424,7 @@ func TestConnect(t *testing.T) {
 
 func TestConnectCapsClamp(t *testing.T) {
 	f := newFix(t)
-	f.e.d.Caps = realtime.Caps{MaxConnections: 5}
+	f.e.s.d.Caps = realtime.Caps{MaxConnections: 5}
 	res := f.event(realtime.Event{V: 1, Kind: "connect", APIKey: testPK})
 	if res.Limits.MaxConnections != 5 {
 		t.Fatalf("cap not applied: %+v", res.Limits)
@@ -697,7 +697,7 @@ func TestSubForRebuildsSession(t *testing.T) {
 	f.sub = subRowFor("realtime:r", "7", "authenticated", testUA, true, map[string]any{"sub": testUA})
 	f.sub["token_exp"] = int64(1900000000)
 	f.sub["email"] = "u@x.io"
-	s, err := f.e.SubFor(context.Background(), "c1", "realtime:r")
+	s, err := f.e.s.SubFor(context.Background(), "c1", "realtime:r")
 	if err != nil || s == nil {
 		t.Fatalf("SubFor: %v %v", s, err)
 	}
@@ -706,7 +706,7 @@ func TestSubForRebuildsSession(t *testing.T) {
 		t.Fatalf("sub = %+v", s)
 	}
 	f.sub = nil
-	if s, err := f.e.SubFor(context.Background(), "c1", "realtime:r"); s != nil || err != nil {
+	if s, err := f.e.s.SubFor(context.Background(), "c1", "realtime:r"); s != nil || err != nil {
 		t.Fatalf("missing sub = %v %v", s, err)
 	}
 }
@@ -1075,17 +1075,17 @@ func TestWithTopicLockDedupesAndIgnoresHost(t *testing.T) {
 		return nil, nil
 	}
 	ctx := withHost(context.Background(), "a.example.com")
-	err := f.e.WithTopicLock(ctx, []TopicKey{{"t2", true}, {"t1", false}, {"t2", true}}, func(domain.Tx) error { return nil })
+	err := f.e.s.WithTopicLock(ctx, []TopicKey{{"t2", true}, {"t1", false}, {"t2", true}}, func(domain.Tx) error { return nil })
 	if err != nil || len(keys) != 2 || !strings.HasPrefix(keys[0], "false:") || keys[0] > keys[1] {
 		t.Fatalf("keys %q err %v", keys, err)
 	}
 	f.db.handler = nil
 	n := f.db.ran(sqlLockTopics)
-	if err := f.e.WithTopicLock(ctx, nil, func(domain.Tx) error { return nil }); err != nil || f.db.ran(sqlLockTopics) != n {
+	if err := f.e.s.WithTopicLock(ctx, nil, func(domain.Tx) error { return nil }); err != nil || f.db.ran(sqlLockTopics) != n {
 		t.Fatal("empty topic list must not lock")
 	}
 	want := errors.New("fn failed")
-	if err := f.e.WithTopicLock(ctx, []TopicKey{{"t", false}}, func(domain.Tx) error { return want }); !errors.Is(err, want) {
+	if err := f.e.s.WithTopicLock(ctx, []TopicKey{{"t", false}}, func(domain.Tx) error { return want }); !errors.Is(err, want) {
 		t.Fatalf("err %v", err)
 	}
 	if f.db.rollbacks != 1 {
@@ -1393,7 +1393,7 @@ func TestRouteStopsQueueingWhenCtxEnds(t *testing.T) {
 		t.Fatalf("sent %d batches, want %d", len(f.sender.batches), maxConcurrentSends)
 	}
 	var prom strings.Builder
-	f.e.d.Metrics.WriteProm(&prom)
+	f.e.s.d.Metrics.WriteProm(&prom)
 	if !strings.Contains(prom.String(), `reason="http"} 8`) {
 		t.Fatalf("unsent jobs must be counted: %s", prom.String())
 	}
@@ -1419,7 +1419,7 @@ func TestRouteUnknownConnIsDroppedBeforeRouteReturns(t *testing.T) {
 func TestRouteUsesLocalSenderForLocalGateway(t *testing.T) {
 	f := newFix(t)
 	local, remote := &fakeSender{}, &fakeSender{}
-	f.e.d.LocalSender, f.e.d.Remote, f.e.d.Local = local, remote, realtime.GatewayRef{ID: "gw2"}
+	f.e.s.d.LocalSender, f.e.s.d.Remote, f.e.s.d.Local = local, remote, realtime.GatewayRef{ID: "gw2"}
 	to := []Target{
 		{Recipient: realtime.Recipient{Conn: "a"}, GatewayID: "gw2", URL: "http://gw2"},
 		{Recipient: realtime.Recipient{Conn: "b"}, GatewayID: "gw3", URL: "http://gw3"},
@@ -1499,7 +1499,7 @@ func TestSendFanoutReachesEveryHostOfAGateway(t *testing.T) {
 		{ID: "gw1", URL: "http://gw1", Hosts: []string{"a.example.com", "b.example.com"}},
 		{ID: "gw2", URL: "http://gw2", Hosts: []string{"a.example.com", "b.example.com"}},
 	}}
-	f.e.r.sendFanout(withHost(context.Background(), "a.example.com"), "gw1", []fanoutChange{ch})
+	f.e.s.r.sendFanout(withHost(context.Background(), "a.example.com"), "gw1", []fanoutChange{ch})
 	var got []string
 	for url, bs := range f.sender.batches {
 		for _, b := range bs {
@@ -1524,7 +1524,7 @@ func TestDeliverFromKeepsBinaryFlag(t *testing.T) {
 	}
 	out := realtime.Outbound{Event: "broadcast", Data: json.RawMessage(`{}`), BinaryB64: "AQI=", Binary: true,
 		To: []realtime.Recipient{{Conn: "c2", Topic: "realtime:r", JoinRef: "1"}}}
-	f.e.r.deliverFrom(withHost(context.Background(), "h.example.com"), "gw1", []realtime.Outbound{out})
+	f.e.s.r.deliverFrom(withHost(context.Background(), "h.example.com"), "gw1", []realtime.Outbound{out})
 	b := f.sender.batches["http://gw2"]
 	if len(b) != 1 || len(b[0].Messages) != 1 || !b[0].Messages[0].Binary || b[0].Messages[0].BinaryB64 != "AQI=" {
 		t.Fatalf("binary flag lost: %+v", b)

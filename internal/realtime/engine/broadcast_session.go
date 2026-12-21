@@ -8,7 +8,7 @@ import (
 	"github.com/instancez/instancez/internal/realtime"
 )
 
-func (e *Engine) onBroadcast(ctx context.Context, s Sub, f realtime.Frame) (realtime.Result, error) {
+func (e *sessions) onBroadcast(ctx context.Context, s Sub, f realtime.Frame) (realtime.Result, error) {
 	c := chanID{conn: s.Conn, topic: f.Topic, joinRef: s.JoinRef, ref: deref(f.Ref)}
 	var p struct {
 		Event   string          `json:"event"`
@@ -57,7 +57,7 @@ func (e *Engine) onBroadcast(ctx context.Context, s Sub, f realtime.Frame) (real
 
 // Broadcast sends one message from a sender already authorized on topic (no realtime: prefix).
 // It returns the stored id and an ack error code; err is a database failure.
-func (e *Engine) Broadcast(ctx context.Context, from *Sub, topic string, private bool, event string, data json.RawMessage, bin []byte, persistTTL int) (msgID string, ackErr string, err error) {
+func (e *sessions) Broadcast(ctx context.Context, from *Sub, topic string, private bool, event string, data json.RawMessage, bin []byte, persistTTL int) (msgID string, ackErr string, err error) {
 	msgID, ackErr, _, err = e.disp.broadcast(ctx, "", from, topic, private, event, data, bin, persistTTL)
 	return msgID, ackErr, err
 }

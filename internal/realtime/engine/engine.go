@@ -4,7 +4,6 @@ package engine
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -38,15 +37,20 @@ type Deps struct {
 }
 
 type Engine struct {
+	s    *sessions
+	disp *dispatcher
+}
+
+// sessions owns the per-connection protocol and the sweeper state.
+type sessions struct {
 	*core
+	disp *dispatcher
+	r    *router
 
 	mu           sync.Mutex
 	lastSweep    time.Time
 	lastMaintain time.Time
 	boots        map[string]string
-
-	r    *router
-	disp *dispatcher
 }
 
 func New(d Deps) *Engine {
@@ -69,14 +73,15 @@ func New(d Deps) *Engine {
 		d.BindingCacheTTL = realtime.DefaultBindingCacheTTL
 	}
 	c := &core{d: d}
-	e := &Engine{core: c, boots: map[string]string{}}
-	e.r = &router{core: c, dropConns: e.dropConns}
-	e.disp = &dispatcher{core: c, r: e.r}
-	return e
+	r := &router{core: c}
+	disp := &dispatcher{core: c, r: r}
+	s := &sessions{core: c, disp: disp, r: r, boots: map[string]string{}}
+	r.dropConns = s.dropConns
+	return &Engine{s: s, disp: disp}
 }
 
 // InlineSweep reports Lambda mode: requests sweep and no background sweeper runs.
-func (e *Engine) InlineSweep() bool { return e.d.InlineSweep }
+func (e *Engine) InlineSweep() bool { return e.s.d.InlineSweep }
 
 type hostKey struct{}
 
@@ -92,7 +97,7 @@ func hostOf(ctx context.Context) string {
 
 // Route forwards to the router.
 func (e *Engine) Route(ctx context.Context, caller string, msgs []RoutedMsg) ([]realtime.Outbound, error) {
-	return e.r.Route(ctx, caller, msgs)
+	return e.s.r.Route(ctx, caller, msgs)
 }
 
 // Dispatch fans committed changes out to subscribers; it never returns an error.
@@ -113,7 +118,7 @@ func (e *Engine) Event(ctx context.Context, ev realtime.Event) (realtime.Result,
 		method, topic = ev.Frame.Event, ev.Frame.Topic
 	}
 	ctx, span := realtime.StartSpan(ctx, "realtime.event "+realtime.BoundedEvent(method), trace.SpanKindServer, realtime.MessagingAttrs(method, topic)...)
-	res, err := e.event(ctx, ev)
+	res, err := e.s.event(ctx, ev)
 	outcome := "ok"
 	switch {
 	case err != nil:
@@ -124,77 +129,6 @@ func (e *Engine) Event(ctx context.Context, ev realtime.Event) (realtime.Result,
 	span.SetAttributes(attribute.String("instancez.realtime.result", outcome))
 	realtime.EndSpan(span, err)
 	return res, err
-}
-
-func (e *Engine) event(ctx context.Context, ev realtime.Event) (realtime.Result, error) {
-	var (
-		res realtime.Result
-		err error
-	)
-	switch ev.Kind {
-	case "connect":
-		res = e.connect(ev)
-	case "disconnect":
-		res, err = e.dropConn(ctx, ev.Gateway.ID, ev.Conn, ev.Host, ev.Reason)
-	case "frame":
-		if ev.Frame == nil {
-			return realtime.Result{}, fmt.Errorf("frame event without frame")
-		}
-		res, err = e.frame(ctx, ev)
-	default:
-		return realtime.Result{}, fmt.Errorf("unknown event kind %q", ev.Kind)
-	}
-	res.V = realtime.ContractVersion
-	if err == nil && ev.Kind != "connect" {
-		if ev.Kind == "frame" && ev.Frame.Event == "phx_join" {
-			e.noteBoot(ctx, ev.Gateway)
-		}
-		if e.d.InlineSweep {
-			e.MaybeSweep(ctx, ev.Host)
-		}
-	}
-	return res, err
-}
-
-func (e *Engine) connect(ev realtime.Event) realtime.Result {
-	switch {
-	case ev.APIKey == "":
-		return realtime.Result{Reject: &realtime.Reject{Status: 401, Error: "API key is missing"}}
-	case app.KeyTier(ev.APIKey) == app.KeyNone:
-		return realtime.Result{Reject: &realtime.Reject{Status: 401, Error: "Invalid API key"}}
-	}
-	l := e.limits()
-	return realtime.Result{Limits: &l}
-}
-
-func (e *Engine) frame(ctx context.Context, ev realtime.Event) (realtime.Result, error) {
-	f := ev.Frame
-	switch f.Event {
-	case "phx_join":
-		return e.join(ctx, ev)
-	case "heartbeat":
-		return realtime.Result{Messages: []realtime.Outbound{reply(chanOf(ev), "ok", map[string]any{})}}, nil
-	}
-	if f.Event == "presence" {
-		return e.presence(ctx, ev)
-	}
-	sub, err := e.loadSub(ctx, ev.Conn, f.Topic)
-	if err != nil {
-		return realtime.Result{}, err
-	}
-	if sub == nil || sub.JoinRef != deref(f.JoinRef) {
-		return unmatchedTopic(ev), nil
-	}
-	switch f.Event {
-	case "phx_leave":
-		return e.leave(ctx, ev, sub)
-	case "access_token":
-		return e.accessToken(ctx, ev, sub)
-	}
-	if f.Event == "broadcast" {
-		return e.onBroadcast(ctx, sub.Sub, *f)
-	}
-	return realtime.Result{}, nil
 }
 
 func unmatchedTopic(ev realtime.Event) realtime.Result {
@@ -259,7 +193,28 @@ func mustJSON(v any) json.RawMessage {
 }
 
 // Limits returns the effective realtime limits.
-func (e *Engine) Limits() realtime.Limits { return e.limits() }
+func (e *Engine) Limits() realtime.Limits { return e.s.limits() }
 
 // PublicChannelsEnabled reports whether public channels are allowed.
-func (e *Engine) PublicChannelsEnabled() bool { return e.realtimeConfig().PublicChannelsEnabled() }
+func (e *Engine) PublicChannelsEnabled() bool { return e.s.realtimeConfig().PublicChannelsEnabled() }
+
+// Lease renews a gateway's lease, reconciles rows both ways and returns fanout corrections.
+func (e *Engine) Lease(ctx context.Context, r realtime.LeaseReq) (realtime.LeaseResp, error) {
+	return e.s.Lease(ctx, r)
+}
+
+// BroadcastREST authorizes each distinct (Topic, Private) once as sess, then sends in order.
+func (e *Engine) BroadcastREST(ctx context.Context, host string, sess domain.Session, exp *time.Time, msgs []RESTSend) ([]SendResult, error) {
+	return e.s.BroadcastREST(ctx, host, sess, exp, msgs)
+}
+
+// AuthenticateREST resolves an apikey and optional bearer.
+func (e *Engine) AuthenticateREST(ctx context.Context, apikey, bearer string) (domain.Session, *time.Time, error) {
+	return e.s.AuthenticateREST(ctx, apikey, bearer)
+}
+
+// MaybeSweep sweeps dead gateways' rows at most every SweepEvery per process.
+func (e *Engine) MaybeSweep(ctx context.Context, host string) { e.s.MaybeSweep(ctx, host) }
+
+// RunSweeper sweeps and maintains the tables every SweepEvery until ctx ends.
+func (e *Engine) RunSweeper(ctx context.Context) { e.s.RunSweeper(ctx) }

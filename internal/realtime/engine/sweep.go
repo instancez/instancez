@@ -22,7 +22,7 @@ type reapQuery struct {
 }
 
 // due reports whether last is older than every, and stamps it.
-func (e *Engine) due(last *time.Time, every time.Duration) bool {
+func (e *sessions) due(last *time.Time, every time.Duration) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	now := e.d.Now()
@@ -34,14 +34,14 @@ func (e *Engine) due(last *time.Time, every time.Duration) bool {
 }
 
 // MaybeSweep sweeps dead gateways' rows at most every SweepEvery per process, inside the caller's request.
-func (e *Engine) MaybeSweep(ctx context.Context, host string) {
+func (e *sessions) MaybeSweep(ctx context.Context, host string) {
 	if e.due(&e.lastSweep, e.d.SweepEvery) {
 		e.sweep(withHost(ctx, host), "")
 	}
 }
 
 // RunSweeper sweeps dead gateways' rows and maintains the tables every SweepEvery until ctx ends.
-func (e *Engine) RunSweeper(ctx context.Context) {
+func (e *sessions) RunSweeper(ctx context.Context) {
 	t := time.NewTicker(e.d.SweepEvery)
 	defer t.Stop()
 	for {
@@ -56,7 +56,7 @@ func (e *Engine) RunSweeper(ctx context.Context) {
 }
 
 // MaybeMaintain runs realtime.maintain() at most hourly per process.
-func (e *Engine) MaybeMaintain(ctx context.Context) {
+func (e *sessions) MaybeMaintain(ctx context.Context) {
 	if !e.due(&e.lastMaintain, maintainEvery) {
 		return
 	}
@@ -70,7 +70,7 @@ func (e *Engine) MaybeMaintain(ctx context.Context) {
 }
 
 // sweep returns how many rows it reaped.
-func (e *Engine) sweep(ctx context.Context, callerGW string) int {
+func (e *sessions) sweep(ctx context.Context, callerGW string) int {
 	n, err := e.reap(ctx, callerGW, reapQuery{sql: sqlDeadRows, rest: []any{""}})
 	if err != nil {
 		e.d.Logger.Warn("realtime sweep failed", "host", hostOf(ctx), "err", err)
@@ -93,7 +93,7 @@ func (e *Engine) sweep(ctx context.Context, callerGW string) int {
 }
 
 // noteBoot sweeps a gateway's older-boot rows the first time this process sees a newer boot.
-func (e *Engine) noteBoot(ctx context.Context, gw realtime.GatewayRef) {
+func (e *sessions) noteBoot(ctx context.Context, gw realtime.GatewayRef) {
 	e.mu.Lock()
 	prev, seen := e.boots[gw.ID]
 	if gw.ID == "" || (seen && prev >= gw.Boot) {
@@ -108,7 +108,7 @@ func (e *Engine) noteBoot(ctx context.Context, gw realtime.GatewayRef) {
 }
 
 // reap deletes rows the query selects, in batches, until none are left or the budget is used.
-func (e *Engine) reap(ctx context.Context, callerGW string, q reapQuery) (int, error) {
+func (e *sessions) reap(ctx context.Context, callerGW string, q reapQuery) (int, error) {
 	deadline := e.d.Now().Add(sweepBudget)
 	total := 0
 	for {
@@ -128,7 +128,7 @@ func (q reapQuery) args(conns, topics []string) []any {
 	return append([]any{conns, topics}, q.rest...)
 }
 
-func (e *Engine) reapBatch(ctx context.Context, callerGW string, q reapQuery, cand []map[string]any) (int, error) {
+func (e *sessions) reapBatch(ctx context.Context, callerGW string, q reapQuery, cand []map[string]any) (int, error) {
 	conns := make([]string, len(cand))
 	topics := make([]string, len(cand))
 	seen := map[TopicKey]bool{}

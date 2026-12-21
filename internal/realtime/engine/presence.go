@@ -142,7 +142,7 @@ func replyIfRef(c chanID, status string, response any) []realtime.Outbound {
 }
 
 // presence handles a presence frame; track and untrack load the sub inside the topic-locked tx.
-func (e *Engine) presence(ctx context.Context, ev realtime.Event) (realtime.Result, error) {
+func (e *sessions) presence(ctx context.Context, ev realtime.Event) (realtime.Result, error) {
 	c := chanOf(ev)
 	var p struct {
 		Event   string          `json:"event"`
@@ -161,7 +161,7 @@ func (e *Engine) presence(ctx context.Context, ev realtime.Event) (realtime.Resu
 }
 
 // withSub runs fn for the matching subscription, or answers unmatched topic.
-func (e *Engine) withSub(ctx context.Context, ev realtime.Event, fn func(Sub) (realtime.Result, error)) (realtime.Result, error) {
+func (e *sessions) withSub(ctx context.Context, ev realtime.Event, fn func(Sub) (realtime.Result, error)) (realtime.Result, error) {
 	sub, err := e.loadSub(ctx, ev.Conn, ev.Frame.Topic)
 	if err != nil {
 		return realtime.Result{}, err
@@ -213,7 +213,7 @@ type presenceRow struct {
 }
 
 // run calls realtime._presence in one tx; sub is nil when the subscription is missing or its join_ref is stale.
-func (e *Engine) run(ctx context.Context, ev realtime.Event, a presenceArgs) (sub *Sub, o presenceOutcome, err error) {
+func (e *sessions) run(ctx context.Context, ev realtime.Event, a presenceArgs) (sub *Sub, o presenceOutcome, err error) {
 	topic := ev.Frame.Topic
 	a.ConnID, a.Topic, a.JoinRef = ev.Conn, topic, deref(ev.Frame.JoinRef)
 	args, err := json.Marshal(a)
@@ -248,12 +248,12 @@ func (e *Engine) run(ctx context.Context, ev realtime.Event, a presenceArgs) (su
 	return sub, o, nil
 }
 
-func (e *Engine) closePresence(ctx context.Context, ev realtime.Event, s Sub, message string) (realtime.Result, error) {
+func (e *sessions) closePresence(ctx context.Context, ev realtime.Event, s Sub, message string) (realtime.Result, error) {
 	return e.closeChannel(ctx, ev, s, systemMsg(chanOf(ev), "error", message))
 }
 
 // settle turns a finished statement into denial, close or the reply plus diff.
-func (e *Engine) settle(ctx context.Context, ev realtime.Event, s *Sub, o presenceOutcome, err error, diff json.RawMessage) (realtime.Result, error) {
+func (e *sessions) settle(ctx context.Context, ev realtime.Event, s *Sub, o presenceOutcome, err error, diff json.RawMessage) (realtime.Result, error) {
 	c := chanOf(ev)
 	switch {
 	case err != nil:
@@ -281,7 +281,7 @@ func (e *Engine) settle(ctx context.Context, ev realtime.Event, s *Sub, o presen
 	return realtime.Result{Messages: msgs}, nil
 }
 
-func (e *Engine) track(ctx context.Context, ev realtime.Event, c chanID, raw json.RawMessage) (realtime.Result, error) {
+func (e *sessions) track(ctx context.Context, ev realtime.Event, c chanID, raw json.RawMessage) (realtime.Result, error) {
 	if limit := e.limits().MaxPayload; limit > 0 && len(raw) > limit {
 		e.d.Metrics.Inc("instancez_realtime_rate_limited_total", "payload")
 		return e.withSub(ctx, ev, func(s Sub) (realtime.Result, error) {
@@ -307,7 +307,7 @@ func (e *Engine) track(ctx context.Context, ev realtime.Event, c chanID, raw jso
 	return e.settle(ctx, ev, s, o, err, diff)
 }
 
-func (e *Engine) untrack(ctx context.Context, ev realtime.Event, c chanID) (realtime.Result, error) {
+func (e *sessions) untrack(ctx context.Context, ev realtime.Event, c chanID) (realtime.Result, error) {
 	s, o, err := e.run(ctx, ev, presenceArgs{Op: "untrack"})
 	var diff json.RawMessage
 	if o.oldRef != "" {

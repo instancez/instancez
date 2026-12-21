@@ -9,23 +9,23 @@ import (
 func clockFix(t *testing.T) (*fix, *time.Time) {
 	f := newFix(t)
 	now := time.Unix(1_000_000, 0)
-	f.e.d.Now = func() time.Time { return now }
-	f.e.lastSweep = time.Time{}
+	f.e.s.d.Now = func() time.Time { return now }
+	f.e.s.lastSweep = time.Time{}
 	return f, &now
 }
 
 func TestMaintainHourlyOnly(t *testing.T) {
 	f, now := clockFix(t)
 	ctx := context.Background()
-	f.e.MaybeMaintain(ctx)
-	f.e.MaybeMaintain(ctx)
+	f.e.s.MaybeMaintain(ctx)
+	f.e.s.MaybeMaintain(ctx)
 	*now = now.Add(59 * time.Minute)
-	f.e.MaybeMaintain(ctx)
+	f.e.s.MaybeMaintain(ctx)
 	if n := f.db.ran(sqlMaintain); n != 1 {
 		t.Fatalf("maintain ran %d times within the hour", n)
 	}
 	*now = now.Add(2 * time.Minute)
-	f.e.MaybeMaintain(ctx)
+	f.e.s.MaybeMaintain(ctx)
 	if n := f.db.ran(sqlMaintain); n != 2 {
 		t.Fatalf("maintain ran %d times, want 2 after the hour", n)
 	}
@@ -33,7 +33,7 @@ func TestMaintainHourlyOnly(t *testing.T) {
 
 func TestMaybeSweepHonoursInterval(t *testing.T) {
 	f, now := clockFix(t)
-	f.e.d.SweepEvery = 10 * time.Second
+	f.e.s.d.SweepEvery = 10 * time.Second
 	ctx := context.Background()
 	f.e.MaybeSweep(ctx, "")
 	*now = now.Add(10*time.Second - time.Millisecond)
@@ -49,7 +49,7 @@ func TestMaybeSweepHonoursInterval(t *testing.T) {
 }
 
 func TestNewDefaultsLeaseSweepAndCache(t *testing.T) {
-	e := newFix(t).e
+	e := newFix(t).e.s
 	if e.d.LeaseTTL != 30*time.Second || e.d.SweepEvery != 15*time.Second || e.d.BindingCacheTTL != 5*time.Second {
 		t.Fatalf("defaults %v %v %v", e.d.LeaseTTL, e.d.SweepEvery, e.d.BindingCacheTTL)
 	}
@@ -66,8 +66,8 @@ func TestSweepWithNothingDeadTakesNoLocks(t *testing.T) {
 func TestSweepModeFollowsLambda(t *testing.T) {
 	for _, inline := range []bool{false, true} {
 		f := newFix(t)
-		f.e.d.InlineSweep = inline
-		f.e.lastSweep = time.Time{}
+		f.e.s.d.InlineSweep = inline
+		f.e.s.lastSweep = time.Time{}
 		f.event(frameEv("frame", testPK, "heartbeat", "phoenix", "", "7", map[string]any{}))
 		want := 0
 		if inline {
@@ -81,7 +81,7 @@ func TestSweepModeFollowsLambda(t *testing.T) {
 
 func TestRunSweeperTicksAndStops(t *testing.T) {
 	f := newFix(t)
-	f.e.d.SweepEvery = 10 * time.Millisecond
+	f.e.s.d.SweepEvery = 10 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { f.e.RunSweeper(ctx); close(done) }()

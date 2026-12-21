@@ -64,7 +64,7 @@ func replayInt(raw json.RawMessage, def int64) (n int64, set bool, err error) {
 	return n, true, nil
 }
 
-func (e *Engine) joinReplay(ctx context.Context, tx domain.Tx, j *Join) error {
+func (e *sessions) joinReplay(ctx context.Context, tx domain.Tx, j *Join) error {
 	if r := bytes.TrimSpace(j.Cfg.Broadcast.Replay); len(r) == 0 || string(r) == "null" {
 		return nil
 	}

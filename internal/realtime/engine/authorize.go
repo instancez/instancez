@@ -14,7 +14,7 @@ import (
 )
 
 // authorizeTopic runs realtime.authorize as the session's own role and rolls the probes back.
-func (e *Engine) authorizeTopic(ctx context.Context, s Sub, read, write []string) (readOK, writeOK []bool, err error) {
+func (e *sessions) authorizeTopic(ctx context.Context, s Sub, read, write []string) (readOK, writeOK []bool, err error) {
 	if read == nil {
 		read = []string{}
 	}
@@ -85,7 +85,7 @@ type channelCaps struct{ Read, Write, Persist, PresenceRead, PresenceWrite bool 
 func (c channelCaps) canJoin() bool { return c.Read || c.PresenceRead }
 
 // authorizeChannel probes broadcast read, presence read when enabled, and the three write extensions.
-func (e *Engine) authorizeChannel(ctx context.Context, s Sub, presenceEnabled bool) (channelCaps, error) {
+func (e *sessions) authorizeChannel(ctx context.Context, s Sub, presenceEnabled bool) (channelCaps, error) {
 	read := []string{"broadcast"}
 	if presenceEnabled {
 		read = append(read, "presence")

@@ -276,7 +276,7 @@ func TestRegressionSweepMoreThan5000(t *testing.T) {
 			t.Fatal("rows left after 2 minutes of sweeps")
 		}
 		start := time.Now()
-		eng.sweep(context.Background(), "")
+		eng.s.sweep(context.Background(), "")
 		if d := time.Since(start); d > 5*time.Second {
 			t.Fatalf("one sweep took %v, budget is 2s", d)
 		}
@@ -305,19 +305,19 @@ func TestSweepDeletesLongExpiredGatewayRows(t *testing.T) {
 	env := itSetup(t)
 	eng := env.engine("gw1", nil)
 	env.exec(`INSERT INTO realtime.gateways VALUES ('old', 'b1', 'http://old', now() - interval '11 minutes'), ('recent', 'b1', 'http://r', now() - interval '2 minutes')`)
-	eng.boots["old"] = "b1"
+	eng.s.boots["old"] = "b1"
 	mustEvent(t, eng, "gw1", "c1", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
-	eng.sweep(context.Background(), "")
+	eng.s.sweep(context.Background(), "")
 	ids := env.rows(`SELECT id FROM realtime.gateways ORDER BY id`)
 	if len(ids) != 2 || str(ids[0]["id"]) != "gw1" || str(ids[1]["id"]) != "recent" {
 		t.Fatalf("gateways %v", ids)
 	}
 	var sb strings.Builder
-	eng.d.Metrics.WriteProm(&sb)
+	eng.s.d.Metrics.WriteProm(&sb)
 	if !strings.Contains(sb.String(), "instancez_realtime_gateway_leases_expired_total 1\n") {
 		t.Fatalf("expired counter missing:\n%s", sb.String())
 	}
-	if _, ok := eng.boots["old"]; ok {
+	if _, ok := eng.s.boots["old"]; ok {
 		t.Fatal("expired gateway boot not pruned")
 	}
 }
@@ -417,7 +417,7 @@ func TestDeliverDropsRecipientsOnExpiredGateways(t *testing.T) {
 	env.sender.batches = nil
 	env.sender.mu.Unlock()
 
-	eng.r.deliver(withHost(context.Background(), "h"), presenceDiffTo("c2", "c3", "nobody"))
+	eng.s.r.deliver(withHost(context.Background(), "h"), presenceDiffTo("c2", "c3", "nobody"))
 	if len(batchesOf(env, "http://gw3")) != 0 {
 		t.Fatal("expired gateway must get nothing")
 	}
@@ -430,8 +430,8 @@ func TestDeliverDropsRecipientsOnExpiredGateways(t *testing.T) {
 func TestDeliverWithNoRecipientsSendsNothing(t *testing.T) {
 	env := itSetup(t)
 	eng := env.engine("gw1", nil)
-	eng.r.deliver(context.Background(), nil)
-	eng.r.deliver(context.Background(), []realtime.Outbound{{Event: "x"}})
+	eng.s.r.deliver(context.Background(), nil)
+	eng.s.r.deliver(context.Background(), []realtime.Outbound{{Event: "x"}})
 	if len(env.sender.batches) != 0 {
 		t.Fatal("unexpected send")
 	}

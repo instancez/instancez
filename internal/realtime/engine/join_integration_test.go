@@ -145,7 +145,7 @@ func TestJoinFunctionWaitsForTopicLock(t *testing.T) {
 			unlock := func() { once.Do(func() { close(release) }) }
 			t.Cleanup(unlock)
 			go func() {
-				done <- eng.WithTopicLock(t.Context(), []TopicKey{{"realtime:room", private}}, func(domain.Tx) error {
+				done <- eng.s.WithTopicLock(t.Context(), []TopicKey{{"realtime:room", private}}, func(domain.Tx) error {
 					close(held)
 					<-release
 					return nil

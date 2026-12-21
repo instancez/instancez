@@ -11,7 +11,7 @@ import (
 )
 
 // Lease renews a gateway's lease, reconciles rows both ways and returns fanout corrections.
-func (e *Engine) Lease(ctx context.Context, r realtime.LeaseReq) (realtime.LeaseResp, error) {
+func (e *sessions) Lease(ctx context.Context, r realtime.LeaseReq) (realtime.LeaseResp, error) {
 	if err := realtime.CheckVersion(r.V); err != nil {
 		return realtime.LeaseResp{}, err
 	}
@@ -22,7 +22,7 @@ func (e *Engine) Lease(ctx context.Context, r realtime.LeaseReq) (realtime.Lease
 	return resp, err
 }
 
-func (e *Engine) lease(ctx context.Context, r realtime.LeaseReq) (int, realtime.LeaseResp, error) {
+func (e *sessions) lease(ctx context.Context, r realtime.LeaseReq) (int, realtime.LeaseResp, error) {
 	gw := r.Gateway
 	swept := 0
 	if _, err := e.execCount(ctx, sqlUpsertGateway, gw.ID, gw.Boot, gw.URL, e.d.LeaseTTL.Milliseconds()); err != nil {
@@ -59,14 +59,14 @@ func (e *Engine) lease(ctx context.Context, r realtime.LeaseReq) (int, realtime.
 	return swept, resp, nil
 }
 
-func (e *Engine) markSwept() {
+func (e *sessions) markSwept() {
 	e.mu.Lock()
 	e.lastSweep = e.d.Now()
 	e.mu.Unlock()
 }
 
 // fanoutOps states the fanout mode of every topic the gateway holds, healing missed switches.
-func (e *Engine) fanoutOps(ctx context.Context, gw realtime.GatewayRef, host string) ([]realtime.ChannelOp, error) {
+func (e *sessions) fanoutOps(ctx context.Context, gw realtime.GatewayRef, host string) ([]realtime.ChannelOp, error) {
 	rows, err := e.query(ctx, sqlGatewayTopics, gw.ID, gw.Boot, host)
 	if err != nil || len(rows) == 0 {
 		return nil, err

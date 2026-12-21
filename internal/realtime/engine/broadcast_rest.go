@@ -20,7 +20,7 @@ type RESTSend struct {
 }
 
 // BroadcastREST authorizes each distinct (Topic, Private) once as sess, then sends in order.
-func (e *Engine) BroadcastREST(ctx context.Context, host string, sess domain.Session, exp *time.Time, msgs []RESTSend) ([]SendResult, error) {
+func (e *sessions) BroadcastREST(ctx context.Context, host string, sess domain.Session, exp *time.Time, msgs []RESTSend) ([]SendResult, error) {
 	ctx = withHost(ctx, host)
 	subs := make(map[TopicKey]*Sub, len(msgs))
 	sends := make([]send, len(msgs))
@@ -50,7 +50,7 @@ func (e *Engine) BroadcastREST(ctx context.Context, host string, sess domain.Ses
 var ErrUnauthorized = errors.New("unauthorized")
 
 // AuthenticateREST resolves an apikey and optional bearer; a bearer overrides the apikey and never falls back to anon.
-func (e *Engine) AuthenticateREST(ctx context.Context, apikey, bearer string) (domain.Session, *time.Time, error) {
+func (e *sessions) AuthenticateREST(ctx context.Context, apikey, bearer string) (domain.Session, *time.Time, error) {
 	id, err := e.identify(ctx, apikey, bearer)
 	var af *authFailure
 	if errors.As(err, &af) {
