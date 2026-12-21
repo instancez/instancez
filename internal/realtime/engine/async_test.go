@@ -123,6 +123,9 @@ func TestAsyncDispatchFullBlocksThenDrops(t *testing.T) {
 	r.block = make(chan struct{})
 	r.started = make(chan struct{}, 1)
 	a, m := newAsync(t, r, nil, 1, 1, time.Second)
+	var release sync.Once
+	unblock := func() { release.Do(func() { close(r.block) }) }
+	t.Cleanup(unblock)
 	a.Dispatch(context.Background(), asyncRow("a", 1), nil)
 	<-r.started
 	a.Dispatch(context.Background(), asyncRow("a", 2), nil)
@@ -141,7 +144,7 @@ func TestAsyncDispatchFullBlocksThenDrops(t *testing.T) {
 	if !strings.Contains(metricsText(m), "instancez_realtime_dispatch_queued 1") {
 		t.Fatalf("drop must leave queued at 1:\n%s", metricsText(m))
 	}
-	close(r.block)
+	unblock()
 	closeOK(t, a)
 	if got := r.seen["public.a"]; len(got) != 2 || got[0] != 1 || got[1] != 2 {
 		t.Fatalf("delivered %v", got)

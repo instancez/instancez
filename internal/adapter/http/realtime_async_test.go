@@ -214,7 +214,7 @@ func TestShutdownWithStuckQueueLeavesHTTPBudget(t *testing.T) {
 	if err := (&Server{realtime: rd, httpServer: &nethttp.Server{}}).Shutdown(ctx); err != nil {
 		t.Fatalf("shutdown: %v", err)
 	}
-	if took := time.Since(start); took >= 2*time.Second-100*time.Millisecond {
+	if took := time.Since(start); took >= 1500*time.Millisecond {
 		t.Fatalf("shutdown took %s, dispatch drain must stop at half the budget", took)
 	}
 }

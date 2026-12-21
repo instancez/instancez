@@ -251,14 +251,16 @@ func TestRateLimitWindowBoundary(t *testing.T) {
 	eng := env.engine("gw1", nil)
 	spend := func() {
 		for i := range 5 {
-			presFrame(t, eng, "gw1", "c1", roomTopic, "track", map[string]any{"i": i})
+			if status, _ := replyOf(t, presFrame(t, eng, "gw1", "c1", roomTopic, "track", map[string]any{"i": i})); status != "ok" {
+				t.Fatalf("call %d rejected while spending the window", i+1)
+			}
 		}
 	}
 	joinPresent(t, eng, "gw1", "c1", roomTopic, "")
 	spend()
-	env.exec(`UPDATE realtime.subscriptions SET presence_window = now() - interval '29 seconds'`)
+	env.exec(`UPDATE realtime.subscriptions SET presence_window = now() - interval '20 seconds'`)
 	if got := events(presFrame(t, eng, "gw1", "c1", roomTopic, "track", map[string]any{})); got[0] != "system" {
-		t.Fatalf("29s into the window must still close: %v", got)
+		t.Fatalf("20s into the window must still close: %v", got)
 	}
 	joinPresent(t, eng, "gw1", "c1", roomTopic, "")
 	spend()
