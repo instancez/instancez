@@ -257,6 +257,7 @@ func TestSweepDeletesLongExpiredGatewayRows(t *testing.T) {
 	env.exec(`INSERT INTO realtime.gateways VALUES ('old', 'b1', 'http://old', now() - interval '11 minutes'), ('recent', 'b1', 'http://r', now() - interval '2 minutes')`)
 	eng.boots["old"] = "b1"
 	mustEvent(t, eng, "gw1", "c1", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
+	eng.sweep(context.Background(), "")
 	ids := env.rows(`SELECT id FROM realtime.gateways ORDER BY id`)
 	if len(ids) != 2 || str(ids[0]["id"]) != "gw1" || str(ids[1]["id"]) != "recent" {
 		t.Fatalf("gateways %v", ids)

@@ -70,6 +70,9 @@ func New(d Deps) *Engine {
 	return &Engine{d: d, boots: map[string]string{}}
 }
 
+// InlineSweep reports Lambda mode: requests sweep and no background sweeper runs.
+func (e *Engine) InlineSweep() bool { return e.d.InlineSweep }
+
 type hostKey struct{}
 
 // WithHost scopes engine calls made outside Event, such as REST dispatch, to a request host.

@@ -32,7 +32,6 @@ type RealtimeDeps struct {
 	DispatchTimeout time.Duration
 	leaseEvery      time.Duration
 	onHubDrain      func()
-	inlineSweep     bool
 	restRate        restLimiter
 }
 
@@ -44,14 +43,13 @@ type RealtimeParts struct {
 	Secret, PreviousSecret string
 	DispatchTimeout        time.Duration
 	LeaseEvery             time.Duration
-	InlineSweep            bool
 }
 
 // NewRealtimeDeps wires enabled realtime deps; the dispatcher is Async when set, else the engine.
 func NewRealtimeDeps(p RealtimeParts) *RealtimeDeps {
 	r := &RealtimeDeps{
 		Engine: p.Engine, Hub: p.Hub, Secret: p.Secret, PreviousSecret: p.PreviousSecret, Enabled: true,
-		async: p.Async, DispatchTimeout: p.DispatchTimeout, leaseEvery: p.LeaseEvery, inlineSweep: p.InlineSweep,
+		async: p.Async, DispatchTimeout: p.DispatchTimeout, leaseEvery: p.LeaseEvery,
 	}
 	switch {
 	case p.Async != nil:
@@ -64,14 +62,14 @@ func NewRealtimeDeps(p RealtimeParts) *RealtimeDeps {
 
 // maybeSweep sweeps in the request only in Lambda, where no background sweeper runs.
 func (r *RealtimeDeps) maybeSweep(ctx context.Context) {
-	if r.inlineSweep && r.Engine != nil {
+	if r.Engine != nil && r.Engine.InlineSweep() {
 		r.Engine.MaybeSweep(ctx)
 	}
 }
 
 // startSweeper runs the engine's background sweeper until the returned stop func is called.
 func (r *RealtimeDeps) startSweeper() (stop func()) {
-	if r == nil || r.inlineSweep || r.Engine == nil {
+	if r == nil || r.Engine == nil || r.Engine.InlineSweep() {
 		return func() {}
 	}
 	ctx, cancel := context.WithCancel(context.Background())

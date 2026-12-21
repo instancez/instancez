@@ -252,7 +252,7 @@ func (be *rtBackend) serve(t *testing.T, env map[string]string) string {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = rtDB.Close() })
-	rd := cli.BuildRealtime(rs, rtDB, be.keys, func() *domain.Config { return be.cfg }, logger)
+	rd := instancezhttp.NewRealtime(rs, rtDB, be.keys, func() *domain.Config { return be.cfg }, logger)
 	storage, err := cli.NewLocalStore(filepath.Join(t.TempDir(), "storage"), "")
 	if err != nil {
 		t.Fatal(err)

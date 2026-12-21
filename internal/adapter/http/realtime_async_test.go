@@ -263,15 +263,42 @@ func TestShutdownStopsSweeper(t *testing.T) {
 	}
 }
 
+func stopsWithin(t *testing.T, stop func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { stop(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stop did not return")
+	}
+}
+
 func TestStartSweeperSkipsWhenInlineOrIdle(t *testing.T) {
-	eng := engine.New(engine.Deps{SweepEvery: 10 * time.Millisecond})
 	for name, rd := range map[string]*RealtimeDeps{
-		"nil": nil, "no engine": {}, "inline": {Engine: eng, inlineSweep: true},
+		"nil": nil, "no engine": {}, "inline": {Engine: engine.New(engine.Deps{InlineSweep: true, SweepEvery: 10 * time.Millisecond})},
 	} {
 		stop := rd.startSweeper()
 		if sweeperGoroutines() {
 			t.Fatalf("%s: started a sweeper", name)
 		}
-		stop()
+		stopsWithin(t, stop)
+	}
+}
+
+func TestStartSweeperRunsWhenNotInline(t *testing.T) {
+	db := domain.RequestDB{Database: &stubDB{beginFn: func(context.Context) (domain.Tx, error) { return &stubTx{}, nil }}}
+	rd := &RealtimeDeps{Engine: engine.New(engine.Deps{DB: db, SweepEvery: 10 * time.Millisecond})}
+	stop := rd.startSweeper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !sweeperGoroutines() {
+		if time.Now().After(deadline) {
+			t.Fatal("sweeper never started")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	stopsWithin(t, stop)
+	if sweeperGoroutines() {
+		t.Fatal("sweeper still running after stop")
 	}
 }
