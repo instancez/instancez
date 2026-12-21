@@ -4,6 +4,8 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -32,6 +34,39 @@ func (e *itEnv) insertRows(n int, gw, boot string) {
 	e.exec(`INSERT INTO realtime.subscriptions (conn_id, topic, private, join_ref, gateway_id, boot, vsn, role, joined_at, host)
 SELECT $1 || g, 'realtime:t' || (g % 50), false, '1', $1, $2, '2.0.0', 'anon', now() - interval '1 hour', 'h.example.com'
 FROM generate_series(1, $3::int) g`, gw, boot, n)
+}
+
+func joinTracked(t testing.TB, eng *Engine, gw, conn string) {
+	t.Helper()
+	joinPresent(t, eng, gw, conn, "realtime:r", conn)
+	presFrame(t, eng, gw, conn, "realtime:r", "track", map[string]any{"a": 1})
+}
+
+func presenceLeaves(env *itEnv) (keys []string, to map[string]bool) {
+	to = map[string]bool{}
+	env.sender.mu.Lock()
+	defer env.sender.mu.Unlock()
+	for _, bs := range env.sender.batches {
+		for _, b := range bs {
+			for _, m := range b.Messages {
+				if m.Event != "presence_diff" {
+					continue
+				}
+				var d struct {
+					Leaves map[string]json.RawMessage `json:"leaves"`
+				}
+				if err := json.Unmarshal(m.Data, &d); err != nil {
+					panic(err)
+				}
+				keys = slices.AppendSeq(keys, maps.Keys(d.Leaves))
+				for _, r := range m.To {
+					to[r.Conn] = true
+				}
+			}
+		}
+	}
+	slices.Sort(keys)
+	return slices.Compact(keys), to
 }
 
 func leaseReq(gw, boot string, chans ...[3]string) realtime.LeaseReq {
@@ -121,12 +156,12 @@ func TestLeaseRejectsOtherContractVersion(t *testing.T) {
 func TestRegressionLeaseDeletesUnreportedRows(t *testing.T) {
 	env := itSetup(t)
 	eng := env.engine("gw1", nil)
-	mustEvent(t, eng, "gw1", "old", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
-	mustEvent(t, eng, "gw1", "fresh", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
-	mustEvent(t, eng, "gw1", "kept", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
+	joinTracked(t, eng, "gw1", "old")
+	joinPresent(t, eng, "gw1", "fresh", "realtime:r", "fresh")
+	joinPresent(t, eng, "gw1", "kept", "realtime:r", "kept")
 	env.exec(`UPDATE realtime.subscriptions SET joined_at = now() - interval '40 seconds' WHERE conn_id IN ('old', 'kept')`)
 	env.exec(`UPDATE realtime.subscriptions SET joined_at = now() - interval '1 second' WHERE conn_id = 'fresh'`)
-	env.exec(`INSERT INTO realtime.presence (conn_id, topic, private, key, phx_ref, meta) VALUES ('old', 'realtime:r', false, 'k', 'ref', '{}')`)
+	resetSender(env)
 
 	if _, err := eng.Lease(context.Background(), leaseReq("gw1", "b1", [3]string{"kept", "realtime:r", "1"})); err != nil {
 		t.Fatal(err)
@@ -134,8 +169,11 @@ func TestRegressionLeaseDeletesUnreportedRows(t *testing.T) {
 	if got := env.conns(); !slices.Equal(got, []string{"fresh", "kept"}) {
 		t.Fatalf("rows %v", got)
 	}
-	if env.count(`SELECT count(*) AS n FROM realtime.presence`) != 0 {
+	if env.count(`SELECT count(*) AS n FROM realtime.presence WHERE conn_id = 'old'`) != 0 {
 		t.Fatal("presence left behind")
+	}
+	if keys, to := presenceLeaves(env); !slices.Equal(keys, []string{"old"}) || !to["kept"] || to["old"] {
+		t.Fatalf("leaves %v to %v", keys, to)
 	}
 }
 
@@ -155,7 +193,9 @@ func TestLeaseNeverTouchesOtherGatewaysRows(t *testing.T) {
 func TestRegressionBootChangeSweepsOldConns(t *testing.T) {
 	env := itSetup(t)
 	eng := env.engine("gw1", nil)
-	mustEvent(t, eng, "gw1", "c1", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
+	joinTracked(t, eng, "gw1", "c1")
+	joinPresent(t, eng, "gw2", "peer", "realtime:r", "peer")
+	resetSender(env)
 
 	ev := frameEv("frame", testPK, "phx_join", "realtime:r", "1", "r1", map[string]any{})
 	ev.Conn = "c2"
@@ -163,8 +203,11 @@ func TestRegressionBootChangeSweepsOldConns(t *testing.T) {
 	if _, err := eng.Event(context.Background(), ev); err != nil {
 		t.Fatal(err)
 	}
-	if got := env.conns(); !slices.Equal(got, []string{"c2"}) {
+	if got := env.conns(); !slices.Equal(got, []string{"c2", "peer"}) {
 		t.Fatalf("rows %v", got)
+	}
+	if keys, to := presenceLeaves(env); !slices.Equal(keys, []string{"c1"}) || !to["peer"] {
+		t.Fatalf("leaves %v to %v", keys, to)
 	}
 }
 
@@ -243,11 +286,18 @@ func TestRegressionSweepMoreThan5000(t *testing.T) {
 func TestRegressionSweepOrphanRowsWithoutGatewayRow(t *testing.T) {
 	env := itSetup(t)
 	eng := env.engine("gw1", nil)
-	env.insertRows(3, "never-registered", "b1")
-	mustEvent(t, eng, "gw1", "live", "phx_join", "realtime:r", "1", map[string]any{}, testPK)
+	env.exec(`INSERT INTO realtime.subscriptions (conn_id, topic, private, join_ref, gateway_id, boot, vsn, role, presence_enabled, presence_key, joined_at, host)
+SELECT 'orph' || g, 'realtime:r', false, '1', 'never-registered', 'b1', '2.0.0', 'anon', true, 'k' || g, now() - interval '1 hour', 'h.example.com' FROM generate_series(1, 3) g`)
+	env.exec(`INSERT INTO realtime.presence (conn_id, topic, private, key, phx_ref, meta)
+SELECT 'orph' || g, 'realtime:r', false, 'k' || g, 'r' || g, '{}' FROM generate_series(1, 3) g`)
+	joinPresent(t, eng, "gw1", "live", "realtime:r", "live")
+	resetSender(env)
 	eng.MaybeSweep(context.Background())
 	if got := env.conns(); !slices.Equal(got, []string{"live"}) {
 		t.Fatalf("rows %v", got)
+	}
+	if keys, to := presenceLeaves(env); !slices.Equal(keys, []string{"k1", "k2", "k3"}) || !to["live"] {
+		t.Fatalf("leaves %v to %v", keys, to)
 	}
 }
 

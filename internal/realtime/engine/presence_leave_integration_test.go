@@ -320,10 +320,7 @@ SELECT 'd' || g, $1, false, 'k' || g, 'r' || g, '{}' FROM generate_series(1, 500
 func TestRegressionSweepCapsTopicLocksPerBatch(t *testing.T) {
 	env := itSetup(t)
 	lk := &lockSizes{Database: env.req.Database}
-	eng := New(Deps{
-		DB: domain.RequestDB{Database: lk}, Keys: env.km, Config: func() *domain.Config { return &domain.Config{Version: 1} },
-		Local: realtime.GatewayRef{ID: "gw1"}, LocalSender: env.sender, Remote: env.sender,
-	})
+	eng := env.engineOn("gw1", nil, domain.RequestDB{Database: lk})
 	const n = 3000
 	env.exec(`INSERT INTO realtime.subscriptions (conn_id, topic, private, join_ref, gateway_id, boot, vsn, role)
 SELECT 'd' || g, 'realtime:t' || g, false, '1', 'dead', 'b1', '2.0.0', 'anon' FROM generate_series(1, $1::int) g`, n)

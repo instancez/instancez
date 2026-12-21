@@ -86,9 +86,9 @@ func TestRunSweeperTicksAndStops(t *testing.T) {
 	done := make(chan struct{})
 	go func() { f.e.RunSweeper(ctx); close(done) }()
 	deadline := time.Now().Add(5 * time.Second)
-	for f.db.ran(sqlDeadRows) < 2 {
+	for f.db.ran(sqlDeadRows) < 2 || f.db.ran(sqlExpireGateways) < 2 {
 		if time.Now().After(deadline) {
-			t.Fatal("sweeper did not tick twice")
+			t.Fatal("sweeper did not reap and expire twice")
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

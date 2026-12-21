@@ -85,12 +85,11 @@ func NewHub(cfg Config) *Hub {
 	if cfg.Metrics == nil {
 		cfg.Metrics = realtime.Default
 	}
-	h := &Hub{
+	return &Hub{
 		epoch: cfg.Now(), cfg: cfg, log: cfg.Logger, metrics: cfg.Metrics,
 		after: time.After, sleep: realSleep,
 		conns: map[string]*Conn{}, hosts: map[string]*hostState{}, leaseSem: make(chan struct{}, leaseParallelism),
 	}
-	return h
 }
 
 func realSleep(ctx context.Context, d time.Duration) error {

@@ -73,12 +73,14 @@ func itSetupSized(t testing.TB, owner domain.OwnerDB, req domain.RequestDB, pool
 	return &itEnv{t: t, owner: owner, req: realtimePool(t, req, poolMax), km: km, sender: &fakeSender{}}
 }
 
-func (e *itEnv) engine(gw string, cfg *domain.Config) *Engine {
+func (e *itEnv) engine(gw string, cfg *domain.Config) *Engine { return e.engineOn(gw, cfg, e.req) }
+
+func (e *itEnv) engineOn(gw string, cfg *domain.Config, db domain.RequestDB) *Engine {
 	if cfg == nil {
 		cfg = &domain.Config{Version: 1}
 	}
 	return New(Deps{
-		DB: e.req, Keys: e.km, Config: func() *domain.Config { return cfg },
+		DB: db, Keys: e.km, Config: func() *domain.Config { return cfg },
 		Local: realtime.GatewayRef{ID: gw}, LocalSender: e.sender, Remote: e.sender,
 	})
 }
