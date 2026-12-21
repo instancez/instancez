@@ -125,6 +125,7 @@ func (h *Hub) fastSend(c *Conn, fm *fastMsg) {
 	if !fm.isJSON {
 		a.bc = &broadcastParts{event: fm.event, bin: fm.payload, isBin: true}
 	}
+	h.metrics.Inc("instancez_realtime_broadcasts_total", "fast")
 	now := h.cfg.Now().Unix()
 	for _, rc := range h.fastPeers(c.host) {
 		g, joinRef, ok := rc.grantRef(fm.topic)
@@ -136,7 +137,6 @@ func (h *Hub) fastSend(c *Conn, fm *fastMsg) {
 		}
 		rc.deliver(a, realtime.Recipient{Topic: fm.topic, JoinRef: joinRef})
 	}
-	h.metrics.Inc("instancez_realtime_broadcasts_total", "fast")
 	if fm.grant.Ack && fm.msg.Ref != nil {
 		c.push("phx_reply", okAck, fm.topic, deref(fm.msg.JoinRef), *fm.msg.Ref)
 	}

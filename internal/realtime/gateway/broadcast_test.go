@@ -775,3 +775,23 @@ func TestFastPathSingleProjectCrossesHosts(t *testing.T) {
 		t.Error("same-project conn on another hostname must receive the fast broadcast")
 	}
 }
+
+func TestFastPathCountsBeforeDelivery(t *testing.T) {
+	r := newRig(t)
+	s := r.conn("a.example.com", "s", phx.V2, fastGrant)
+	rx := r.conn("a.example.com", "r", phx.V2, readGrant())
+	rx.outMu.Lock()
+	done := make(chan struct{})
+	go func() {
+		r.send(s, jsonBC(room, "1", "e", "{}"))
+		close(done)
+	}()
+	eventually(t, "fast counter bumped while delivery is still blocked", func() bool {
+		return strings.Contains(r.e.prom(), r.broadcasts("fast"))
+	})
+	rx.outMu.Unlock()
+	<-done
+	if n := len(rx.frames()); n != 1 {
+		t.Errorf("receiver frames = %d", n)
+	}
+}
