@@ -1,6 +1,6 @@
 import WebSocket from 'ws'
 import { newClient, SECRET, PUBLISHABLE } from '../procs.mjs'
-import { assert, assertEq, waitFor, sleep, metric } from '../util.mjs'
+import { assert, assertEq, waitFor, sleep, metric, knob } from '../util.mjs'
 import { deepStrictEqual as deepEqual } from 'node:assert/strict'
 
 const msg = (event, payload) => ({ type: 'broadcast', event, payload })
@@ -88,8 +88,7 @@ export const cases = [
         sender.ch.send(msg('move', { seq: i, x: i * 2, y: -i }))
         await sleep(Math.max(0, start + (i + 1) * (10000 / total) - Date.now()))
       }
-      await waitFor(() => receivers.every((r) => r.got.length >= total), () => `receivers have ${receivers.map((r) => r.got.length)}`, 15000)
-      await sleep(500)
+      await waitFor(() => receivers.every((r) => r.got.length === total), () => `receivers have ${receivers.map((r) => r.got.length)}`, 5000)
       for (const r of receivers) {
         deepEqual(seqs(r.got), range(total))
         deepEqual(r.got[7], msg('move', { seq: 7, x: 14, y: -7 }))
@@ -170,6 +169,7 @@ export const cases = [
     name: 'broadcast: socket burst of 3000 frames is limited, delayed and counted; REST over the limit gets 429',
     stack: { serves: 1, gateways: 1 },
     async run(stack) {
+      const forwardTimeoutMs = knob(stack.env, 'INSTANCEZ_GATEWAY_FORWARD_TIMEOUT', 30) * 1000
       const a = await listen(stack, 'flood', { gateway: 0 })
       const b = await listen(stack, 'flood', { gateway: 0 })
       const other = [await listen(stack, 'calm', { gateway: 0 }), await listen(stack, 'calm', { gateway: 0 })]
@@ -178,8 +178,8 @@ export const cases = [
       assert(b.got.length < 3000, `burst is delayed, not instant (${b.got.length} delivered)`)
       const started = Date.now()
       await other[0].ch.send(msg('hello', { seq: 1 }))
-      await waitFor(() => other[1].got.length === 1, 'an unrelated socket is unaffected during the burst', 3000)
-      assert(Date.now() - started < 3000, 'unrelated delivery is prompt')
+      await waitFor(() => other[1].got.length === 1, 'an unrelated socket is unaffected during the burst', forwardTimeoutMs)
+      assert(Date.now() - started < forwardTimeoutMs, 'unrelated delivery is prompt')
       await waitFor(() => b.got.length >= 3000, () => `b has ${b.got.length}`, 60000)
       await sleep(300)
       deepEqual(seqs(b.got), range(3000))

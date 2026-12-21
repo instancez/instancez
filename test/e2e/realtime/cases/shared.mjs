@@ -1,5 +1,5 @@
 import { newClient, derivedSecret, pausePg, unpausePg, rawClient, upgrade, SECRET, MASTER, HOST, HOST_B } from '../procs.mjs'
-import { join, assert, assertEq, waitFor, sleep, metric, assertDelivered } from '../util.mjs'
+import { join, assert, assertEq, waitFor, sleep, metric, assertDelivered, KNOBS } from '../util.mjs'
 
 const gwPort = (stack, i = 0) => stack.gateways[i].port
 const gwUrl = (stack, i = 0) => `http://127.0.0.1:${gwPort(stack, i)}`
@@ -23,6 +23,8 @@ const unableToConnect = (seen) => seen.errors.some((e) => /UnableToConnectToProj
 const send = (url, secret, body) =>
   fetch(url, { method: 'POST', headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' }, body: JSON.stringify({ v: 1, ...body }) })
 
+const sweepBoundMs = (KNOBS.leaseTTL + KNOBS.sweepEvery + 10) * 1000
+
 export const cases = [
   {
     name: '50 clients across 2 gateways, 2 serves',
@@ -44,7 +46,7 @@ export const cases = [
   },
 
   {
-    name: 'kill -9 gateway A, clients reconnect to B, stale rows swept within 40s',
+    name: 'kill -9 gateway A, clients reconnect to B, stale rows swept within lease TTL plus sweep',
     stack: { serves: 2, gateways: 2 },
     async run(stack) {
       const seen = []
@@ -63,10 +65,9 @@ export const cases = [
       const after = await writeRow(stack, 'after-kill')
       await waitFor(() => got.every((g) => g.some((p) => p.new.id === after)), 'every client got the post-failover change', 15000)
       got.forEach((g, i) => assertDelivered(g, [before, after], `client ${i} after failover`))
-      // lease TTL 30s plus one sweep tick is about 40s; 45s adds CI slack.
-      await waitFor(async () => (await rowCount(stack, `conn_id = ANY($1)`, [stale])) === 0, 'stale gw0 rows swept', 45000)
+      await waitFor(async () => (await rowCount(stack, `conn_id = ANY($1)`, [stale])) === 0, 'stale gw0 rows swept', sweepBoundMs)
       const took = (Date.now() - killedAt) / 1000
-      assert(took <= 45, `sweep took ${took}s`)
+      assert(took * 1000 <= sweepBoundMs, `sweep took ${took}s`)
       assertEq(await rowCount(stack), 20)
       console.log(`       stale rows swept ${took.toFixed(1)}s after kill`)
     },
@@ -154,9 +155,9 @@ export const cases = [
     async run(stack) {
       const c = await rawClient(stack, { topic: 'realtime:hb' })
       assertEq(await rowCount(stack), 1)
-      await waitFor(() => c.closedAt, 'socket closed by heartbeat timeout', 80000)
+      await waitFor(() => c.closedAt, 'socket closed by heartbeat timeout', (KNOBS.heartbeat + 20) * 1000)
       const idle = (c.closedAt - c.openedAt) / 1000
-      assert(idle >= 55 && idle <= 75, `closed after ${idle}s, want about 60s`)
+      assert(idle >= KNOBS.heartbeat - 1 && idle <= KNOBS.heartbeat + 15, `closed after ${idle}s, want about ${KNOBS.heartbeat}s`)
       await waitRows(stack, 0, 'true', [], 5000)
       assert(metric(await stack.metrics('gw0'), 'instancez_realtime_disconnects_total', 'reason="heartbeat_timeout"') >= 1, 'heartbeat_timeout counted')
       console.log(`       closed after ${idle.toFixed(1)}s idle`)

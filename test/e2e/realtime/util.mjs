@@ -1,4 +1,15 @@
 import { deepStrictEqual } from 'node:assert/strict'
+// Defaults from internal/realtime/settings.go, in seconds.
+export const KNOBS = { leaseTTL: 30, sweepEvery: 15, heartbeat: 60 }
+
+export const knob = (env, name, dflt) => {
+  const v = env?.[name]
+  if (v === undefined) return dflt
+  const m = /^(\d+(?:\.\d+)?)(ms|s|m|h)$/.exec(v)
+  if (!m) throw new Error(`bad duration ${name}=${v}`)
+  return Number(m[1]) * { ms: 0.001, s: 1, m: 60, h: 3600 }[m[2]]
+}
+
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 export const assert = (cond, msg) => {

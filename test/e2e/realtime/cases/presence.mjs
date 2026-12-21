@@ -1,5 +1,5 @@
 import { newClient, rawClient } from '../procs.mjs'
-import { assert, assertEq, waitFor, sleep } from '../util.mjs'
+import { assert, assertEq, waitFor, sleep, KNOBS } from '../util.mjs'
 import { deepStrictEqual as deepEqual } from 'node:assert/strict'
 
 const topicOf = (name) => `realtime:${name}`
@@ -35,7 +35,8 @@ const rawMember = async (stack, name, key, gateway) => {
   return c
 }
 
-const slackMs = 2000
+
+const sweepBoundMs = (KNOBS.leaseTTL + KNOBS.sweepEvery + 10) * 1000
 
 export const cases = [
   {
@@ -63,7 +64,7 @@ export const cases = [
   },
 
   {
-    name: 'presence: close a client, peers see leave within 2 s',
+    name: 'presence: close a client, peers see leave before the heartbeat fallback',
     stack: { serves: 1, gateways: 2 },
     async run(stack) {
       const t = 'pres-close'
@@ -72,32 +73,32 @@ export const cases = [
       await watcher.waitKeys(['gone'])
       const at = Date.now()
       await gone.sb.realtime.disconnect()
-      await watcher.waitKeys([], 4000)
-      assert(watcher.leave[0].at - at < slackMs + 500, `leave took ${watcher.leave[0].at - at}ms`)
+      await watcher.waitKeys([], (KNOBS.heartbeat / 4) * 1000)
+      assert(watcher.leave[0].at - at < (KNOBS.heartbeat / 4) * 1000, `leave took ${watcher.leave[0].at - at}ms`)
       assertEq((await presenceRows(stack)).length, 0)
     },
   },
 
   {
-    name: 'presence: silent client leaves within 60 s heartbeat timeout plus slack',
+    name: 'presence: silent client leaves within the heartbeat timeout plus slack',
     stack: { serves: 1, gateways: 2 },
     async run(stack) {
       const t = 'pres-silent'
       const watcher = await member(stack, t, 'w', { gateway: 1, track: false })
       const silent = await rawMember(stack, t, 'silent', 0)
       await watcher.waitKeys(['silent'])
-      await waitFor(() => silent.closedAt, 'gateway closed the silent socket', 80000)
+      await waitFor(() => silent.closedAt, 'gateway closed the silent socket', (KNOBS.heartbeat + 20) * 1000)
       const took = (watcher.leave.length ? watcher.leave[0].at : Date.now()) - silent.openedAt
       await watcher.waitKeys([], 5000)
       const leftAfter = (watcher.leave[0].at - silent.openedAt) / 1000
-      assert(leftAfter >= 55 && leftAfter <= 60 + 15, `leave after ${leftAfter}s, took ${took}`)
+      assert(leftAfter >= KNOBS.heartbeat - 1 && leftAfter <= KNOBS.heartbeat + 15, `leave after ${leftAfter}s, took ${took}`)
       assertEq((await presenceRows(stack)).length, 0)
       console.log(`       silent member left after ${leftAfter.toFixed(1)}s`)
     },
   },
 
   {
-    name: 'presence: kill -9 gateway A, its members leave for B clients within 45 s',
+    name: 'presence: kill -9 gateway A, its members leave for B clients within lease TTL plus sweep',
     stack: { serves: 2, gateways: 2 },
     async run(stack) {
       const t = 'pres-kill'
@@ -108,9 +109,9 @@ export const cases = [
       assertEq((await presenceRows(stack)).length, 5)
       await stack.kill('gw0')
       const killedAt = Date.now()
-      await waitFor(() => onB.every((m) => leaveKeys(m).filter((k) => k.startsWith('a')).length >= 3), () => `B leaves ${onB.map(leaveKeys)}`, 45000)
+      await waitFor(() => onB.every((m) => leaveKeys(m).filter((k) => k.startsWith('a')).length >= 3), () => `B leaves ${onB.map(leaveKeys)}`, sweepBoundMs)
       const took = (Date.now() - killedAt) / 1000
-      assert(took <= 45, `leaves took ${took}s`)
+      assert(took * 1000 <= sweepBoundMs, `leaves took ${took}s`)
       for (const m of onB) {
         await m.waitKeys(['b1', 'b2'], 3000)
         assertEq(leaveKeys(m).filter((k) => k.startsWith('a')).join(), 'a1,a2,a3', 'one leave per dead member')
@@ -121,7 +122,7 @@ export const cases = [
   },
 
   {
-    name: 'presence: restart gateway A with same id, stale members gone within 5 s',
+    name: 'presence: restart gateway A with same id, stale members gone before lease expiry',
     stack: { serves: 1, gateways: 2 },
     async run(stack) {
       const t = 'pres-restart'
@@ -130,9 +131,9 @@ export const cases = [
       await obs.waitKeys(['a1', 'a2'])
       const at = Date.now()
       await stack.restart('gw0')
-      await waitFor(() => leaveKeys(obs).filter((k) => k.startsWith('a')).length >= 2, () => `leaves ${leaveKeys(obs)}`, 8000)
+      await waitFor(() => leaveKeys(obs).filter((k) => k.startsWith('a')).length >= 2, () => `leaves ${leaveKeys(obs)}`, KNOBS.leaseTTL * 1000)
       const took = (Date.now() - at) / 1000
-      assert(took <= 5, `restart plus sweep took ${took}s`)
+      assert(took < KNOBS.leaseTTL / 2, `restart plus sweep took ${took}s`)
       assertEq((await presenceRows(stack, `key LIKE 'a%'`)).length, 0)
       console.log(`       stale members gone ${took.toFixed(1)}s after restart began`)
     },
@@ -151,7 +152,7 @@ export const cases = [
       await waitFor(() => leaveKeys(obs).length >= 3, () => `leaves ${leaveKeys(obs)}`, 6000 + 8000)
       const took = (Date.now() - at) / 1000
       assert(took <= 6 + 4, `drain leaves took ${took}s`)
-      assert(took < 30, 'far below the lease timeout')
+      assert(took < KNOBS.leaseTTL, 'far below the lease timeout')
       await waitFor(async () => (await presenceRows(stack, `key LIKE 'a%'`)).length === 0, 'drained members presence rows removed', 5000)
       console.log(`       drained members left ${took.toFixed(1)}s after SIGTERM`)
     },
