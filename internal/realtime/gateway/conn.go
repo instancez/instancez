@@ -45,6 +45,7 @@ type Conn struct {
 	apikey     string
 	vsn        string
 	ws         *websocket.Conn
+	cc         *corkConn
 	log        *slog.Logger
 	ctx        context.Context
 	cancel     context.CancelFunc
@@ -176,25 +177,47 @@ func (c *Conn) writeLoop() {
 			c.outQ = nil
 			c.outInflight = len(batch)
 			c.outMu.Unlock()
+			if len(batch) > 1 {
+				c.cc.cork(batchBytes(batch))
+			}
 			for _, it := range batch {
 				if it.closing {
+					if c.writeFailed(c.cc.uncork()) {
+						return
+					}
 					c.closeWS(it.closeCode, it.closeText)
 					return
 				}
-				ctx, cancel := context.WithTimeout(c.ctx, writeTimeout)
-				err := c.ws.Write(ctx, it.typ, it.data)
-				cancel()
-				if err != nil {
-					c.setReason("error")
-					c.cancel()
+				// The socket's write deadline bounds this; teardown's CloseNow unblocks it.
+				if c.writeFailed(c.ws.Write(context.Background(), it.typ, it.data)) {
 					return
 				}
+			}
+			if c.writeFailed(c.cc.uncork()) {
+				return
 			}
 			c.outMu.Lock()
 			c.outInflight = 0
 			c.outMu.Unlock()
 		}
 	}
+}
+
+func (c *Conn) writeFailed(err error) bool {
+	if err == nil {
+		return false
+	}
+	c.setReason("error")
+	c.cancel()
+	return true
+}
+
+// batchBytes estimates a batch's wire size, allowing 14 header bytes per frame.
+func batchBytes(batch []outItem) (n int) {
+	for _, it := range batch {
+		n += len(it.data) + 14
+	}
+	return n
 }
 
 func (c *Conn) readLoop() {

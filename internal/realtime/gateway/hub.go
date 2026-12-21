@@ -240,11 +240,13 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// ponytail: origin checks are skipped; the apikey authenticates the socket.
-	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	cw := &corkWriter{ResponseWriter: w}
+	ws, err := websocket.Accept(cw, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return
 	}
 	registered = true
+	c.cc = cw.cc
 	c.maxPayload = cmp.Or(limits.MaxPayload, defaultMaxPayload)
 	ws.SetReadLimit(int64(c.maxPayload + readSlack))
 	h.start(c, ws)
