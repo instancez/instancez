@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -14,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -676,5 +679,37 @@ func TestSendStalledBodyTimesOut(t *testing.T) {
 	}
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Errorf("status %d", resp.StatusCode)
+	}
+}
+
+func TestLeaseFailureKeepsConnsAndRetries(t *testing.T) {
+	e := newEnv(t, withClock(), withIdleLimits())
+	lu := withLeases(e)
+	var calls atomic.Int32
+	lu.reply = func(realtime.LeaseReq) (realtime.LeaseResp, error) {
+		if calls.Add(1) == 1 {
+			return realtime.LeaseResp{}, errors.New("upstream down")
+		}
+		return realtime.LeaseResp{V: 1}, nil
+	}
+	c := e.dial("a.example.com")
+	eventually(t, "connected", func() bool { return len(e.hub.Hosts()) == 1 })
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { e.hub.RunLeases(ctx, 20*time.Second); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+	for round := 1; round <= 2; round++ {
+		eventually(t, "lease attempted", func() bool {
+			e.clk.Advance(20 * time.Second)
+			return len(lu.hosts()) >= round
+		})
+		eventually(t, "lease finished", func() bool { _, busy := e.hub.leasing.Load("a.example.com"); return !busy })
+		c.heartbeat(fmt.Sprint("h", round))
+		if n := len(e.hub.Hosts()); n != 1 {
+			t.Fatalf("round %d: hosts = %d, want 1", round, n)
+		}
+		if n := e.up.kinds("disconnect"); n != 0 {
+			t.Fatalf("round %d: %d disconnects", round, n)
+		}
 	}
 }

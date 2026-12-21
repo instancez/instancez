@@ -39,6 +39,8 @@ type bcEnv struct {
 	writeOK, persistOK bool
 	authErr            error
 	sweeps             int
+	unknown            []string
+	tx                 *stubTx
 }
 
 type bcOpts struct {
@@ -47,6 +49,7 @@ type bcOpts struct {
 	noPublic  bool
 	writeOK   bool
 	persistOK bool
+	beginErr  error
 }
 
 func newBcEnv(t *testing.T, o bcOpts) *bcEnv {
@@ -83,6 +86,7 @@ func newBcEnv(t *testing.T, o bcOpts) *bcEnv {
 				e.ttls = append(e.ttls, args[5])
 				return map[string]any{"id": "00000000-0000-0000-0000-0000000000aa"}, nil
 			}
+			e.noteSQL(q)
 			return nil, nil
 		},
 		queryFn: func(_ context.Context, q string, _ ...any) ([]map[string]any, error) {
@@ -90,11 +94,20 @@ func newBcEnv(t *testing.T, o bcOpts) *bcEnv {
 			defer e.mu.Unlock()
 			if strings.Contains(q, "realtime.subscriptions s") {
 				e.recp++
+				return nil, nil
 			}
+			e.noteSQL(q)
 			return nil, nil
 		},
+		execFn: func(_ context.Context, q string, _ ...any) (int64, error) {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			e.noteSQL(q)
+			return 0, nil
+		},
 	}
-	db := domain.RequestDB{Database: &stubDB{beginFn: func(context.Context) (domain.Tx, error) { return tx, nil }}}
+	e.tx = tx
+	db := domain.RequestDB{Database: &stubDB{beginFn: func(context.Context) (domain.Tx, error) { return tx, o.beginErr }}}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	rd, err := newRTFromEnv(func(string) string { return "" }, db, e.km, func() *domain.Config { return cfg }, logger)
 	if err != nil {
@@ -104,7 +117,51 @@ func newBcEnv(t *testing.T, o bcOpts) *bcEnv {
 	e.rd = rd
 	e.srv = NewServer(ServerDeps{Config: cfg, DB: db, Logger: logger, DashboardMode: DashboardDisabled, JWTKeys: e.km, Realtime: rd})
 	t.Cleanup(func() { _ = e.srv.Shutdown(context.Background()) })
+	t.Cleanup(func() { e.checkSQL(t) })
 	return e
+}
+
+func (e *bcEnv) checkSQL(t testing.TB) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.unknown) > 0 {
+		t.Errorf("unrecognised SQL: %q", e.unknown)
+	}
+}
+
+type recordingT struct {
+	testing.TB
+	errs []string
+}
+
+func (r *recordingT) Errorf(f string, a ...any) { r.errs = append(r.errs, fmt.Sprintf(f, a...)) }
+
+func TestStubTxFailsOnUnrecognisedSQL(t *testing.T) {
+	ctx := context.Background()
+	e := newBcEnv(t, bcOpts{})
+	rec := &recordingT{TB: t}
+	e.checkSQL(rec)
+	if len(rec.errs) != 0 {
+		t.Fatalf("clean env reported %q", rec.errs)
+	}
+	_, _ = e.tx.Query(ctx, "SELECT 1")
+	_, _ = e.tx.QueryRow(ctx, "SELECT 2")
+	_, _ = e.tx.Exec(ctx, "DELETE FROM x")
+	_, _ = e.tx.QueryRow(ctx, "SELECT realtime.authorize(1)")
+	rec = &recordingT{TB: t}
+	e.checkSQL(rec)
+	if len(rec.errs) != 1 || !strings.Contains(rec.errs[0], "SELECT 1") || !strings.Contains(rec.errs[0], "SELECT 2") || !strings.Contains(rec.errs[0], "DELETE FROM x") || strings.Contains(rec.errs[0], "authorize") {
+		t.Fatalf("errs = %q", rec.errs)
+	}
+	e.mu.Lock()
+	e.unknown = nil
+	e.mu.Unlock()
+}
+
+func (e *bcEnv) noteSQL(q string) {
+	if !strings.Contains(q, "realtime._ensure_partition") {
+		e.unknown = append(e.unknown, q)
+	}
 }
 
 func (e *bcEnv) do(t *testing.T, path, ctype, body string, hdr map[string]string) (int, string) {
@@ -278,6 +335,13 @@ func TestRESTStatusCodes(t *testing.T) {
 			if code, body := e.do(t, bcAPI, "application/json", good, h); code != 202 {
 				t.Errorf("%s: got %d %s", name, code, body)
 			}
+		}
+	})
+	t.Run("503 when begin fails", func(t *testing.T) {
+		e := newBcEnv(t, bcOpts{beginErr: errors.New("down")})
+		code, body := e.do(t, bcAPI+"/r/events/e?private=true", "application/json", `{}`, pkHdr())
+		if code != 503 || !strings.Contains(body, msgDBDown) {
+			t.Fatalf("got %d %s", code, body)
 		}
 	})
 	t.Run("401 on single route too", func(t *testing.T) {
@@ -504,5 +568,31 @@ func TestBatchBodyCapIsPerMessageWithBoundedTotal(t *testing.T) {
 	over := `{"messages":[` + strings.TrimSuffix(strings.Repeat(small+",", 6400), ",") + `]}`
 	if code, _ := e.do(t, bcAPI, "application/json", over, pkHdr()); code != 422 {
 		t.Fatalf("a body past 100 x max_payload must be refused: %d", code)
+	}
+}
+
+func TestWriteAckStatuses(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cases := []struct {
+		ack, body string
+		status    int
+	}{
+		{"", "", 202},
+		{"persistence_unauthorized", "", 202},
+		{"unauthorized", `{"message":"Unauthorized"}`, 403},
+		{"persistence_failed", `{"message":"Realtime was unable to connect to the project database"}`, 503},
+		{"payload_size_exceeded", `{"errors":{"payload":["Payload size exceeds tenant limit"]}}`, 422},
+		{"weird", `{"errors":{"payload":["weird"]}}`, 422},
+	}
+	for _, tc := range cases {
+		t.Run(tc.ack, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			writeAck(c, tc.ack)
+			c.Writer.WriteHeaderNow()
+			if rec.Code != tc.status || rec.Body.String() != tc.body {
+				t.Fatalf("got %d %q, want %d %q", rec.Code, rec.Body.String(), tc.status, tc.body)
+			}
+		})
 	}
 }

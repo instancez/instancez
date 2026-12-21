@@ -1131,3 +1131,44 @@ func TestReserveCountsInflightFromAdmission(t *testing.T) {
 		t.Fatalf("a refused socket is never inflight: status=%d inflight=%d", status, e.hub.inflight.Load())
 	}
 }
+
+func TestQueuedOversizedBroadcastAfterJoin(t *testing.T) {
+	for _, ack := range []bool{true, false} {
+		t.Run(fmt.Sprint("ack=", ack), func(t *testing.T) {
+			e := newEnv(t)
+			release := make(chan struct{})
+			join := joinHandler(realtime.Grant{Write: true, Ack: ack, Limits: realtime.Limits{MaxPayload: 100}})
+			e.up.setHandler(func(ctx context.Context, ev realtime.Event) (realtime.Result, error) {
+				if ev.Kind == "frame" && ev.Frame.Event == "phx_join" {
+					select {
+					case <-release:
+					case <-ctx.Done():
+					}
+				}
+				return join(ctx, ev)
+			})
+			c := e.dial("p1.example.com")
+			c.send(`["1","1","realtime:room","phx_join",{}]`)
+			c.send(`["1","2","realtime:room","broadcast",{"type":"broadcast","event":"e","payload":{"p":"` + strings.Repeat("x", 200) + `"}}]`)
+			sc := e.onlyConn("p1.example.com")
+			eventually(t, "broadcast queued behind join", func() bool {
+				sc.qmu.Lock()
+				defer sc.qmu.Unlock()
+				return len(sc.queue) == 1
+			})
+			close(release)
+			if got := c.recv(); !strings.Contains(got, `"phx_reply"`) || !strings.Contains(got, `"ok"`) {
+				t.Fatalf("join reply: %s", got)
+			}
+			if ack {
+				if got := c.recv(); got != `["1","2","realtime:room","phx_reply",{"status":"error","response":{"error":"payload_size_exceeded"}}]` {
+					t.Errorf("got %s", got)
+				}
+			}
+			c.heartbeat("h")
+			if n := len(e.up.kind("frame")); n != 1 {
+				t.Errorf("queued oversized broadcast reached upstream (%d frames)", n)
+			}
+		})
+	}
+}

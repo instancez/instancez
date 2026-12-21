@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -35,6 +36,11 @@ type rtEnv struct {
 
 func newRTEnv(t *testing.T, env map[string]string, tweak ...func(*domain.Config)) *rtEnv {
 	t.Helper()
+	return newRTEnvDB(t, &stubDB{}, env, tweak...)
+}
+
+func newRTEnvDB(t *testing.T, database domain.Database, env map[string]string, tweak ...func(*domain.Config)) *rtEnv {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	t.Setenv("INSTANCEZ_PUBLISHABLE_KEY", "inz_publishable_rttest")
 	t.Setenv("INSTANCEZ_SECRET_KEY", "inz_secret_rttest")
@@ -46,7 +52,7 @@ func newRTEnv(t *testing.T, env map[string]string, tweak ...func(*domain.Config)
 		f(cfg)
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	db := domain.RequestDB{Database: &stubDB{}}
+	db := domain.RequestDB{Database: database}
 	rd, err := newRTFromEnv(func(k string) string { return env[k] }, db, stubKeys(t), func() *domain.Config { return cfg }, logger)
 	if err != nil {
 		t.Fatal(err)
@@ -478,5 +484,16 @@ func TestLeaseIntervalFallsBackOnZeroTTL(t *testing.T) {
 	}
 	if got := leaseInterval(30 * time.Second); got != 10*time.Second {
 		t.Fatalf("30s ttl gave %v", got)
+	}
+}
+
+func TestEventsEngineErrorIs500(t *testing.T) {
+	db := &stubDB{beginFn: func(context.Context) (domain.Tx, error) { return nil, errors.New("db down") }}
+	e := newRTEnvDB(t, db, map[string]string{"INSTANCEZ_REALTIME_GATEWAY_SECRET": rtSecret})
+	join := `{"v":1,"gateway":{"id":"gw1","boot":"b1","url":"http://gw"},"host":"app.test","conn":"c1","apikey":"inz_publishable_rttest","vsn":"2.0.0","kind":"frame",` +
+		`"frame":{"join_ref":"1","ref":"1","topic":"realtime:room","event":"phx_join","payload":{"config":{"private":true}}}}`
+	code, body := e.post(t, "/realtime/v1/_events", "app.test", rtSecret, join)
+	if code != 500 || body != `{"error":"internal error"}` {
+		t.Fatalf("got %d %s", code, body)
 	}
 }

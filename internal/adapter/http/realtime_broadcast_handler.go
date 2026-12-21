@@ -365,7 +365,11 @@ func (h *restBroadcast) single(c *gin.Context) {
 		h.dbDown(c, err)
 		return
 	}
-	switch res[0].AckErr {
+	writeAck(c, res[0].AckErr)
+}
+
+func writeAck(c *gin.Context, ackErr string) {
+	switch ackErr {
 	case "", "persistence_unauthorized":
 		c.Status(http.StatusAccepted)
 	case "unauthorized":
@@ -375,6 +379,6 @@ func (h *restBroadcast) single(c *gin.Context) {
 	case "payload_size_exceeded":
 		invalid(c, "payload", msgOversize)
 	default:
-		invalid(c, "payload", res[0].AckErr)
+		invalid(c, "payload", ackErr)
 	}
 }
