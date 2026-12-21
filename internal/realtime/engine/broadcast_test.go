@@ -397,7 +397,7 @@ func TestPersistBinary(t *testing.T) {
 
 func TestBroadcastRESTSenderNilOrReadOnlyDenied(t *testing.T) {
 	f := newBcFix(t, true)
-	ctx := WithHost(context.Background(), "h")
+	ctx := withHost(context.Background(), "h")
 	if _, ack, err := f.e.Broadcast(ctx, nil, "room", true, "x", json.RawMessage(`1`), nil, 0); err != nil || ack != "unauthorized" {
 		t.Fatalf("nil sender: ack=%q err=%v", ack, err)
 	}
@@ -408,7 +408,7 @@ func TestBroadcastRESTSenderNilOrReadOnlyDenied(t *testing.T) {
 
 func TestBroadcastRESTRoutesEverythingThroughSender(t *testing.T) {
 	f := newBcFix(t, true)
-	ctx := WithHost(context.Background(), "h")
+	ctx := withHost(context.Background(), "h")
 	from := &Sub{CanWrite: true, CanPersist: true, Private: true}
 	id, ack, err := f.e.Broadcast(ctx, from, "room", true, "x", json.RawMessage(`{"a":1}`), nil, 30)
 	if err != nil || ack != "" || id != f.insertID {
@@ -462,7 +462,7 @@ func TestDispatchMessagesBatchesRecipientsOnce(t *testing.T) {
 		return domain.Captured{Kind: 'B', Schema: "realtime", Table: "messages", New: json.RawMessage(
 			`{"id":"` + id + `","topic":"` + topic + `","event":"` + event + `","private":` + map[bool]string{true: "true", false: "false"}[private] + `,"payload":` + payload + `,"binary_payload":null}`)}
 	}
-	f.e.Dispatch(WithHost(context.Background(), "h"), []domain.Captured{
+	f.e.Dispatch(context.Background(), "h", []domain.Captured{
 		row("i1", "a", "e1", true, `{"v":1}`), row("i2", "a", "e2", true, `2`), row("i3", "b", "e3", true, `null`),
 		row("i4", "nobody", "e4", true, `1`),
 	}, nil)
@@ -492,7 +492,7 @@ func TestDispatchMessagesBinaryOversizeAndBadRows(t *testing.T) {
 	f.cfg.Realtime = &domain.Realtime{Limits: domain.RealtimeLimits{MaxPayload: ptr("8")}}
 	f.recips = []map[string]any{{"topic": "realtime:a", "private": true, "conn_id": "c2", "join_ref": "1", "gateway_id": "gw2", "url": "http://gw2"}}
 	mk := func(s string) domain.Captured { return domain.Captured{Kind: 'B', New: json.RawMessage(s)} }
-	f.e.Dispatch(WithHost(context.Background(), "h"), []domain.Captured{
+	f.e.Dispatch(context.Background(), "h", []domain.Captured{
 		mk(`{"id":"ok","topic":"a","event":"bin","private":true,"payload":null,"binary_payload":"AQID"}`),
 		mk(`{"id":"big","topic":"a","event":"e","private":true,"payload":"0123456789","binary_payload":null}`),
 		mk(`{"id":"bigbin","topic":"a","event":"e","private":true,"payload":null,"binary_payload":"AAECAwQFBgcICQ=="}`),
@@ -510,7 +510,7 @@ func TestDispatchMessagesBinaryOversizeAndBadRows(t *testing.T) {
 func TestDispatchMessagesQueryFailureNoPanic(t *testing.T) {
 	f := newBcFix(t, true)
 	f.recipErr = errors.New("down")
-	f.e.Dispatch(WithHost(context.Background(), "h"), []domain.Captured{{Kind: 'B', New: json.RawMessage(`{"id":"x","topic":"a","event":"e","private":true,"payload":1}`)}}, nil)
+	f.e.Dispatch(context.Background(), "h", []domain.Captured{{Kind: 'B', New: json.RawMessage(`{"id":"x","topic":"a","event":"e","private":true,"payload":1}`)}}, nil)
 	if len(f.sender.batches) != 0 {
 		t.Fatal("sent despite failed recipient query")
 	}
@@ -519,7 +519,7 @@ func TestDispatchMessagesQueryFailureNoPanic(t *testing.T) {
 func TestDispatchMessagesPublicAndPrivateKeysDiffer(t *testing.T) {
 	f := newBcFix(t, true)
 	f.recips = []map[string]any{{"topic": "realtime:a", "private": false, "conn_id": "c2", "join_ref": "1", "gateway_id": "gw2", "url": "http://gw2"}}
-	f.e.Dispatch(WithHost(context.Background(), "h"), []domain.Captured{
+	f.e.Dispatch(context.Background(), "h", []domain.Captured{
 		{Kind: 'B', New: json.RawMessage(`{"id":"x","topic":"a","event":"e","private":true,"payload":1}`)},
 		{Kind: 'B', New: json.RawMessage(`{"id":"y","topic":"a","event":"e","private":false,"payload":1}`)},
 	}, nil)
@@ -546,7 +546,7 @@ func TestServePathZeroByteBinary(t *testing.T) {
 func TestDispatchMessagesZeroByteBinary(t *testing.T) {
 	f := newBcFix(t, true)
 	f.recips = []map[string]any{{"topic": "realtime:a", "private": true, "conn_id": "c2", "join_ref": "1", "gateway_id": "gw2", "url": "http://gw2"}}
-	f.e.Dispatch(WithHost(context.Background(), "h"), []domain.Captured{
+	f.e.Dispatch(context.Background(), "h", []domain.Captured{
 		{Kind: 'B', New: json.RawMessage(`{"id":"z","topic":"a","event":"e","private":true,"payload":null,"binary_payload":""}`)},
 	}, nil)
 	if m := f.remote("http://gw2"); len(m) != 1 || !m[0].Binary || string(m[0].Data) != `{"event":"e"}` {
@@ -567,6 +567,25 @@ func TestBroadcastRejectsInvalidJSON(t *testing.T) {
 	}
 }
 
+func TestParsePersistTTL(t *testing.T) {
+	n := func(v int) *int { return &v }
+	ok := []struct {
+		persist bool
+		ttl     *int
+		want    int
+	}{{false, nil, 0}, {false, n(5), 0}, {true, nil, 259200}, {true, n(1), 1}, {true, n(259200), 259200}}
+	for _, c := range ok {
+		if got, err := ParsePersistTTL(c.persist, c.ttl); err != nil || got != c.want {
+			t.Errorf("(%v,%v) = %d, %v; want %d", c.persist, c.ttl, got, err, c.want)
+		}
+	}
+	for _, v := range []int{0, 259201, -5} {
+		if _, err := ParsePersistTTL(true, n(v)); !errors.Is(err, ErrInvalidTTL) {
+			t.Errorf("ttl %d: err = %v", v, err)
+		}
+	}
+}
+
 func TestBroadcastManyOneRecipientsQueryAndVerbatim(t *testing.T) {
 	f := newBcFix(t, true)
 	ok := &Sub{CanWrite: true, CanPersist: true, Self: true, Private: true}
@@ -578,7 +597,7 @@ func TestBroadcastManyOneRecipientsQueryAndVerbatim(t *testing.T) {
 		{From: ok, Topic: "room", Private: true, Event: "", Data: json.RawMessage(`{}`)},
 		{From: ok, Topic: "room", Private: true, Event: "p", Data: json.RawMessage(`{}`), TTL: 60},
 	}
-	res, err := f.e.BroadcastMany(context.Background(), sends)
+	res, err := f.e.broadcastMany(context.Background(), sends)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -606,11 +625,11 @@ func TestBroadcastManyOneRecipientsQueryAndVerbatim(t *testing.T) {
 
 func TestBroadcastManyAllRejectedSkipsRecipients(t *testing.T) {
 	f := newBcFix(t, true)
-	res, err := f.e.BroadcastMany(context.Background(), []Send{{From: &Sub{}, Topic: "room", Event: "a", Data: json.RawMessage(`{}`)}})
+	res, err := f.e.broadcastMany(context.Background(), []Send{{From: &Sub{}, Topic: "room", Event: "a", Data: json.RawMessage(`{}`)}})
 	if err != nil || res[0].AckErr != "unauthorized" || len(f.recipArg) != 0 {
 		t.Fatalf("res %v err %v recip %d", res, err, len(f.recipArg))
 	}
-	if res, err := f.e.BroadcastMany(context.Background(), nil); err != nil || len(res) != 0 {
+	if res, err := f.e.broadcastMany(context.Background(), nil); err != nil || len(res) != 0 {
 		t.Fatalf("empty: %v %v", res, err)
 	}
 }
@@ -618,7 +637,7 @@ func TestBroadcastManyAllRejectedSkipsRecipients(t *testing.T) {
 func TestBroadcastManyRecipientsErrorSurfaces(t *testing.T) {
 	f := newBcFix(t, false)
 	f.recipErr = errors.New("db down")
-	_, err := f.e.BroadcastMany(context.Background(), []Send{{From: &Sub{CanWrite: true}, Topic: "room", Event: "a", Data: json.RawMessage(`{}`)}})
+	_, err := f.e.broadcastMany(context.Background(), []Send{{From: &Sub{CanWrite: true}, Topic: "room", Event: "a", Data: json.RawMessage(`{}`)}})
 	if err == nil {
 		t.Fatal("want error")
 	}

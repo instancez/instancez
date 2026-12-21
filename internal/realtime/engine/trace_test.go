@@ -64,7 +64,7 @@ func TestSendSpanCarriesRecipientsAndHostOnly(t *testing.T) {
 	r := recorder()
 	snd := &fakeSender{}
 	eng := New(Deps{Remote: snd})
-	ctx := WithHost(context.Background(), "h.example.com")
+	ctx := withHost(context.Background(), "h.example.com")
 	_, err := eng.Route(ctx, "", []RoutedMsg{{Event: "broadcast", Data: []byte(`{"secret":"payload"}`), To: []Target{
 		{Recipient: realtime.Recipient{Conn: "c1", Topic: "realtime:r"}, GatewayID: "gw2", URL: "http://10.0.0.2:4001/realtime/v1/_send?token=x"},
 		{Recipient: realtime.Recipient{Conn: "c2", Topic: "realtime:r"}, GatewayID: "gw2", URL: "http://10.0.0.2:4001/realtime/v1/_send?token=x"},
@@ -86,7 +86,7 @@ func TestSendSpanCarriesRecipientsAndHostOnly(t *testing.T) {
 func TestSendSpanRecordsError(t *testing.T) {
 	r := recorder()
 	eng := New(Deps{Remote: &fakeSender{err: errors.New("boom")}})
-	ctx := WithHost(context.Background(), "h.example.com")
+	ctx := withHost(context.Background(), "h.example.com")
 	_, _ = eng.Route(ctx, "", []RoutedMsg{{Event: "broadcast", To: []Target{{Recipient: realtime.Recipient{Conn: "c1"}, GatewayID: "gw9", URL: "http://gw9:1"}}}})
 	var failed bool
 	for _, s := range r.Ended() {
@@ -102,7 +102,7 @@ func TestSendSpanRecordsError(t *testing.T) {
 func TestErrorSpanKeepsTypeNotText(t *testing.T) {
 	r := recorder()
 	eng := New(Deps{Remote: &fakeSender{err: errors.New("leaky-error-text")}})
-	ctx := WithHost(context.Background(), "h.example.com")
+	ctx := withHost(context.Background(), "h.example.com")
 	_, _ = eng.Route(ctx, "", []RoutedMsg{{Event: "broadcast", To: []Target{{Recipient: realtime.Recipient{Conn: "c1"}, GatewayID: "gw8", URL: "http://gw8:1"}}}})
 	for _, s := range r.Ended() {
 		if s.Name() != "realtime.send" || attrs(s)["server.address"] != "gw8:1" {

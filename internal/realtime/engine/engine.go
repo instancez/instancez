@@ -75,8 +75,8 @@ func (e *Engine) InlineSweep() bool { return e.d.InlineSweep }
 
 type hostKey struct{}
 
-// WithHost scopes engine calls made outside Event, such as REST dispatch, to a request host.
-func WithHost(ctx context.Context, host string) context.Context {
+// ponytail: host rides ctx inside the engine; thread it through route() if more entry points appear.
+func withHost(ctx context.Context, host string) context.Context {
 	return context.WithValue(ctx, hostKey{}, host)
 }
 
@@ -89,7 +89,7 @@ func (e *Engine) Event(ctx context.Context, ev realtime.Event) (realtime.Result,
 	if err := realtime.CheckVersion(ev.V); err != nil {
 		return realtime.Result{}, err
 	}
-	ctx = WithHost(ctx, ev.Host)
+	ctx = withHost(ctx, ev.Host)
 	method, topic := ev.Kind, ""
 	if ev.Frame != nil {
 		method, topic = ev.Frame.Event, ev.Frame.Topic

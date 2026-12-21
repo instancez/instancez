@@ -131,7 +131,7 @@ func (d *dEnv) write(sqls ...string) ([]domain.Captured, []domain.Gen) {
 func (d *dEnv) dispatch(eng *Engine, sqls ...string) {
 	d.t.Helper()
 	rows, gens := d.write(sqls...)
-	eng.Dispatch(WithHost(context.Background(), "h"), rows, gens)
+	eng.Dispatch(context.Background(), "h", rows, gens)
 }
 
 type evt struct {
@@ -392,7 +392,7 @@ func TestDispatchRoundTripCount(t *testing.T) {
 	rows, gens := d.write(ins1("msgs", 1, users[0]))
 	db.begins.Store(0)
 	db.stmts.Store(0)
-	eng.Dispatch(context.Background(), rows, gens)
+	eng.Dispatch(context.Background(), "", rows, gens)
 	if s := db.stmts.Load(); s > 3 {
 		t.Fatalf("statements = %d, want <= 3", s)
 	}
@@ -414,7 +414,7 @@ func TestConcurrentWritersAllDelivered(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			rows, gens := d.write(ins1("plain", i+1, userA))
-			eng.Dispatch(context.Background(), rows, gens)
+			eng.Dispatch(context.Background(), "", rows, gens)
 		}()
 	}
 	wg.Wait()
@@ -458,7 +458,7 @@ func TestTableDroppedWhileSubscribed(t *testing.T) {
 	gone := dConfig(0)
 	delete(gone.Tables, "plain")
 	d.cfg.Store(gone)
-	eng.Dispatch(context.Background(), rows, gens)
+	eng.Dispatch(context.Background(), "", rows, gens)
 	if len(d.events()) != 0 {
 		t.Fatal("a table missing from the config must not dispatch")
 	}

@@ -499,7 +499,7 @@ func BenchmarkPresenceDiffFanout(b *testing.B) {
 		})
 	}
 	diff := encodeDiff(map[string][]Meta{"k": {{PhxRef: "r", Fields: json.RawMessage(`{"name":"Ada"}`)}}}, nil)
-	ctx := WithHost(context.Background(), "h")
+	ctx := withHost(context.Background(), "h")
 	b.ReportAllocs()
 	for b.Loop() {
 		if _, err := f.e.Route(ctx, "gw1", []RoutedMsg{{Event: "presence_diff", Data: diff, To: to}}); err != nil {

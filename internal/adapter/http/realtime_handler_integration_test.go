@@ -105,11 +105,11 @@ func TestTwoServeReplicasInProcessCrossDelivery(t *testing.T) {
 			rc := rows[0]
 			data, _ := json.Marshal(map[string]any{"event": "hello", "payload": map[string]any{"n": 1}, "type": "broadcast"})
 			before := sendErrors("unauthorized")
-			_, err = a.rd.Engine.Route(engine.WithHost(ctx, "app.test"), "", []engine.RoutedMsg{{
+			_, err = a.rd.Engine.Route(ctx, "", []engine.RoutedMsg{{
 				Event: "broadcast", Data: data,
 				To: []engine.Target{{
 					Recipient: realtime.Recipient{Conn: fmt.Sprint(rc["conn_id"]), Topic: "realtime:room", JoinRef: "1"},
-					GatewayID: fmt.Sprint(rc["gw"]), URL: fmt.Sprint(rc["url"]),
+					GatewayID: fmt.Sprint(rc["gw"]), URL: fmt.Sprint(rc["url"]), Host: "app.test",
 				}},
 			}})
 			if err != nil {

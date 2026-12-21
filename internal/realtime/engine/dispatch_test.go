@@ -142,7 +142,7 @@ func (f *dfix) run(rows ...domain.Captured) {
 		names = append(names, k)
 	}
 	slices.Sort(names)
-	f.e.Dispatch(WithHost(context.Background(), "h"), rows, gens(names...))
+	f.e.Dispatch(context.Background(), "h", rows, gens(names...))
 }
 
 type sent struct {
@@ -524,7 +524,7 @@ func TestDispatchRLSChunksPKs(t *testing.T) {
 		stmts = len(s)
 		return allowAllOrds(s), nil
 	}
-	f.e.Dispatch(WithHost(context.Background(), "h"), rows, gens("messages"))
+	f.e.Dispatch(context.Background(), "h", rows, gens("messages"))
 	if stmts != 2 {
 		t.Fatalf("statements = %d, want 2", stmts)
 	}
@@ -621,22 +621,22 @@ func TestDispatchBindingCache(t *testing.T) {
 	if f.bindCall != 1 {
 		t.Fatalf("same gen must hit the cache, binding queries = %d", f.bindCall)
 	}
-	f.e.Dispatch(WithHost(context.Background(), "h"), []domain.Captured{row}, []domain.Gen{{Schema: "public", Table: "plain", Gen: 2}})
+	f.e.Dispatch(context.Background(), "h", []domain.Captured{row}, []domain.Gen{{Schema: "public", Table: "plain", Gen: 2}})
 	if f.bindCall != 2 {
 		t.Fatalf("new gen must reload, binding queries = %d", f.bindCall)
 	}
-	f.e.Dispatch(WithHost(context.Background(), "h"), []domain.Captured{row}, []domain.Gen{{Schema: "public", Table: "plain", Gen: 2}, {Schema: "*", Table: "*", Gen: 1}})
+	f.e.Dispatch(context.Background(), "h", []domain.Captured{row}, []domain.Gen{{Schema: "public", Table: "plain", Gen: 2}, {Schema: "*", Table: "*", Gen: 1}})
 	if f.bindCall != 3 {
 		t.Fatalf("a wildcard gen change must reload, binding queries = %d", f.bindCall)
 	}
 	now := time.Now().Add(6 * time.Second)
 	f.e.d.Now = func() time.Time { return now }
-	f.e.Dispatch(WithHost(context.Background(), "h"), []domain.Captured{row}, []domain.Gen{{Schema: "public", Table: "plain", Gen: 2}, {Schema: "*", Table: "*", Gen: 1}})
+	f.e.Dispatch(context.Background(), "h", []domain.Captured{row}, []domain.Gen{{Schema: "public", Table: "plain", Gen: 2}, {Schema: "*", Table: "*", Gen: 1}})
 	if f.bindCall != 4 {
 		t.Fatalf("lease cache ttl is 5s, binding queries = %d", f.bindCall)
 	}
-	f.e.Dispatch(WithHost(context.Background(), "h"), []domain.Captured{row}, nil)
-	f.e.Dispatch(WithHost(context.Background(), "h"), []domain.Captured{row}, nil)
+	f.e.Dispatch(context.Background(), "h", []domain.Captured{row}, nil)
+	f.e.Dispatch(context.Background(), "h", []domain.Captured{row}, nil)
 	if f.bindCall != 6 {
 		t.Fatalf("no gens means no caching, binding queries = %d", f.bindCall)
 	}
@@ -650,7 +650,7 @@ func TestBindingCacheTTLHonoured(t *testing.T) {
 	start := time.Now()
 	at := start
 	f.e.d.Now = func() time.Time { return at }
-	dispatch := func() { f.e.Dispatch(WithHost(context.Background(), "h"), []domain.Captured{row}, gens) }
+	dispatch := func() { f.e.Dispatch(context.Background(), "h", []domain.Captured{row}, gens) }
 	dispatch()
 	at = start.Add(500 * time.Millisecond)
 	dispatch()
@@ -675,7 +675,7 @@ func TestDispatchBindingQueryFailureIsSwallowed(t *testing.T) {
 
 func TestDispatchEmptyAndNilConfig(t *testing.T) {
 	f := newDfix(t)
-	f.e.Dispatch(WithHost(context.Background(), "h"), nil, nil)
+	f.e.Dispatch(context.Background(), "h", nil, nil)
 	f.cfg = nil
 	f.run(cap2(1, 'I', "plain", msgRow(1), ""))
 	if f.bindCall != 0 {
@@ -724,8 +724,8 @@ func TestDispatchStampsMissingTimestamp(t *testing.T) {
 func TestDispatchCacheSkippedWithoutHost(t *testing.T) {
 	f := newDfix(t, bnd2{conn: "c1", topic: "realtime:a", id: 1, table: "plain"})
 	row := cap2(1, 'I', "plain", msgRow(1), "")
-	f.e.Dispatch(context.Background(), []domain.Captured{row}, gens("plain"))
-	f.e.Dispatch(context.Background(), []domain.Captured{row}, gens("plain"))
+	f.e.Dispatch(context.Background(), "", []domain.Captured{row}, gens("plain"))
+	f.e.Dispatch(context.Background(), "", []domain.Captured{row}, gens("plain"))
 	if f.bindCall != 2 || len(f.e.disp.bindings) != 0 {
 		t.Fatalf("empty host must not use the cache: queries=%d entries=%d", f.bindCall, len(f.e.disp.bindings))
 	}
@@ -735,15 +735,15 @@ func TestDispatchCacheIsolatedPerHost(t *testing.T) {
 	f := newDfix(t, bnd2{conn: "c1", topic: "realtime:a", id: 1, table: "plain"})
 	row := cap2(1, 'I', "plain", msgRow(1), "")
 	for _, h := range []string{"a.example", "b.example", "a.example", "b.example"} {
-		f.e.Dispatch(WithHost(context.Background(), h), []domain.Captured{row}, gens("plain"))
+		f.e.Dispatch(context.Background(), h, []domain.Captured{row}, gens("plain"))
 	}
 	if f.bindCall != 2 {
 		t.Fatalf("each host loads once, queries = %d", f.bindCall)
 	}
 	f.bind = nil
-	f.e.Dispatch(WithHost(context.Background(), "a.example"), []domain.Captured{row}, gens("plain"))
+	f.e.Dispatch(context.Background(), "a.example", []domain.Captured{row}, gens("plain"))
 	f.sender.batches = nil
-	f.e.Dispatch(WithHost(context.Background(), "c.example"), []domain.Captured{row}, gens("plain"))
+	f.e.Dispatch(context.Background(), "c.example", []domain.Captured{row}, gens("plain"))
 	if len(f.sent()) != 0 || f.bindCall != 3 {
 		t.Fatal("a third host must not see another host's cached bindings")
 	}
@@ -789,9 +789,9 @@ type gateDisp struct {
 	once            sync.Once
 }
 
-func (g *gateDisp) Dispatch(ctx context.Context, rows []domain.Captured, gens []domain.Gen) {
+func (g *gateDisp) Dispatch(ctx context.Context, host string, rows []domain.Captured, gens []domain.Gen) {
 	g.once.Do(func() { close(g.started); <-g.unlock })
-	g.next.Dispatch(ctx, rows, gens)
+	g.next.Dispatch(ctx, host, rows, gens)
 }
 
 func TestAsyncCoalescingKeepsWireOrderAcrossTxs(t *testing.T) {
@@ -805,15 +805,14 @@ func TestAsyncCoalescingKeepsWireOrderAcrossTxs(t *testing.T) {
 	}
 	gate := &gateDisp{next: f.e, started: make(chan struct{}), unlock: make(chan struct{})}
 	a := NewAsyncDispatcher(gate, AsyncOptions{Workers: 1, Queue: 16, Batch: 500, Limit: f.e.MaxChangesPerTx, Timeout: time.Second, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Metrics: realtime.NewMetrics()})
-	ctx := WithHost(context.Background(), "h")
-	a.Dispatch(ctx, []domain.Captured{cap2(1, 'I', "plain", msgRow(9), "")}, gens("plain"))
+	a.Dispatch(context.Background(), "h", []domain.Captured{cap2(1, 'I', "plain", msgRow(9), "")}, gens("plain"))
 	<-gate.started
 	over := cap2(3, 'I', "messages", msgRow(3), "")
 	over.Total = 5000
 	bc := domain.Captured{Seq: 4, Kind: 'B', Schema: "realtime", Table: "messages", New: json.RawMessage(`{"id":"i1","topic":"room","event":"bc","private":false,"payload":1,"binary_payload":null}`)}
-	a.Dispatch(ctx, []domain.Captured{cap2(2, 'I', "messages", msgRow(2), "")}, gens("messages"))
-	a.Dispatch(ctx, []domain.Captured{over}, gens("messages"))
-	a.Dispatch(ctx, []domain.Captured{bc}, nil)
+	a.Dispatch(context.Background(), "h", []domain.Captured{cap2(2, 'I', "messages", msgRow(2), "")}, gens("messages"))
+	a.Dispatch(context.Background(), "h", []domain.Captured{over}, gens("messages"))
+	a.Dispatch(context.Background(), "h", []domain.Captured{bc}, nil)
 	close(gate.unlock)
 	cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

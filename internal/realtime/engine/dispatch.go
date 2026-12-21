@@ -123,10 +123,11 @@ type match struct {
 }
 
 // Dispatch fans committed changes out to subscribers; it never returns an error.
-func (e *Engine) Dispatch(ctx context.Context, rows []domain.Captured, gens []domain.Gen) {
+func (e *Engine) Dispatch(ctx context.Context, host string, rows []domain.Captured, gens []domain.Gen) {
 	if len(rows) == 0 {
 		return
 	}
+	ctx = withHost(ctx, host)
 	start := time.Now()
 	ctx, span := realtime.StartSpan(ctx, "realtime.dispatch", trace.SpanKindInternal, attribute.Int("instancez.realtime.changes", len(rows)))
 	err := e.runDispatch(ctx, rows, gens)

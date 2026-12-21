@@ -70,7 +70,7 @@ func TestPrivateJoinDeniedWhenAuthorizeFails(t *testing.T) {
 func TestAuthorizeTopicRejectsMissingRow(t *testing.T) {
 	f := newFix(t)
 	f.override(sqlAuthorize, func([]any) ([]map[string]any, error) { return nil, nil })
-	readOK, writeOK, err := f.e.AuthorizeTopic(context.Background(), Sub{SubTopic: "realtime:r"}, nil, nil)
+	readOK, writeOK, err := f.e.authorizeTopic(context.Background(), Sub{SubTopic: "realtime:r"}, nil, nil)
 	if err == nil || readOK != nil || writeOK != nil {
 		t.Fatalf("got %v %v %v, want error and no grants", readOK, writeOK, err)
 	}

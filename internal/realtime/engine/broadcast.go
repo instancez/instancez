@@ -40,6 +40,19 @@ WHERE (s.topic, s.private) IN (SELECT * FROM unnest($1::text[], $2::boolean[])) 
 // ErrInvalidTTL is a persist ttl outside 1..259200 seconds or not an integer.
 var ErrInvalidTTL = errors.New("persist ttl must be a positive integer of seconds from 1 to 259200")
 
+// ParsePersistTTL maps persist and an optional ttl to seconds; persist without ttl is the 72 h maximum.
+func ParsePersistTTL(persist bool, ttl *int) (int, error) {
+	switch {
+	case !persist:
+		return 0, nil
+	case ttl == nil:
+		return maxPersistTTL, nil
+	case *ttl < 1 || *ttl > maxPersistTTL:
+		return 0, ErrInvalidTTL
+	}
+	return *ttl, nil
+}
+
 // ParsePersist reads meta.persist: true, {} and {ttl:null} mean the 72 h maximum.
 func ParsePersist(meta json.RawMessage) (ttl int, set bool, err error) {
 	if m := bytes.TrimSpace(meta); len(m) == 0 || string(m) == "null" {
@@ -57,7 +70,8 @@ func ParsePersist(meta json.RawMessage) (ttl int, set bool, err error) {
 	case "false", "null":
 		return 0, false, nil
 	case "true":
-		return maxPersistTTL, true, nil
+		ttl, err = ParsePersistTTL(true, nil)
+		return ttl, true, err
 	}
 	var opts map[string]json.RawMessage
 	if json.Unmarshal(raw, &opts) != nil || opts == nil {
@@ -65,13 +79,15 @@ func ParsePersist(meta json.RawMessage) (ttl int, set bool, err error) {
 	}
 	t := string(opts["ttl"])
 	if t == "" || t == "null" {
-		return maxPersistTTL, true, nil
+		ttl, err = ParsePersistTTL(true, nil)
+		return ttl, true, err
 	}
 	n, convErr := strconv.Atoi(t)
-	if convErr != nil || n < 1 || n > maxPersistTTL {
+	if convErr != nil {
 		return 0, true, ErrInvalidTTL
 	}
-	return n, true, nil
+	ttl, err = ParsePersistTTL(true, &n)
+	return ttl, true, err
 }
 
 type message struct {
@@ -257,11 +273,11 @@ type Send struct {
 	TTL     int
 }
 
-// SendResult is the per-message outcome of BroadcastMany.
+// SendResult is the per-message outcome of broadcastMany.
 type SendResult struct{ ID, AckErr string }
 
-// BroadcastMany sends REST messages with one recipients query and one fan-out for the whole batch.
-func (e *Engine) BroadcastMany(ctx context.Context, sends []Send) ([]SendResult, error) {
+// broadcastMany sends REST messages with one recipients query and one fan-out for the whole batch.
+func (e *Engine) broadcastMany(ctx context.Context, sends []Send) ([]SendResult, error) {
 	res := make([]SendResult, len(sends))
 	var msgs []message
 	for i, s := range sends {

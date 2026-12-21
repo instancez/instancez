@@ -79,9 +79,9 @@ func TestNoSecretSenderCountsUnauthorizedOnce(t *testing.T) {
 	rd := NewRealtime(settingsOf(t, nil), domain.RequestDB{}, nil, buildCfg, nil)
 	t.Cleanup(func() { rd.closeDispatch(context.Background()) })
 	before := sendErrors("unauthorized")
-	_, err := rd.Engine.Route(engine.WithHost(context.Background(), "app.test"), "", []engine.RoutedMsg{{
+	_, err := rd.Engine.Route(context.Background(), "", []engine.RoutedMsg{{
 		Event: "broadcast", Data: []byte(`{}`),
-		To: []engine.Target{{Recipient: realtime.Recipient{Conn: "c", Topic: "realtime:r", JoinRef: "1"}, GatewayID: "other", URL: "http://other:1/realtime/v1/_send"}},
+		To: []engine.Target{{Recipient: realtime.Recipient{Conn: "c", Topic: "realtime:r", JoinRef: "1"}, GatewayID: "other", URL: "http://other:1/realtime/v1/_send", Host: "app.test"}},
 	}})
 	require.NoError(t, err)
 	require.Equal(t, before+1, sendErrors("unauthorized"))

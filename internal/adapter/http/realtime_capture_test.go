@@ -32,9 +32,11 @@ type spyDispatcher struct {
 	log   *[]string
 	panic bool
 	n     int
+	host  string
 }
 
-func (s *spyDispatcher) Dispatch(context.Context, []domain.Captured, []domain.Gen) {
+func (s *spyDispatcher) Dispatch(_ context.Context, host string, _ []domain.Captured, _ []domain.Gen) {
+	s.host = host
 	*s.log = append(*s.log, "dispatch")
 	s.n++
 	if s.panic {
@@ -221,9 +223,24 @@ type writtenCheckDispatcher struct {
 	t   *testing.T
 }
 
-func (d *writtenCheckDispatcher) Dispatch(context.Context, []domain.Captured, []domain.Gen) {
+func (d *writtenCheckDispatcher) Dispatch(context.Context, string, []domain.Captured, []domain.Gen) {
 	if d.c.Writer.Written() {
 		d.t.Error("response already written before dispatch finished")
 	}
 	*d.log = append(*d.log, "dispatch")
+}
+
+func TestAfterCommitPassesHost(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var log []string
+	spy := &spyDispatcher{log: &log}
+	rd := &RealtimeDeps{Enabled: true, DispatchTimeout: time.Second, Dispatcher: spy}
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+	c.Request.Host = "A.example.com:443"
+	c.Set(realtimeDepsKey, rd)
+	afterCommit(c, []domain.Captured{{Seq: 1, Kind: 'I'}}, nil)
+	if spy.host != "a.example.com" {
+		t.Fatalf("host = %q", spy.host)
+	}
 }

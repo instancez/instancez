@@ -13,7 +13,6 @@ import (
 
 	"github.com/instancez/instancez/internal/domain"
 	"github.com/instancez/instancez/internal/realtime"
-	"github.com/instancez/instancez/internal/realtime/engine"
 )
 
 const realtimeDepsKey = "realtime_deps"
@@ -99,16 +98,14 @@ func afterCommit(c *gin.Context, rows []domain.Captured, gens []domain.Gen) {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), rd.DispatchTimeout)
 	defer cancel()
-	if host, err := realtime.NormalizeServeHost(c.Request.Host); err == nil {
-		ctx = engine.WithHost(ctx, host)
-	}
+	host, _ := realtime.NormalizeServeHost(c.Request.Host)
 	defer func() {
 		if r := recover(); r != nil {
 			slog.Error("realtime dispatch panic", "panic", r)
 		}
 	}()
 	if len(rows) > 0 && rd.Dispatcher != nil {
-		rd.Dispatcher.Dispatch(ctx, rows, gens)
+		rd.Dispatcher.Dispatch(ctx, host, rows, gens)
 	}
 	if rd.async == nil || len(rows) == 0 {
 		rd.maybeSweep(ctx)

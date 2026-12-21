@@ -20,7 +20,7 @@ func BenchmarkWriteWithDispatch(b *testing.B) {
 		start := time.Now()
 		rows, gens := d.write(ins1("plain", i+1, userA))
 		mid := time.Now()
-		eng.Dispatch(context.Background(), rows, gens)
+		eng.Dispatch(context.Background(), "", rows, gens)
 		disp = append(disp, time.Since(mid))
 		lat = append(lat, time.Since(start))
 		d.reset()
@@ -39,10 +39,10 @@ func BenchmarkRLSBatch1kIdentities(b *testing.B) {
 		d.join(eng, fmt.Sprintf("c%d", i), d.tokenFor(u), testPK, tbl("msgs", nil))
 	}
 	rows, gens := d.write(ins1("msgs", 1, "00000000-0000-0000-0000-000000000001"))
-	eng.Dispatch(context.Background(), rows, gens)
+	eng.Dispatch(context.Background(), "", rows, gens)
 	b.ResetTimer()
 	for b.Loop() {
 		d.reset()
-		eng.Dispatch(context.Background(), rows, gens)
+		eng.Dispatch(context.Background(), "", rows, gens)
 	}
 }

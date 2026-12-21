@@ -20,6 +20,7 @@ type asyncRec struct {
 	mu      sync.Mutex
 	seen    map[string][]int64
 	calls   [][]int64
+	hosts   []string
 	total   int
 	block   chan struct{}
 	started chan struct{}
@@ -28,7 +29,7 @@ type asyncRec struct {
 
 func newAsyncRec() *asyncRec { return &asyncRec{seen: map[string][]int64{}} }
 
-func (r *asyncRec) Dispatch(_ context.Context, rows []domain.Captured, _ []domain.Gen) {
+func (r *asyncRec) Dispatch(_ context.Context, host string, rows []domain.Captured, _ []domain.Gen) {
 	if r.started != nil {
 		select {
 		case r.started <- struct{}{}:
@@ -51,6 +52,7 @@ func (r *asyncRec) Dispatch(_ context.Context, rows []domain.Captured, _ []domai
 		r.total++
 	}
 	r.calls = append(r.calls, call)
+	r.hosts = append(r.hosts, host)
 }
 
 func (r *asyncRec) count() int {
@@ -103,7 +105,7 @@ func TestAsyncDispatchKeepsTableOrder(t *testing.T) {
 		if i%2 == 0 {
 			tbl = "b"
 		}
-		a.Dispatch(context.Background(), asyncRow(tbl, i), nil)
+		a.Dispatch(context.Background(), "", asyncRow(tbl, i), nil)
 	}
 	closeOK(t, a)
 	for tbl, seqs := range r.seen {
@@ -126,13 +128,13 @@ func TestAsyncDispatchFullBlocksThenDrops(t *testing.T) {
 	var release sync.Once
 	unblock := func() { release.Do(func() { close(r.block) }) }
 	t.Cleanup(unblock)
-	a.Dispatch(context.Background(), asyncRow("a", 1), nil)
+	a.Dispatch(context.Background(), "", asyncRow("a", 1), nil)
 	<-r.started
-	a.Dispatch(context.Background(), asyncRow("a", 2), nil)
+	a.Dispatch(context.Background(), "", asyncRow("a", 2), nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	done := make(chan struct{})
-	go func() { a.Dispatch(ctx, asyncRow("a", 3), nil); close(done) }()
+	go func() { a.Dispatch(ctx, "", asyncRow("a", 3), nil); close(done) }()
 	select {
 	case <-done:
 	case <-time.After(10 * time.Second):
@@ -156,9 +158,9 @@ func TestAsyncDispatchQueuedGauge(t *testing.T) {
 	r.block = make(chan struct{})
 	r.started = make(chan struct{}, 1)
 	a, m := newAsync(t, r, nil, 1, 4, time.Second)
-	a.Dispatch(context.Background(), asyncRow("a", 1), nil)
+	a.Dispatch(context.Background(), "", asyncRow("a", 1), nil)
 	<-r.started
-	a.Dispatch(context.Background(), asyncRow("a", 2), nil)
+	a.Dispatch(context.Background(), "", asyncRow("a", 2), nil)
 	if !strings.Contains(metricsText(m), "instancez_realtime_dispatch_queued 1") {
 		t.Fatalf("want queued 1:\n%s", metricsText(m))
 	}
@@ -173,7 +175,7 @@ func TestAsyncDispatchCloseDrains(t *testing.T) {
 	r := newAsyncRec()
 	a, _ := newAsync(t, r, nil, 4, 4096, time.Second)
 	for i := int64(1); i <= 100; i++ {
-		a.Dispatch(context.Background(), asyncRow(fmt.Sprintf("t%d", i%7), i), nil)
+		a.Dispatch(context.Background(), "", asyncRow(fmt.Sprintf("t%d", i%7), i), nil)
 	}
 	closeOK(t, a)
 	if r.count() != 100 {
@@ -185,7 +187,7 @@ func TestAsyncDispatchCloseDeadline(t *testing.T) {
 	r := newAsyncRec()
 	r.block = make(chan struct{})
 	a, _ := newAsync(t, r, nil, 1, 4, time.Second)
-	a.Dispatch(context.Background(), asyncRow("a", 1), nil)
+	a.Dispatch(context.Background(), "", asyncRow("a", 1), nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	if err := a.Close(ctx); !errors.Is(err, context.DeadlineExceeded) {
@@ -204,7 +206,7 @@ func TestAsyncDispatchAfterCloseDispatchesInline(t *testing.T) {
 	r := newAsyncRec()
 	a, _ := newAsync(t, r, nil, 2, 4, time.Second)
 	closeOK(t, a)
-	a.Dispatch(context.Background(), asyncRow("a", 1), nil)
+	a.Dispatch(context.Background(), "", asyncRow("a", 1), nil)
 	if r.count() != 1 {
 		t.Fatal("not delivered inline")
 	}
@@ -219,7 +221,7 @@ func TestAsyncDispatchRacesClose(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for i := range 50 {
-				a.Dispatch(context.Background(), asyncRow("a", int64(g*100+i+1)), nil)
+				a.Dispatch(context.Background(), "", asyncRow("a", int64(g*100+i+1)), nil)
 			}
 		}()
 	}
@@ -235,8 +237,8 @@ func TestAsyncDispatchEmptyRows(t *testing.T) {
 	r := newAsyncRec()
 	calls := 0
 	a, _ := newAsync(t, r, func(context.Context) { calls++ }, 1, 1, time.Second)
-	a.Dispatch(context.Background(), nil, nil)
-	a.Dispatch(context.Background(), []domain.Captured{}, nil)
+	a.Dispatch(context.Background(), "", nil, nil)
+	a.Dispatch(context.Background(), "", []domain.Captured{}, nil)
 	closeOK(t, a)
 	if r.count() != 0 || calls != 0 {
 		t.Fatalf("delivered=%d after=%d", r.count(), calls)
@@ -247,7 +249,7 @@ func TestAsyncDispatchQueueSmallerThanWorkers(t *testing.T) {
 	r := newAsyncRec()
 	a, _ := newAsync(t, r, nil, 4, 1, time.Second)
 	for i := int64(1); i <= 20; i++ {
-		a.Dispatch(context.Background(), asyncRow(fmt.Sprintf("t%d", i), i), nil)
+		a.Dispatch(context.Background(), "", asyncRow(fmt.Sprintf("t%d", i), i), nil)
 	}
 	closeOK(t, a)
 	if r.count() != 20 {
@@ -261,10 +263,10 @@ func TestAsyncDispatchRecoversPanic(t *testing.T) {
 	r.block = make(chan struct{})
 	r.started = make(chan struct{}, 1)
 	a, _ := newAsync(t, r, nil, 1, 8, time.Second)
-	a.Dispatch(context.Background(), asyncRow("a", 1), nil)
+	a.Dispatch(context.Background(), "", asyncRow("a", 1), nil)
 	<-r.started
 	for i := int64(2); i <= 5; i++ {
-		a.Dispatch(context.Background(), asyncRow("a", i), nil)
+		a.Dispatch(context.Background(), "", asyncRow("a", i), nil)
 	}
 	close(r.block)
 	closeOK(t, a)
@@ -277,8 +279,8 @@ func TestAsyncDispatchPanicInSingleJobIsContained(t *testing.T) {
 	r := newAsyncRec()
 	r.panicOn = 1
 	a, _ := newAsyncBatch(t, r, nil, 1, 4, 1, time.Second)
-	a.Dispatch(context.Background(), asyncRow("a", 1), nil)
-	a.Dispatch(context.Background(), asyncRow("a", 2), nil)
+	a.Dispatch(context.Background(), "", asyncRow("a", 1), nil)
+	a.Dispatch(context.Background(), "", asyncRow("a", 2), nil)
 	closeOK(t, a)
 	if got := r.seen["public.a"]; len(got) != 1 || got[0] != 2 {
 		t.Fatalf("delivered %v", got)
@@ -292,7 +294,7 @@ func TestAsyncDispatchBoundariesRunAlone(t *testing.T) {
 	bc := []domain.Captured{{Kind: 'B', Seq: 5, Table: "a", New: []byte(`{"topic":"x"}`)}}
 	marker := []domain.Captured{{Kind: 'X', Seq: 7, Table: "a", Total: 1001}}
 	for _, rows := range [][]domain.Captured{asyncRow("a", 2), asyncRow("a", 3), over, bc, asyncRow("a", 6), marker, asyncRow("a", 8)} {
-		a.Dispatch(context.Background(), rows, nil)
+		a.Dispatch(context.Background(), "", rows, nil)
 	}
 	close(r.block)
 	closeOK(t, a)
@@ -309,7 +311,7 @@ func TestAsyncDispatchRunsAfterHook(t *testing.T) {
 	calls := 0
 	a, _ := newAsyncBatch(t, newAsyncRec(), func(context.Context) { mu.Lock(); calls++; mu.Unlock() }, 2, 8, 1, time.Second)
 	for i := int64(1); i <= 5; i++ {
-		a.Dispatch(context.Background(), asyncRow("a", i), nil)
+		a.Dispatch(context.Background(), "", asyncRow("a", i), nil)
 	}
 	closeOK(t, a)
 	if calls != 5 {
@@ -321,7 +323,7 @@ func TestAsyncDispatchJobOutlivesCallerCancel(t *testing.T) {
 	r := newAsyncRec()
 	a, _ := newAsync(t, r, nil, 1, 4, time.Second)
 	ctx, cancel := context.WithCancel(context.Background())
-	a.Dispatch(ctx, asyncRow("a", 1), nil)
+	a.Dispatch(ctx, "", asyncRow("a", 1), nil)
 	cancel()
 	closeOK(t, a)
 	if r.count() != 1 {
@@ -373,7 +375,7 @@ func TestAsyncDispatchSameFirstTableKeepsOrder(t *testing.T) {
 	a, _ := newAsync(t, r, nil, 4, 4096, time.Second)
 	for i := int64(1); i <= 100; i++ {
 		rows := []domain.Captured{asyncRow("a", i)[0], asyncRow(fmt.Sprintf("x%d", i%5), i)[0]}
-		a.Dispatch(context.Background(), rows, nil)
+		a.Dispatch(context.Background(), "", rows, nil)
 	}
 	closeOK(t, a)
 	got := r.seen["public.a"]
@@ -391,12 +393,12 @@ func TestCloseReleasesBlockedEnqueuerAndHonoursCtx(t *testing.T) {
 	m := realtime.NewMetrics()
 	a := NewAsyncDispatcher(blockingDispatcher{block, inline, calls}, AsyncOptions{Workers: 1, Queue: 1, Batch: 500, Timeout: time.Second, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Metrics: m})
 	row := []domain.Captured{{Seq: 1, Kind: 'I', Table: "t"}}
-	a.Dispatch(context.Background(), row, nil)
+	a.Dispatch(context.Background(), "", row, nil)
 	for calls.Load() == 0 {
 		time.Sleep(time.Millisecond)
 	}
-	a.Dispatch(context.Background(), row, nil)
-	go func() { a.Dispatch(context.Background(), row, nil) }()
+	a.Dispatch(context.Background(), "", row, nil)
+	go func() { a.Dispatch(context.Background(), "", row, nil) }()
 	deadline := time.Now().Add(5 * time.Second)
 	for !strings.Contains(metricsText(m), "instancez_realtime_dispatch_queued 2") {
 		if time.Now().After(deadline) {
@@ -423,7 +425,7 @@ type blockingDispatcher struct {
 	calls         *atomic.Int32
 }
 
-func (b blockingDispatcher) Dispatch(context.Context, []domain.Captured, []domain.Gen) {
+func (b blockingDispatcher) Dispatch(context.Context, string, []domain.Captured, []domain.Gen) {
 	if b.calls.Add(1) == 2 {
 		close(b.inline)
 	}
@@ -436,7 +438,7 @@ func blockedAsync(t *testing.T, after func(context.Context), batch int) (*AsyncD
 	r.block = make(chan struct{})
 	r.started = make(chan struct{}, 1)
 	a, m := newAsyncBatch(t, r, after, 1, 64, batch, time.Second)
-	a.Dispatch(context.Background(), asyncRow("a", 1), nil)
+	a.Dispatch(context.Background(), "", asyncRow("a", 1), nil)
 	<-r.started
 	return a, r, m
 }
@@ -444,7 +446,7 @@ func blockedAsync(t *testing.T, after func(context.Context), batch int) (*AsyncD
 func TestAsyncDispatchCoalescesQueuedJobsInOrder(t *testing.T) {
 	a, r, m := blockedAsync(t, nil, 500)
 	for i := int64(2); i <= 10; i++ {
-		a.Dispatch(context.Background(), asyncRow("a", i), nil)
+		a.Dispatch(context.Background(), "", asyncRow("a", i), nil)
 	}
 	close(r.block)
 	closeOK(t, a)
@@ -459,7 +461,7 @@ func TestAsyncDispatchCoalescesQueuedJobsInOrder(t *testing.T) {
 func TestAsyncDispatchBatchCapSplits(t *testing.T) {
 	a, r, m := blockedAsync(t, nil, 3)
 	for i := int64(2); i <= 9; i++ {
-		a.Dispatch(context.Background(), asyncRow("a", i), nil)
+		a.Dispatch(context.Background(), "", asyncRow("a", i), nil)
 	}
 	close(r.block)
 	closeOK(t, a)
@@ -475,8 +477,8 @@ func TestAsyncDispatchBatchCapSplits(t *testing.T) {
 func TestAsyncDispatchOversizedJobIsNotSplit(t *testing.T) {
 	a, r, _ := blockedAsync(t, nil, 2)
 	big := []domain.Captured{asyncRow("a", 2)[0], asyncRow("a", 3)[0], asyncRow("a", 4)[0]}
-	a.Dispatch(context.Background(), big, nil)
-	a.Dispatch(context.Background(), asyncRow("a", 5), nil)
+	a.Dispatch(context.Background(), "", big, nil)
+	a.Dispatch(context.Background(), "", asyncRow("a", 5), nil)
 	close(r.block)
 	closeOK(t, a)
 	if fmt.Sprint(r.calls) != "[[1] [2 3 4] [5]]" {
@@ -488,7 +490,7 @@ func TestAsyncDispatchBatchesKeepPerTableOrder(t *testing.T) {
 	r := newAsyncRec()
 	a, _ := newAsyncBatch(t, r, nil, 4, 4096, 7, time.Second)
 	for i := int64(1); i <= 500; i++ {
-		a.Dispatch(context.Background(), asyncRow(fmt.Sprintf("t%d", i%3), i), nil)
+		a.Dispatch(context.Background(), "", asyncRow(fmt.Sprintf("t%d", i%3), i), nil)
 	}
 	closeOK(t, a)
 	for tbl, seqs := range r.seen {
@@ -512,7 +514,7 @@ func TestAsyncDispatchAfterHookRunsOncePerBatch(t *testing.T) {
 	var calls atomic.Int32
 	a, r, _ := blockedAsync(t, func(context.Context) { calls.Add(1) }, 500)
 	for i := int64(2); i <= 6; i++ {
-		a.Dispatch(context.Background(), asyncRow("a", i), nil)
+		a.Dispatch(context.Background(), "", asyncRow("a", i), nil)
 	}
 	close(r.block)
 	closeOK(t, a)
@@ -554,5 +556,24 @@ func TestNewAsyncDispatcherOptions(t *testing.T) {
 	}
 	if a.after != nil || a.logger == nil || a.metrics == nil {
 		t.Fatal("nil After must stay nil and logger and metrics default")
+	}
+}
+
+func TestCoalesceKeepsHostsApart(t *testing.T) {
+	r := newAsyncRec()
+	r.block = make(chan struct{})
+	r.started = make(chan struct{}, 1)
+	a, _ := newAsync(t, r, nil, 1, 16, time.Second)
+	a.Dispatch(context.Background(), "h0", asyncRow("a", 0), nil)
+	<-r.started
+	a.Dispatch(context.Background(), "h1", asyncRow("a", 1), nil)
+	a.Dispatch(context.Background(), "h1", asyncRow("a", 2), nil)
+	a.Dispatch(context.Background(), "h2", asyncRow("a", 3), nil)
+	close(r.block)
+	closeOK(t, a)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if got := fmt.Sprint(r.hosts, r.calls); got != "[h0 h1 h2] [[0] [1 2] [3]]" {
+		t.Fatalf("hosts/calls = %s", got)
 	}
 }

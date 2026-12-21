@@ -16,16 +16,15 @@ func benchDispatch(b *testing.B, table string, n, identities int) {
 	}
 	f := newDfix(b, bs...)
 	row := cap2(1, 'I', table, msgRow(1), "")
-	ctx := WithHost(context.Background(), "h")
 	gs := gens(table)
-	f.e.Dispatch(ctx, []domain.Captured{row}, gs)
+	f.e.Dispatch(context.Background(), "h", []domain.Captured{row}, gs)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
 		f.sender.mu.Lock()
 		f.sender.batches = nil
 		f.sender.mu.Unlock()
-		f.e.Dispatch(ctx, []domain.Captured{row}, gs)
+		f.e.Dispatch(context.Background(), "h", []domain.Captured{row}, gs)
 	}
 }
 
@@ -42,7 +41,6 @@ func BenchmarkDispatch10kColdBindings(b *testing.B) {
 	}
 	f := newDfix(b, bs...)
 	row := cap2(1, 'I', "plain", msgRow(1), "")
-	ctx := context.Background()
 	b.ReportAllocs()
 	for b.Loop() {
 		f.e.disp.mu.Lock()
@@ -51,6 +49,6 @@ func BenchmarkDispatch10kColdBindings(b *testing.B) {
 		f.sender.mu.Lock()
 		f.sender.batches = nil
 		f.sender.mu.Unlock()
-		f.e.Dispatch(WithHost(ctx, "h"), []domain.Captured{row}, gens("plain"))
+		f.e.Dispatch(context.Background(), "h", []domain.Captured{row}, gens("plain"))
 	}
 }

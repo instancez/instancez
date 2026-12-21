@@ -1074,7 +1074,7 @@ func TestWithTopicLockDedupesAndIgnoresHost(t *testing.T) {
 		}
 		return nil, nil
 	}
-	ctx := WithHost(context.Background(), "a.example.com")
+	ctx := withHost(context.Background(), "a.example.com")
 	err := f.e.WithTopicLock(ctx, []TopicKey{{"t2", true}, {"t1", false}, {"t2", true}}, func(domain.Tx) error { return nil })
 	if err != nil || len(keys) != 2 || !strings.HasPrefix(keys[0], "false:") || keys[0] > keys[1] {
 		t.Fatalf("keys %q err %v", keys, err)
@@ -1302,7 +1302,7 @@ func TestBroadcastFrameReachesBroadcast(t *testing.T) {
 
 func TestRouteSplitsCallerShare(t *testing.T) {
 	f := newFix(t)
-	ctx := WithHost(context.Background(), "h.example.com")
+	ctx := withHost(context.Background(), "h.example.com")
 	msgs := []RoutedMsg{{
 		Event: "broadcast", Data: json.RawMessage(`{"event":"e"}`),
 		To: []Target{
@@ -1362,7 +1362,7 @@ func TestRouteUnknownConnIsDroppedBeforeRouteReturns(t *testing.T) {
 	f.connTopics = []map[string]any{{"conn_id": "ghost1", "topic": "realtime:r", "private": false}, {"conn_id": "ghost2", "topic": "realtime:r", "private": false}}
 	f.deleted = []map[string]any{{"conn_id": "ghost1", "topic": "realtime:r", "private": false, "join_ref": "1"}}
 	msgs := []RoutedMsg{{Event: "x", To: []Target{{Recipient: realtime.Recipient{Conn: "ghost1"}, GatewayID: "gw2", URL: "http://gw2"}}}}
-	if _, err := f.e.Route(WithHost(context.Background(), "h"), "gw1", msgs); err != nil {
+	if _, err := f.e.Route(withHost(context.Background(), "h"), "gw1", msgs); err != nil {
 		t.Fatal(err)
 	}
 	if f.db.ran(sqlDeleteSubs) != 1 {
@@ -1428,7 +1428,7 @@ func TestRouteGroupsByTargetHost(t *testing.T) {
 		to("own", "gw1", "w.example.com"), to("sib", "gw1", "a.example.com"),
 		to("p", "gw2", "a.example.com"), to("q", "gw2", "b.example.com"), to("legacy", "gw2", ""),
 	}}}
-	mine, err := f.e.Route(WithHost(context.Background(), "w.example.com"), "gw1", msgs)
+	mine, err := f.e.Route(withHost(context.Background(), "w.example.com"), "gw1", msgs)
 	if err != nil || len(mine) != 1 || len(mine[0].To) != 1 || mine[0].To[0].Conn != "own" {
 		t.Fatalf("caller share must hold only its own host: %+v %v", mine, err)
 	}
@@ -1456,7 +1456,7 @@ func TestSendFanoutReachesEveryHostOfAGateway(t *testing.T) {
 		{ID: "gw1", URL: "http://gw1", Hosts: []string{"a.example.com", "b.example.com"}},
 		{ID: "gw2", URL: "http://gw2", Hosts: []string{"a.example.com", "b.example.com"}},
 	}}
-	f.e.sendFanout(WithHost(context.Background(), "a.example.com"), "gw1", []fanoutChange{ch})
+	f.e.sendFanout(withHost(context.Background(), "a.example.com"), "gw1", []fanoutChange{ch})
 	var got []string
 	for url, bs := range f.sender.batches {
 		for _, b := range bs {
@@ -1481,7 +1481,7 @@ func TestDeliverFromKeepsBinaryFlag(t *testing.T) {
 	}
 	out := realtime.Outbound{Event: "broadcast", Data: json.RawMessage(`{}`), BinaryB64: "AQI=", Binary: true,
 		To: []realtime.Recipient{{Conn: "c2", Topic: "realtime:r", JoinRef: "1"}}}
-	f.e.deliverFrom(WithHost(context.Background(), "h.example.com"), "gw1", []realtime.Outbound{out})
+	f.e.deliverFrom(withHost(context.Background(), "h.example.com"), "gw1", []realtime.Outbound{out})
 	b := f.sender.batches["http://gw2"]
 	if len(b) != 1 || len(b[0].Messages) != 1 || !b[0].Messages[0].Binary || b[0].Messages[0].BinaryB64 != "AQI=" {
 		t.Fatalf("binary flag lost: %+v", b)

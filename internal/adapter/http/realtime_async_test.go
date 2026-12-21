@@ -25,7 +25,7 @@ type slowDispatcher struct {
 	entered atomic.Int32
 }
 
-func (s *slowDispatcher) Dispatch(ctx context.Context, _ []domain.Captured, _ []domain.Gen) {
+func (s *slowDispatcher) Dispatch(ctx context.Context, _ string, _ []domain.Captured, _ []domain.Gen) {
 	s.entered.Add(1)
 	if dl, ok := ctx.Deadline(); ok {
 		s.budget.Store(int64(time.Until(dl)))
@@ -109,7 +109,7 @@ func TestServerShutdownDrainsDispatchQueue(t *testing.T) {
 	rd.Dispatcher = rd.async
 	srv := &Server{realtime: rd}
 	for i := range 5 {
-		rd.Dispatcher.Dispatch(context.Background(), []domain.Captured{{Seq: int64(i), Kind: 'I', Table: "t"}}, nil)
+		rd.Dispatcher.Dispatch(context.Background(), "", []domain.Captured{{Seq: int64(i), Kind: 'I', Table: "t"}}, nil)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -157,7 +157,7 @@ func TestShutdownDrainsQueueBeforeHub(t *testing.T) {
 	var deliveredAtHubDrain int32 = -1
 	rd.onHubDrain = func() { deliveredAtHubDrain = slow.deliver.Load() }
 	for i := range 4 {
-		rd.Dispatcher.Dispatch(context.Background(), []domain.Captured{{Seq: int64(i), Kind: 'I', Table: "t"}}, nil)
+		rd.Dispatcher.Dispatch(context.Background(), "", []domain.Captured{{Seq: int64(i), Kind: 'I', Table: "t"}}, nil)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -195,7 +195,7 @@ func TestShutdownWithStuckQueueLeavesHTTPBudget(t *testing.T) {
 	rd.async, m = newTestAsyncMetrics(slow, nil, 1, 1)
 	rd.Dispatcher = rd.async
 	row := []domain.Captured{{Seq: 1, Kind: 'I', Table: "t"}}
-	rd.Dispatcher.Dispatch(context.Background(), row, nil)
+	rd.Dispatcher.Dispatch(context.Background(), "", row, nil)
 	deadline := time.Now().Add(5 * time.Second)
 	for slow.entered.Load() == 0 {
 		if time.Now().After(deadline) {
@@ -203,8 +203,8 @@ func TestShutdownWithStuckQueueLeavesHTTPBudget(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	rd.Dispatcher.Dispatch(context.Background(), row, nil)
-	go rd.Dispatcher.Dispatch(context.Background(), row, nil) // blocks on the full shard
+	rd.Dispatcher.Dispatch(context.Background(), "", row, nil)
+	go rd.Dispatcher.Dispatch(context.Background(), "", row, nil) // blocks on the full shard
 	for {
 		var sb strings.Builder
 		m.WriteProm(&sb)

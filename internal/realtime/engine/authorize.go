@@ -13,8 +13,8 @@ import (
 	"github.com/instancez/instancez/internal/realtime"
 )
 
-// AuthorizeTopic runs realtime.authorize as the session's own role and rolls the probes back.
-func (e *Engine) AuthorizeTopic(ctx context.Context, s Sub, read, write []string) (readOK, writeOK []bool, err error) {
+// authorizeTopic runs realtime.authorize as the session's own role and rolls the probes back.
+func (e *Engine) authorizeTopic(ctx context.Context, s Sub, read, write []string) (readOK, writeOK []bool, err error) {
 	if read == nil {
 		read = []string{}
 	}
@@ -90,7 +90,7 @@ func (e *Engine) authorizeChannel(ctx context.Context, s Sub, presenceEnabled bo
 	if presenceEnabled {
 		read = append(read, "presence")
 	}
-	r, w, err := e.AuthorizeTopic(ctx, s, read, []string{"broadcast", "presence", "persistence"})
+	r, w, err := e.authorizeTopic(ctx, s, read, []string{"broadcast", "presence", "persistence"})
 	if err != nil {
 		return channelCaps{}, err
 	}

@@ -430,7 +430,7 @@ func TestRouteSendsOthersViaSender(t *testing.T) {
 		{Recipient: realtime.Recipient{Conn: "mine", Topic: "realtime:r", JoinRef: "1"}, GatewayID: "gw1", URL: "http://gw1"},
 		{Recipient: realtime.Recipient{Conn: "ghost", Topic: "realtime:r", JoinRef: "1"}, GatewayID: "gw2", URL: "http://gw2"},
 	}
-	mine, err := eng.Route(WithHost(context.Background(), "h"), "gw1", []RoutedMsg{{Event: "broadcast", Data: []byte(`{"event":"e"}`), To: to}})
+	mine, err := eng.Route(withHost(context.Background(), "h"), "gw1", []RoutedMsg{{Event: "broadcast", Data: []byte(`{"event":"e"}`), To: to}})
 	if err != nil || len(mine) != 1 || mine[0].To[0].Conn != "mine" {
 		t.Fatalf("mine=%v err=%v", mine, err)
 	}
@@ -484,18 +484,18 @@ func TestAuthorizeTopicRunsAsUserAndRollsBack(t *testing.T) {
 	eng := env.engine("gw1", nil)
 	anon := Sub{SubTopic: "r", Session: domain.Session{Role: "anon"}}
 	user := Sub{SubTopic: "r", Session: domain.Session{Role: "authenticated", UserID: testUA, IsAuthenticated: true}}
-	r, w, err := eng.AuthorizeTopic(context.Background(), anon, []string{"broadcast"}, []string{"broadcast"})
+	r, w, err := eng.authorizeTopic(context.Background(), anon, []string{"broadcast"}, []string{"broadcast"})
 	if err != nil || r[0] || w[0] {
 		t.Fatalf("anon: %v %v %v", r, w, err)
 	}
-	r, w, err = eng.AuthorizeTopic(context.Background(), user, []string{"broadcast", "presence"}, []string{"broadcast", "presence", "persistence"})
+	r, w, err = eng.authorizeTopic(context.Background(), user, []string{"broadcast", "presence"}, []string{"broadcast", "presence", "persistence"})
 	if err != nil || !r[0] || !r[1] || !w[0] || !w[1] || w[2] {
 		t.Fatalf("user: %v %v %v", r, w, err)
 	}
 	if n := env.count(`SELECT count(*) AS n FROM realtime.messages`); n != 0 {
 		t.Fatalf("%d probe rows leaked", n)
 	}
-	if r, w, err := eng.AuthorizeTopic(context.Background(), user, nil, nil); err != nil || len(r) != 0 || len(w) != 0 {
+	if r, w, err := eng.authorizeTopic(context.Background(), user, nil, nil); err != nil || len(r) != 0 || len(w) != 0 {
 		t.Fatalf("empty lists: %v %v %v", r, w, err)
 	}
 }

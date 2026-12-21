@@ -32,7 +32,7 @@ func TestAuthorizeSpanAttributes(t *testing.T) {
 		read, write string
 	}{{user, "true", "true"}, {anon, "false", "false"}} {
 		from := len(r.Ended())
-		if _, _, err := eng.AuthorizeTopic(context.Background(), c.sub, []string{"broadcast"}, []string{"broadcast"}); err != nil {
+		if _, _, err := eng.authorizeTopic(context.Background(), c.sub, []string{"broadcast"}, []string{"broadcast"}); err != nil {
 			t.Fatal(err)
 		}
 		a, kind, ok := spanSince(r, from, "realtime.authorize")

@@ -149,7 +149,7 @@ func recipients(b realtime.Batch) int {
 // dropUnknown deletes the rows of conns a gateway no longer holds, in one tx, within dropBudget.
 // No caller gateway is passed so its peers on that gateway get the leave over /send.
 func (e *Engine) dropUnknown(ctx context.Context, host string, conns []string) {
-	ctx = context.WithoutCancel(WithHost(ctx, host))
+	ctx = context.WithoutCancel(withHost(ctx, host))
 	if err := e.dropConns(ctx, conns); err != nil {
 		e.d.Logger.Warn("drop unknown conns failed", "host", host, "conns", len(conns), "err", err)
 	}

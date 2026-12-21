@@ -98,12 +98,10 @@ func validName(s string) bool {
 	return len(s) >= 1 && len(s) <= restMaxName && utf8.ValidString(s)
 }
 
-// begin authenticates the caller and returns a request context scoped to the host.
-func (h *restBroadcast) begin(c *gin.Context) (context.Context, domain.Session, *time.Time, bool) {
+// begin authenticates the caller and returns the normalized request host.
+func (h *restBroadcast) begin(c *gin.Context) (context.Context, string, domain.Session, *time.Time, bool) {
 	ctx := c.Request.Context()
-	if host, err := realtime.NormalizeServeHost(c.Request.Host); err == nil {
-		ctx = engine.WithHost(ctx, host)
-	}
+	host, _ := realtime.NormalizeServeHost(c.Request.Host)
 	bearer := ""
 	if v, ok := strings.CutPrefix(c.GetHeader("Authorization"), "Bearer "); ok {
 		bearer = v
@@ -112,13 +110,13 @@ func (h *restBroadcast) begin(c *gin.Context) (context.Context, domain.Session, 
 	switch {
 	case errors.Is(err, engine.ErrUnauthorized):
 		message(c, http.StatusUnauthorized, msgUnauthorized)
-		return ctx, sess, nil, false
+		return ctx, host, sess, nil, false
 	case err != nil:
 		h.logger.Warn("realtime rest auth failed", "err", err)
 		message(c, http.StatusServiceUnavailable, msgDBDown)
-		return ctx, sess, nil, false
+		return ctx, host, sess, nil, false
 	}
-	return ctx, sess, exp, true
+	return ctx, host, sess, exp, true
 }
 
 // readBody reads at most max_payload + 64 KiB, or batchMessages times that for a batch, capped at 16 MiB.
@@ -155,29 +153,6 @@ func (h *restBroadcast) reserve(c *gin.Context, n int) bool {
 	return false
 }
 
-// senders resolves one Sub per distinct (topic, private), authorizing private topics once each.
-func (h *restBroadcast) senders(ctx context.Context, sess domain.Session, exp *time.Time, keys []engine.TopicKey) (map[engine.TopicKey]*engine.Sub, error) {
-	out := make(map[engine.TopicKey]*engine.Sub, len(keys))
-	for _, k := range keys {
-		if _, ok := out[k]; ok {
-			continue
-		}
-		s := &engine.Sub{
-			Topic: "realtime:" + k.Topic, SubTopic: k.Topic, Private: k.Private, Self: true,
-			Session: sess, TokenExp: exp, CanWrite: true,
-		}
-		if k.Private {
-			_, w, err := h.rd.Engine.AuthorizeTopic(ctx, *s, nil, []string{"broadcast", "persistence"})
-			if err != nil {
-				return nil, err
-			}
-			s.CanWrite, s.CanPersist = w[0], w[1]
-		}
-		out[k] = s
-	}
-	return out, nil
-}
-
 func (h *restBroadcast) sweep(ctx context.Context) {
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), h.rd.DispatchTimeout)
 	defer cancel()
@@ -192,7 +167,7 @@ type batchMessage struct {
 }
 
 func (h *restBroadcast) batch(c *gin.Context) {
-	ctx, sess, exp, ok := h.begin(c)
+	ctx, host, sess, exp, ok := h.begin(c)
 	if !ok {
 		return
 	}
@@ -233,22 +208,13 @@ func (h *restBroadcast) batch(c *gin.Context) {
 		return
 	}
 	defer h.sweep(ctx)
-	subs, err := h.senders(ctx, sess, exp, keys)
-	if err != nil {
+	sends := make([]engine.RESTSend, len(req.Messages))
+	for i, m := range req.Messages {
+		sends[i] = engine.RESTSend{Topic: m.Topic, Private: m.Private, Event: m.Event, Data: m.Payload}
+	}
+	if _, err := h.rd.Engine.BroadcastREST(ctx, host, sess, exp, sends); err != nil {
 		h.dbDown(c, err)
 		return
-	}
-	sends := make([]engine.Send, 0, len(req.Messages))
-	for i, m := range req.Messages {
-		if s := subs[keys[i]]; s.CanWrite {
-			sends = append(sends, engine.Send{From: s, Topic: m.Topic, Private: m.Private, Event: m.Event, Data: m.Payload})
-		}
-	}
-	if len(sends) > 0 {
-		if _, err := h.rd.Engine.BroadcastMany(ctx, sends); err != nil {
-			h.dbDown(c, err)
-			return
-		}
 	}
 	c.Status(http.StatusAccepted)
 }
@@ -285,15 +251,13 @@ func persistTTL(c *gin.Context) (int, error) {
 		if err != nil {
 			return 0, engine.ErrInvalidTTL
 		}
-		ttl, _, err := engine.ParsePersist(json.RawMessage(`{"persist":{"ttl":` + strconv.Itoa(n) + `}}`))
-		return ttl, err
+		return engine.ParsePersistTTL(true, &n)
 	}
 	switch p, _ := c.GetQuery("persist"); p {
 	case "", "false":
 		return 0, nil
 	case "true":
-		ttl, _, err := engine.ParsePersist(json.RawMessage(`{"persist":true}`))
-		return ttl, err
+		return engine.ParsePersistTTL(true, nil)
 	}
 	return 0, engine.ErrInvalidTTL
 }
@@ -304,7 +268,7 @@ func (h *restBroadcast) single(c *gin.Context) {
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
-	ctx, sess, exp, ok := h.begin(c)
+	ctx, host, sess, exp, ok := h.begin(c)
 	if !ok {
 		return
 	}
@@ -339,7 +303,7 @@ func (h *restBroadcast) single(c *gin.Context) {
 		invalid(c, "payload", msgOversize)
 		return
 	}
-	s := engine.Send{Topic: topic, Private: private, Event: event, TTL: ttl}
+	s := engine.RESTSend{Topic: topic, Private: private, Event: event, TTL: ttl}
 	if ctype == "application/json" {
 		if !json.Valid(body) {
 			invalid(c, "payload", "must be valid JSON")
@@ -353,14 +317,7 @@ func (h *restBroadcast) single(c *gin.Context) {
 		return
 	}
 	defer h.sweep(ctx)
-	key := engine.TopicKey{Topic: topic, Private: private}
-	subs, err := h.senders(ctx, sess, exp, []engine.TopicKey{key})
-	if err != nil {
-		h.dbDown(c, err)
-		return
-	}
-	s.From = subs[key]
-	res, err := h.rd.Engine.BroadcastMany(ctx, []engine.Send{s})
+	res, err := h.rd.Engine.BroadcastREST(ctx, host, sess, exp, []engine.RESTSend{s})
 	if err != nil {
 		h.dbDown(c, err)
 		return

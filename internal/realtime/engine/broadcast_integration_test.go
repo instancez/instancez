@@ -202,7 +202,7 @@ func TestSkipBroadcastNotRedelivered(t *testing.T) {
 			t.Fatal("skip_broadcast row was captured")
 		}
 	}
-	eng.Dispatch(WithHost(context.Background(), "h"), rows, nil)
+	eng.Dispatch(context.Background(), "h", rows, nil)
 	if n := len(d.delivered("http://gw2")); n != 1 {
 		t.Fatalf("deliveries = %d, want exactly 1", n)
 	}
@@ -260,7 +260,7 @@ func TestRecipientQueryFilters(t *testing.T) {
 func (d *dEnv) sendSQL(eng *Engine, sqls ...string) {
 	d.t.Helper()
 	rows, gens := d.write(sqls...)
-	eng.Dispatch(WithHost(context.Background(), "h"), rows, gens)
+	eng.Dispatch(context.Background(), "h", rows, gens)
 }
 
 func TestRealtimeSendFromRPCDelivered(t *testing.T) {
@@ -318,7 +318,7 @@ func TestRealtimeSendPolicyDeniedNotDelivered(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("captured %d rows, want only the permitted insert", len(rows))
 	}
-	eng.Dispatch(WithHost(ctx, "h"), rows, gens)
+	eng.Dispatch(ctx, "h", rows, gens)
 	if len(d.delivered("http://gw2")) != 0 {
 		t.Fatal("denied insert was delivered")
 	}

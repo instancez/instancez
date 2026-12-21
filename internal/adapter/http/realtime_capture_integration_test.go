@@ -31,7 +31,7 @@ type recDispatcher struct {
 	boom  bool
 }
 
-func (r *recDispatcher) Dispatch(_ context.Context, rows []domain.Captured, _ []domain.Gen) {
+func (r *recDispatcher) Dispatch(_ context.Context, _ string, rows []domain.Captured, _ []domain.Gen) {
 	r.mu.Lock()
 	r.calls = append(r.calls, rows)
 	r.mu.Unlock()

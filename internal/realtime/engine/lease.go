@@ -15,7 +15,7 @@ func (e *Engine) Lease(ctx context.Context, r realtime.LeaseReq) (realtime.Lease
 	if err := realtime.CheckVersion(r.V); err != nil {
 		return realtime.LeaseResp{}, err
 	}
-	ctx, span := realtime.StartSpan(WithHost(ctx, r.Host), "realtime.lease", trace.SpanKindServer)
+	ctx, span := realtime.StartSpan(withHost(ctx, r.Host), "realtime.lease", trace.SpanKindServer)
 	swept, resp, err := e.lease(ctx, r)
 	span.SetAttributes(attribute.Int("instancez.realtime.swept", swept))
 	realtime.EndSpan(span, err)

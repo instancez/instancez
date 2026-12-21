@@ -18,6 +18,7 @@ const dropLogGap = time.Minute
 
 type asyncJob struct {
 	ctx  context.Context
+	host string
 	rows []domain.Captured
 	gens []domain.Gen
 }
@@ -75,23 +76,23 @@ func NewAsyncDispatcher(next domain.Dispatcher, o AsyncOptions) *AsyncDispatcher
 }
 
 // Dispatch enqueues the job; a full shard blocks until ctx ends, then drops. After Close, or when Close interrupts the wait, it runs inline.
-func (a *AsyncDispatcher) Dispatch(ctx context.Context, rows []domain.Captured, gens []domain.Gen) {
+func (a *AsyncDispatcher) Dispatch(ctx context.Context, host string, rows []domain.Captured, gens []domain.Gen) {
 	if len(rows) == 0 {
 		return
 	}
-	if !a.enqueue(ctx, rows, gens) {
-		a.next.Dispatch(ctx, rows, gens)
+	if !a.enqueue(ctx, host, rows, gens) {
+		a.next.Dispatch(ctx, host, rows, gens)
 	}
 }
 
 // enqueue reports false when the caller must dispatch inline.
-func (a *AsyncDispatcher) enqueue(ctx context.Context, rows []domain.Captured, gens []domain.Gen) bool {
+func (a *AsyncDispatcher) enqueue(ctx context.Context, host string, rows []domain.Captured, gens []domain.Gen) bool {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	if a.closed {
 		return false
 	}
-	job := asyncJob{ctx: context.WithoutCancel(ctx), rows: rows, gens: gens}
+	job := asyncJob{ctx: context.WithoutCancel(ctx), host: host, rows: rows, gens: gens}
 	shard := a.shards[shardOf(rows, len(a.shards))]
 	a.metrics.Gauge("instancez_realtime_dispatch_queued", 1)
 	select {
@@ -150,10 +151,10 @@ func (a *AsyncDispatcher) work(ch <-chan asyncJob) {
 		var parts []asyncJob
 		parts, held = a.coalesce(ch, first)
 		job := mergeJobs(parts)
-		if !a.run(func(ctx context.Context) { a.next.Dispatch(ctx, job.rows, job.gens) }, job.ctx) && len(parts) > 1 {
+		if !a.run(func(ctx context.Context) { a.next.Dispatch(ctx, job.host, job.rows, job.gens) }, job.ctx) && len(parts) > 1 {
 			// a re-run can redeliver rows sent before a late panic
 			for _, p := range parts {
-				a.run(func(ctx context.Context) { a.next.Dispatch(ctx, p.rows, p.gens) }, p.ctx)
+				a.run(func(ctx context.Context) { a.next.Dispatch(ctx, p.host, p.rows, p.gens) }, p.ctx)
 			}
 		}
 		if a.after != nil {
@@ -162,7 +163,7 @@ func (a *AsyncDispatcher) work(ch <-chan asyncJob) {
 	}
 }
 
-// coalesce folds already-queued jobs into first in order; a job that passes the row cap or must run alone is returned to head the next batch.
+// coalesce folds already-queued jobs into first in order; a job for another host, past the row cap, or that must run alone is returned to head the next batch.
 // ponytail: a policy error or timeout drops the merged batch fail-closed; set INSTANCEZ_REALTIME_DISPATCH_BATCH=1 to isolate.
 func (a *AsyncDispatcher) coalesce(ch <-chan asyncJob, first asyncJob) ([]asyncJob, *asyncJob) {
 	parts := []asyncJob{first}
@@ -177,7 +178,7 @@ func (a *AsyncDispatcher) coalesce(ch <-chan asyncJob, first asyncJob) ([]asyncJ
 				return parts, nil
 			}
 			a.metrics.Gauge("instancez_realtime_dispatch_queued", -1)
-			if rows+len(j.rows) > a.batch || a.solo(j.rows) {
+			if j.host != first.host || rows+len(j.rows) > a.batch || a.solo(j.rows) {
 				return parts, &j
 			}
 			rows += len(j.rows)
@@ -206,7 +207,7 @@ func mergeJobs(parts []asyncJob) asyncJob {
 	if len(parts) == 1 {
 		return parts[0]
 	}
-	out := asyncJob{ctx: parts[0].ctx}
+	out := asyncJob{ctx: parts[0].ctx, host: parts[0].host}
 	for _, p := range parts {
 		out.rows = append(out.rows, p.rows...)
 		for _, g := range p.gens {

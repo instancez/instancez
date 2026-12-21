@@ -200,7 +200,7 @@ type Gen struct {
 
 // Dispatcher fans committed changes out to subscribers.
 type Dispatcher interface {
-	Dispatch(ctx context.Context, rows []Captured, gens []Gen)
+	Dispatch(ctx context.Context, host string, rows []Captured, gens []Gen)
 }
 
 // SessionStmt is one statement to run under its own session.
