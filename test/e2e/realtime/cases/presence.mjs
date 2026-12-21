@@ -35,7 +35,6 @@ const rawMember = async (stack, name, key, gateway) => {
   return c
 }
 
-
 const sweepBoundMs = (KNOBS.leaseTTL + KNOBS.sweepEvery + 10) * 1000
 
 export const cases = [
@@ -122,7 +121,7 @@ export const cases = [
   },
 
   {
-    name: 'presence: restart gateway A with same id, stale members gone before lease expiry',
+    name: 'presence: restart gateway A with same id, stale members gone well before lease expiry',
     stack: { serves: 1, gateways: 2 },
     async run(stack) {
       const t = 'pres-restart'
@@ -133,7 +132,7 @@ export const cases = [
       await stack.restart('gw0')
       await waitFor(() => leaveKeys(obs).filter((k) => k.startsWith('a')).length >= 2, () => `leaves ${leaveKeys(obs)}`, KNOBS.leaseTTL * 1000)
       const took = (Date.now() - at) / 1000
-      assert(took < KNOBS.leaseTTL / 2, `restart plus sweep took ${took}s`)
+      assert(took < KNOBS.leaseTTL / 3, `restart plus sweep took ${took}s`)
       assertEq((await presenceRows(stack, `key LIKE 'a%'`)).length, 0)
       console.log(`       stale members gone ${took.toFixed(1)}s after restart began`)
     },
@@ -247,7 +246,7 @@ export const cases = [
       await gone.sb.realtime.disconnect()
       await waitFor(() => stack.upstream.dropped >= 1, 'proxy dropped the disconnect forward', 10000)
       const at = Date.now()
-      await sleep(3000)
+      await sleep(3000) // the leave must stay absent for a fixed window, so there is nothing to fence on
       assertEq(watcher.leave.length, 0, 'leave must not arrive while the disconnect is lost')
       await watcher.waitKeys([], 51000)
       const took = (watcher.leave[0].at - at) / 1000

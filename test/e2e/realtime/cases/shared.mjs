@@ -124,7 +124,7 @@ export const cases = [
       try {
         during = join(await newClient(stack), 'during')
         await waitFor(() => unableToConnect(during), () => `UnableToConnectToProject (saw ${during.statuses} ${during.errors})`, 20000)
-        await sleep(Math.max(0, 5000 - (Date.now() - T0)))
+        await sleep(Math.max(0, 5000 - (Date.now() - T0))) // a minimum-duration absence window has no sentinel
         assert(!during.has('SUBSCRIBED'), 'must not subscribe while the database is paused')
       } finally {
         unpausePg()
@@ -143,9 +143,10 @@ export const cases = [
         }
       }, 'REST write succeeds after the database recovers', 30000)
       await waitFor(() => before.got.length >= 1 && after.got.length >= 1, 'post-failover change reaches both subscribers')
-      await sleep(500)
-      assertDelivered(before.got, [id], 'pre-outage client')
-      assertDelivered(after.got, [id], 'post-outage client')
+      const fence = await writeRow(stack, 'sentinel')
+      await waitFor(() => [before, after].every((s) => s.got.some((p) => p.new.id === fence)), 'sentinel reaches both subscribers')
+      assertDelivered(before.got, [id, fence], 'pre-outage client')
+      assertDelivered(after.got, [id, fence], 'post-outage client')
     },
   },
 
@@ -246,7 +247,8 @@ export const cases = [
       const ids = []
       for (let i = 0; i < 6; i++) ids.push(await writeRow(stack, `peer-${i}`))
       await waitFor(() => a.got.length >= 6 && b.got.length >= 6, () => `peer changes on both replicas (${a.got.length}, ${b.got.length})`)
-      await sleep(500)
+      ids.push(await writeRow(stack, 'sentinel'))
+      await waitFor(() => a.got.length >= 7 && b.got.length >= 7, 'sentinel reaches both replicas')
       assertDelivered(a.got, ids, 'replica 0 client')
       assertDelivered(b.got, ids, 'replica 1 client')
       assertEq(a.got[0].new.title, 'peer-0')
@@ -297,7 +299,7 @@ export const cases = [
       const seen = join(sb, 'cold')
       await seen.waitFor('SUBSCRIBED', 45000)
       assert(seen.has('TIMED_OUT'), `expected a 10s join timeout before the rejoin (saw ${seen.statuses})`)
-      await sleep(1500)
+      await sleep(1500) // a stray rejoin has no later signal to fence on
       assertEq(await rowCount(stack, `topic = 'realtime:cold'`), 1, 'exactly one subscription row')
       assertEq(seen.last(), 'SUBSCRIBED')
     },
@@ -312,7 +314,7 @@ export const cases = [
       await gone.sb.realtime.disconnect()
       await waitFor(() => stack.upstream.dropped >= 1, 'gateway forwarded a disconnect that the proxy dropped', 10000)
       const closedAt = Date.now()
-      await sleep(3000)
+      await sleep(3000) // the row must survive a fixed window, so there is nothing to fence on
       assertEq(await rowCount(stack, `topic = 'realtime:lost'`), 1, 'row outlives the dropped disconnect')
       await waitFor(async () => (await rowCount(stack, `topic = 'realtime:lost'`)) === 0, 'lease reconciliation removes the row', 51000)
       const took = (Date.now() - closedAt) / 1000
@@ -381,12 +383,11 @@ export const cases = [
       const r = await send(`${gwUrl(stack)}/send`, derivedSecret(HOST), msg(HOST))
       assertEq(r.status, 200)
       assertEq(JSON.stringify((await r.json()).unknown ?? []), '[]', 'a conn of another host is ignored, not reported unknown')
-      await sleep(1500)
-      assertEq(b.frames.length, seenBefore, 'nothing reached host B')
       assert(metric(await stack.metrics('gw0'), 'instancez_realtime_messages_dropped_total', 'reason="foreign_conn"') >= 1, 'foreign_conn counted')
       const ok = await send(`${gwUrl(stack)}/send`, derivedSecret(HOST_B), msg(HOST_B))
       assertEq(ok.status, 200)
       await waitFor(() => b.frames.length > seenBefore, 'control: host B own secret delivers', 5000)
+      assertEq(b.frames.length, seenBefore + 1, 'only the control reached host B, not the foreign frame')
       b.ws.close()
     },
   },

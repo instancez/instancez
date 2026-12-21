@@ -19,6 +19,13 @@ const insertAll = async (admin, prefix, count) => {
   return ids
 }
 
+// sentinel writes one more row after an absence window and waits until every subscriber has it, so earlier strays would already be in got.
+const sentinel = async (admin, subs) => {
+  const [id] = await insertAll(admin, 'sentinel', 1)
+  await waitFor(() => subs.every((s) => tally(s.got).has(id)), () => `sentinel ${id} reaches every subscriber`, 30000)
+  return id
+}
+
 // subscribers joins n clients, spread over `spread` gateways or serves, each recording its INSERT payloads.
 const subscribers = async (stack, n, spread, topic = 'changes') => {
   const subs = []
@@ -40,7 +47,7 @@ export const cases = [
       const admin = await newClient(stack, { key: SECRET })
       const ids = (await Promise.all([0, 1, 2].map((w) => insertAll(admin, `w${w}`, 10)))).flat()
       await waitFor(() => subs.every((s) => s.got.length >= 30), () => `all 20 subscribers see 30 rows (${subs.map((s) => s.got.length)})`, 30000)
-      await sleep(500)
+      ids.push(await sentinel(admin, subs))
       subs.forEach((s, i) => assertDelivered(s.got, ids, `subscriber ${i}`))
       const sample = subs[0].got.find((p) => p.new.title === 'w1-3')
       assertEq(sample.eventType, 'INSERT')
@@ -60,7 +67,7 @@ export const cases = [
       assertEq(ids.length, 1000)
       assertEq(new Set(ids).size, 1000, 'writers got distinct ids')
       await waitFor(() => subs.every((s) => s.got.length >= 1000), () => `every subscriber has 1000 (min ${Math.min(...subs.map((s) => s.got.length))})`, 120000)
-      await sleep(1000)
+      ids.push(await sentinel(writers[0], subs))
       subs.forEach((s, i) => assertDelivered(s.got, ids, `subscriber ${i}`))
       console.log(`       200 x 1000 events delivered ${((Date.now() - started) / 1000).toFixed(1)}s after first write`)
     },
@@ -90,7 +97,7 @@ export const cases = [
       await burst
       const tail = written.slice(resumedAt + 1)
       await waitFor(() => subs.every((s) => tail.every((id) => tally(s.got).has(id))), 'every client got every post-rejoin change', 30000)
-      await sleep(500)
+      written.push(await sentinel(admin, subs))
       subs.forEach((s, i) => {
         assertNoDuplicates(s.got, `subscriber ${i}`)
         const t = tally(s.got)
@@ -116,6 +123,11 @@ export const cases = [
         })
         if (!res.ok) throw new Error(`status ${res.status}`)
         return (await res.json())[0].id
+      }
+      const waitSentinel = async () => {
+        const id = await post('sentinel')
+        await waitFor(() => subs.every((s) => s.got.some((p) => p.new.id === id)), 'sentinel reaches every subscriber', 30000)
+        return id
       }
       const okIds = [await post('pre-outage')]
       const failedTitles = []
@@ -144,7 +156,7 @@ export const cases = [
       }, 'write succeeds after recovery', 45000)
       okIds.push(after)
       await waitFor(() => subs.every((s) => s.got.some((p) => p.new.id === after)), 'subscribers see the post-recovery write', 45000)
-      await sleep(1000)
+      okIds.push(await waitSentinel())
       const dbRows = (await stack.db.query('SELECT id::int AS id, title FROM rt_items')).rows
       subs.forEach((s, i) => {
         assertNoDuplicates(s.got, `subscriber ${i}`)
@@ -190,13 +202,12 @@ export const cases = [
         const yaml = readFileSync(cfg, 'utf8')
         assert(yaml.includes('    realtime: true\n'), 'fixture has realtime: true on rt_items')
         writeFileSync(cfg, yaml.replace('    realtime: true\n', '    realtime: false\n'))
-        await waitFor(() => log.some((l) => /reload/i.test(l)), () => `reload logged\n${log.slice(-15).join('\n')}`, 20000)
-        await sleep(1500)
+        await waitFor(() => log.some((l) => /config reloaded successfully/.test(l)), () => `reload applied\n${log.slice(-15).join('\n')}`, 20000)
 
         const { data: off, error: offErr } = await admin.from('rt_items').insert({ title: 'while-off' }).select().single()
         assert(!offErr, `REST write after reload: ${offErr?.message}`)
         assert(off.id > first.id, 'write after reload committed')
-        await sleep(1500)
+        await sleep(1500) // nothing is delivered once realtime is off, so no sentinel can follow
         assertEq(got.length, 1, `no change delivered after realtime was turned off (${JSON.stringify(got.slice(1))})`)
         assertEq(dev.exitCode, null, 'inz dev survived the reload')
       } finally {

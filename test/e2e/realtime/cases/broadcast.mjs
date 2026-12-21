@@ -1,10 +1,13 @@
+import { readFileSync } from 'node:fs'
 import WebSocket from 'ws'
 import { newClient, SECRET, PUBLISHABLE } from '../procs.mjs'
-import { assert, assertEq, waitFor, sleep, metric, knob } from '../util.mjs'
+import { assert, assertEq, waitFor, sleep, metric } from '../util.mjs'
 import { deepStrictEqual as deepEqual } from 'node:assert/strict'
 
 const msg = (event, payload) => ({ type: 'broadcast', event, payload })
-const seqs = (got) => got.map((m) => m.payload.seq)
+const isProbe = (m) => m.event === 'probe'
+const seqs = (got) => got.filter((m) => !isProbe(m)).map((m) => m.payload.seq)
+const messagesPerSecond = Number(/messages_per_second:\s*(\d+)/.exec(readFileSync(new URL('../instancez.yaml', import.meta.url), 'utf8'))[1])
 const range = (n, from = 0) => Array.from({ length: n }, (_, i) => from + i)
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
@@ -27,6 +30,21 @@ const counter = async (stack, procs, path) => {
   return sum
 }
 const forwards = (stack) => stack.upstream.log.filter((e) => e.path.endsWith('/_events')).length
+
+// fence sends a probe after the traffic under test and waits for every target to get it, so earlier strays have already arrived.
+let fences = 0
+const fence = async (sender, targets) => {
+  const id = `f${fences++}`
+  await sender.ch.send(msg('probe', { id }))
+  await waitFor(() => targets.every((t) => t.got.some((m) => isProbe(m) && m.payload.id === id)), `fence ${id} reaches every target`, 15000)
+}
+
+// spanning probes until every target hears the sender, i.e. the topic's cross-gateway routing is in effect.
+const spanning = async (sender, targets) => {
+  let n = 0
+  await waitFor(() => (sender.ch.send(msg('probe', { id: `s${n++}` })), targets.every((t) => t.got.some(isProbe))), 'probes reach every target', 20000)
+  await fence(sender, targets)
+}
 
 const sendSeqs = async (ch, from, n, gapMs = 0) => {
   for (let i = from; i < from + n; i++) {
@@ -89,12 +107,13 @@ export const cases = [
         await sleep(Math.max(0, start + (i + 1) * (10000 / total) - Date.now()))
       }
       await waitFor(() => receivers.every((r) => r.got.length === total), () => `receivers have ${receivers.map((r) => r.got.length)}`, 5000)
+      await fence(sender, receivers)
       for (const r of receivers) {
         deepEqual(seqs(r.got), range(total))
         deepEqual(r.got[7], msg('move', { seq: 7, x: 14, y: -7 }))
       }
       assertEq(sender.got.length, 0, 'sender excluded by self:false')
-      assertEq((await counter(stack, ['gw0'], 'fast')) - fastBefore, total, 'every frame took the fast path')
+      assertEq((await counter(stack, ['gw0'], 'fast')) - fastBefore, total + 1, 'every frame plus the fence took the fast path')
       assertEq(forwards(stack) - forwardsBefore, 0, 'zero serve calls during the stream')
     },
   },
@@ -106,21 +125,21 @@ export const cases = [
       const a = await listen(stack, 'split', { gateway: 0 })
       const b = await listen(stack, 'split', { gateway: 0 })
       const c = await listen(stack, 'split', { gateway: 1 })
-      await sleep(1500)
+      await spanning(a, [b, c])
       const fast0 = await counter(stack, ['gw0', 'gw1'], 'fast')
       const serve0 = await counter(stack, ['serve0', 'serve1'], 'serve')
       await sendSeqs(a.ch, 0, 20)
-      await waitFor(() => b.got.length >= 20 && c.got.length >= 20, () => `b=${b.got.length} c=${c.got.length}`, 15000)
-      await sleep(300)
-      deepEqual(seqs(b.got), range(20))
-      deepEqual(seqs(c.got), range(20))
+      await waitFor(() => seqs(b.got).length >= 20 && seqs(c.got).length >= 20, () => `b=${b.got.length} c=${c.got.length}`, 15000)
       assertEq(await counter(stack, ['gw0', 'gw1'], 'fast'), fast0, 'spanning topic never takes the fast path')
       assertEq((await counter(stack, ['serve0', 'serve1'], 'serve')) - serve0, 20, 'serve path counted')
+      await fence(a, [b, c])
+      deepEqual(seqs(b.got), range(20))
+      deepEqual(seqs(c.got), range(20))
 
       const rest = await restBatch(stack, 3, 'split')
       assertEq(rest.status, 202)
-      await waitFor(() => b.got.length >= 23 && c.got.length >= 23, 'REST batch reaches both gateways', 15000)
-      await sleep(300)
+      await waitFor(() => seqs(b.got).length >= 23 && seqs(c.got).length >= 23, 'REST batch reaches both gateways', 15000)
+      await fence(a, [b, c])
       deepEqual(seqs(b.got).slice(20), [0, 1, 2])
       deepEqual(seqs(c.got).slice(20), [0, 1, 2])
       assertEq(a.got.length, 3, 'REST sender has no self exclusion')
@@ -169,19 +188,19 @@ export const cases = [
     name: 'broadcast: socket burst of 3000 frames is limited, delayed and counted; REST over the limit gets 429',
     stack: { serves: 1, gateways: 1 },
     async run(stack) {
-      const forwardTimeoutMs = knob(stack.env, 'INSTANCEZ_GATEWAY_FORWARD_TIMEOUT', 30) * 1000
+      const isolationMs = (3000 / messagesPerSecond / 4) * 1000
       const a = await listen(stack, 'flood', { gateway: 0 })
       const b = await listen(stack, 'flood', { gateway: 0 })
       const other = [await listen(stack, 'calm', { gateway: 0 }), await listen(stack, 'calm', { gateway: 0 })]
       for (let i = 0; i < 3000; i++) a.ch.send(msg('seq', { seq: i }))
       await waitFor(async () => metric(await stack.metrics('gw0'), 'instancez_realtime_rate_limited_total', 'kind="messages"') >= 1, 'rate_limited_total{kind="messages"} counted', 15000)
       assert(b.got.length < 3000, `burst is delayed, not instant (${b.got.length} delivered)`)
-      const started = Date.now()
       await other[0].ch.send(msg('hello', { seq: 1 }))
-      await waitFor(() => other[1].got.length === 1, 'an unrelated socket is unaffected during the burst', forwardTimeoutMs)
-      assert(Date.now() - started < forwardTimeoutMs, 'unrelated delivery is prompt')
+      await waitFor(() => other[1].got.length === 1, 'an unrelated socket is unaffected during the burst', isolationMs)
+      const flooded = b.got.length
+      assert(flooded < 3000, `unrelated delivery arrived mid-burst (${flooded} of 3000 flood frames delivered)`)
       await waitFor(() => b.got.length >= 3000, () => `b has ${b.got.length}`, 60000)
-      await sleep(300)
+      await fence(a, [b])
       deepEqual(seqs(b.got), range(3000))
       assertEq(a.last(), 'SUBSCRIBED', 'burst below the backlog cap keeps the channel')
 
@@ -204,7 +223,7 @@ export const cases = [
       const sender = await listen(stack, 'killbc', { gateway: 1 })
       const survivor = await listen(stack, 'killbc', { gateway: 1 })
       const victim = await listen(stack, 'killbc', { gateway: 0 })
-      await sleep(1500)
+      await spanning(sender, [survivor, victim])
       let next = 0
       let stop = false
       const burst = (async () => {
@@ -213,7 +232,7 @@ export const cases = [
           await sleep(20)
         }
       })()
-      await waitFor(() => victim.got.length >= 20, 'victim is receiving')
+      await waitFor(() => seqs(victim.got).length >= 20, 'victim is receiving')
       await stack.kill('gw0')
       await waitFor(() => victim.last() === 'SUBSCRIBED' && stack.rows(`gateway_id = 'gw1'`).then((r) => r.length === 3), 'victim rejoined on gw1', 60000)
       const resumedAt = next
@@ -221,12 +240,12 @@ export const cases = [
       stop = true
       await burst
       const sent = next
-      await waitFor(() => survivor.got.length >= sent, () => `survivor has ${survivor.got.length}/${sent}`, 20000)
-      await sleep(500)
+      await waitFor(() => seqs(survivor.got).length >= sent, () => `survivor has ${survivor.got.length}/${sent}`, 20000)
+      await fence(sender, [survivor])
       deepEqual(seqs(survivor.got), range(sent), 'survivor saw every frame once, in order')
       const tail = seqs(victim.got).filter((s) => s >= resumedAt + 5)
       deepEqual(tail, range(sent - resumedAt - 5, resumedAt + 5), 'rejoined client gets every later frame without gaps')
-      assertEq(new Set(seqs(victim.got)).size, victim.got.length, 'no duplicates after rejoin')
+      assertEq(new Set(seqs(victim.got)).size, seqs(victim.got).length, 'no duplicates after rejoin')
     },
   },
 
@@ -251,9 +270,10 @@ export const cases = [
 
       const since = Date.now() - 600000
       const c = await listen(stack, topic, { client: await signedIn(stack, email), config: { private: true, broadcast: { replay: { since, limit: 100 } } } })
+      const d = await listen(stack, topic, { client: await signedIn(stack, email), config: { private: true } })
       await waitFor(() => c.got.length >= 3, () => `replayed ${c.got.length}`, 20000)
-      await sleep(300)
-      deepEqual(c.got, [1, 2, 3].map((seq, i) => ({ ...msg('saved', { seq }), meta: { replayed: true, id: ids[i] } })))
+      await fence(d, [c])
+      deepEqual(c.got.filter((m) => !isProbe(m)), [1, 2, 3].map((seq, i) => ({ ...msg('saved', { seq }), meta: { replayed: true, id: ids[i] } })))
     },
   },
 
@@ -274,9 +294,10 @@ export const cases = [
       assertEq(reply[4].status, 'error')
       assertEq(reply[4].response.reason, 'unmatched topic')
       raw.ws.send(kind3({ topic: 'realtime:victim', event: 'forged', payload: { evil: 2 }, joinRef: 'nope' }))
-      await sleep(1000)
+      raw.ws.send(kind3({ topic: 'realtime:mine', event: 'legit', payload: { ok: 2 } }))
+      await waitFor(() => mine.got.length === 2, 'a legit frame sent after the forged ones is delivered')
       assertEq(victim.got.length, 0, 'victim never sees a forged frame')
-      assertEq(mine.got.length, 1)
+      assertEq(mine.got.length, 2)
       raw.ws.close()
     },
   },

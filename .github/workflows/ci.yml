@@ -232,6 +232,8 @@ jobs:
       - run: go build -o inz ./cmd/inz
       - run: npm ci
         working-directory: test/e2e/realtime
+      - run: node --test util.test.mjs
+        working-directory: test/e2e/realtime
       - run: node run.mjs
         working-directory: test/e2e/realtime
       - run: npm ci
