@@ -1172,3 +1172,34 @@ func TestQueuedOversizedBroadcastAfterJoin(t *testing.T) {
 		})
 	}
 }
+
+func TestTeardownWaitsForInflightForward(t *testing.T) {
+	e := newEnv(t)
+	entered := make(chan struct{})
+	disconnectSeen := make(chan struct{})
+	var late atomic.Bool
+	join := joinHandler(realtime.Grant{})
+	e.up.setHandler(func(ctx context.Context, ev realtime.Event) (realtime.Result, error) {
+		switch {
+		case ev.Kind == "disconnect":
+			close(disconnectSeen)
+		case ev.Kind == "frame" && ev.Frame.Event == "phx_join":
+			close(entered)
+			<-ctx.Done()
+			select {
+			case <-disconnectSeen:
+				late.Store(true)
+			case <-time.After(500 * time.Millisecond):
+			}
+		}
+		return join(ctx, ev)
+	})
+	c := e.dial("p1.example.com")
+	c.send(`["1","1","realtime:room","phx_join",{}]`)
+	<-entered
+	_ = c.ws.Close(websocket.StatusNormalClosure, "")
+	e.up.waitKind(t, "disconnect", 1)
+	if late.Load() {
+		t.Error("disconnect forwarded while the join forward was still running")
+	}
+}

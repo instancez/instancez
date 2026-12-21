@@ -54,7 +54,8 @@ type Conn struct {
 	outQ        []outItem
 	outInflight int // frames in the batch the writer is sending
 	outWake     chan struct{}
-	writerDone  chan struct{}
+	wg          sync.WaitGroup
+	workWake    chan struct{}
 	wake        chan struct{}
 	lastRecv    atomic.Int64
 
@@ -72,8 +73,7 @@ type Conn struct {
 
 	closing atomic.Bool
 
-	reasonMu sync.Mutex
-	reason   string
+	reason atomic.Pointer[string]
 }
 
 func (c *Conn) ID() string   { return c.id }
@@ -105,21 +105,13 @@ func (c *Conn) nudge() {
 	}
 }
 
-func (c *Conn) setReason(r string) {
-	c.reasonMu.Lock()
-	defer c.reasonMu.Unlock()
-	if c.reason == "" {
-		c.reason = r
-	}
-}
+func (c *Conn) setReason(r string) { c.reason.CompareAndSwap(nil, &r) }
 
 func (c *Conn) finalReason() string {
-	c.reasonMu.Lock()
-	defer c.reasonMu.Unlock()
-	if c.reason == "" {
-		return "error"
+	if r := c.reason.Load(); r != nil {
+		return *r
 	}
-	return c.reason
+	return "error"
 }
 
 // startClose reports whether the caller is the first to close this conn.
@@ -168,7 +160,7 @@ func (c *Conn) closeWS(code websocket.StatusCode, text string) {
 }
 
 func (c *Conn) writeLoop() {
-	defer close(c.writerDone)
+	defer c.wg.Done()
 	for {
 		select {
 		case <-c.ctx.Done():
@@ -408,22 +400,49 @@ func (c *Conn) enqueue(m phx.Msg) {
 	}
 	c.queue = append(c.queue, m)
 	c.queued += msgBytes(m)
-	start := !c.draining
-	c.draining = true
 	c.qmu.Unlock()
-	if start {
-		go c.drain()
+	select {
+	case c.workWake <- struct{}{}:
+	default:
 	}
 }
 
-func (c *Conn) drain() {
+func (c *Conn) work() {
+	defer c.wg.Done()
 	for {
-		c.qmu.Lock()
-		if len(c.queue) == 0 || c.ctx.Err() != nil || c.closing.Load() {
-			c.queue, c.queued, c.draining = nil, 0, false
-			c.qmu.Unlock()
+		select {
+		case <-c.ctx.Done():
+			c.clearQueue()
+			return
+		case <-c.workWake:
+		}
+		if !c.drainQueue() {
 			return
 		}
+	}
+}
+
+func (c *Conn) clearQueue() {
+	c.qmu.Lock()
+	c.queue, c.queued, c.draining = nil, 0, false
+	c.qmu.Unlock()
+}
+
+// drainQueue processes queued frames in order and reports false once the conn is closing.
+func (c *Conn) drainQueue() bool {
+	for {
+		c.qmu.Lock()
+		if c.ctx.Err() != nil || c.closing.Load() {
+			c.qmu.Unlock()
+			c.clearQueue()
+			return false
+		}
+		if len(c.queue) == 0 {
+			c.draining = false
+			c.qmu.Unlock()
+			return true
+		}
+		c.draining = true
 		m := c.queue[0]
 		c.queue[0] = phx.Msg{}
 		c.queue = c.queue[1:]
@@ -537,6 +556,7 @@ func frameOf(m phx.Msg) realtime.Frame {
 
 // watch enforces heartbeat, idle and grant-expiry deadlines.
 func (c *Conn) watch() {
+	defer c.wg.Done()
 	cfg := c.hub.cfg
 	for {
 		now := cfg.Now()

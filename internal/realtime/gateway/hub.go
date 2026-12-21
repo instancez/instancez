@@ -297,7 +297,8 @@ func (h *Hub) start(c *Conn, ws *websocket.Conn) {
 	c.ctx, c.cancel = context.WithCancel(context.Background())
 	c.log = h.log.With("host", c.host, "conn_id", c.id)
 	c.outWake = make(chan struct{}, 1)
-	c.writerDone = make(chan struct{})
+	c.workWake = make(chan struct{}, 1)
+	c.wg.Add(3)
 	c.wake = make(chan struct{}, 1)
 	c.chans = map[string]*chanState{}
 	c.noChanSince = now
@@ -313,6 +314,7 @@ func (h *Hub) start(c *Conn, ws *websocket.Conn) {
 
 	go c.writeLoop()
 	go c.watch()
+	go c.work()
 	if h.draining.Load() {
 		c.closeConn("drain", websocket.StatusGoingAway, "going away")
 	}
@@ -325,7 +327,7 @@ func (h *Hub) teardown(c *Conn) {
 	reason := c.finalReason()
 	c.cancel()
 	_ = c.ws.CloseNow()
-	<-c.writerDone
+	c.wg.Wait()
 	h.mu.Lock()
 	delete(h.conns, c.id)
 	if hs := h.hosts[c.host]; hs != nil {

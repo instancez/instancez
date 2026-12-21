@@ -190,7 +190,7 @@ func TestEnqueueAfterWriterExitDoesNotBlock(t *testing.T) {
 	c := e.dial("p1.example.com")
 	sc := e.onlyConn("p1.example.com")
 	_ = c.ws.CloseNow()
-	<-sc.writerDone
+	sc.wg.Wait()
 	done := make(chan struct{})
 	go func() {
 		for i := 0; i < 5000; i++ {
