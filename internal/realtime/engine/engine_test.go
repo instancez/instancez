@@ -58,13 +58,22 @@ type fakeDB struct {
 	begins    int
 	sessions  func(stmts []domain.SessionStmt) ([][]map[string]any, error)
 	batches   int
+	unknown   []string
+	beginErr  error
+	rlsErr    error
 }
 
 func (f *fakeDB) WithRLS(ctx context.Context, s domain.Session) (context.Context, error) {
+	if f.rlsErr != nil {
+		return ctx, f.rlsErr
+	}
 	return context.WithValue(ctx, txKey{}, s), nil
 }
 
 func (f *fakeDB) Begin(ctx context.Context) (domain.Tx, error) {
+	if f.beginErr != nil {
+		return nil, f.beginErr
+	}
 	s, _ := ctx.Value(txKey{}).(domain.Session)
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -93,6 +102,9 @@ type fakeTx struct {
 func (t *fakeTx) run(sql string, args []any) ([]map[string]any, error) {
 	t.f.mu.Lock()
 	t.f.stmts = append(t.f.stmts, sql)
+	if _, ok := queryName(sql); !ok {
+		t.f.unknown = append(t.f.unknown, sql)
+	}
 	t.f.mu.Unlock()
 	if t.f.handler == nil {
 		return nil, nil
@@ -205,6 +217,13 @@ func newFix(t testing.TB) *fix {
 	})
 	f.e.lastSweep = time.Now()
 	f.e.boots["gw1"] = "b1"
+	t.Cleanup(func() {
+		f.db.mu.Lock()
+		defer f.db.mu.Unlock()
+		if len(f.db.unknown) > 0 {
+			t.Errorf("unregistered SQL: %q", f.db.unknown)
+		}
+	})
 	return f
 }
 
