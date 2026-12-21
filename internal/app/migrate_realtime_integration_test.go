@@ -617,7 +617,7 @@ func TestUpgradeAddsUpsertGateway(t *testing.T) {
 	if _, err := tx.QueryRow(ctx, `SELECT realtime._join($1::jsonb)::text AS r`, args); err != nil {
 		t.Fatalf("_join after upgrade: %v", err)
 	}
-	if _, err := tx.QueryRow(ctx, `SELECT realtime._upsert_gateway('gw-lease', 'b1', 'http://x', 30000::bigint)::text AS r`); err != nil {
+	if _, err := tx.QueryRow(ctx, `SELECT realtime._upsert_gateway($1, $2, $3, $4::bigint)::text AS r`, "gw-lease", "b1", "http://x", int64(30000)); err != nil {
 		t.Fatalf("_upsert_gateway after upgrade: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -626,5 +626,9 @@ func TestUpgradeAddsUpsertGateway(t *testing.T) {
 	row, err := owner.QueryRow(ctx, `SELECT count(*) AS n FROM realtime.gateways WHERE id IN ('gw-up', 'gw-lease')`)
 	if err != nil || row["n"] != int64(2) {
 		t.Fatalf("gateways %v err %v", row, err)
+	}
+	row, err = owner.QueryRow(ctx, `SELECT extract(epoch FROM lease_expires - now())::float8 AS left FROM realtime.gateways WHERE id = 'gw-lease'`)
+	if left, _ := row["left"].(float64); err != nil || left < 20 || left > 31 {
+		t.Fatalf("lease_expires left %v err %v, want about 30s", row["left"], err)
 	}
 }
