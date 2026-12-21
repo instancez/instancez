@@ -58,3 +58,26 @@ func TestCaptureFunctionGrants(t *testing.T) {
 	mustContain(t, got, "REVOKE ALL ON FUNCTION realtime._subscribed(text, text), realtime._ensure_buffer(), realtime.capture(), realtime.capture_update(), realtime.capture_prime(), realtime.capture_messages(), realtime.drain(), realtime.drain_gens() FROM PUBLIC;")
 	mustContain(t, got, "GRANT EXECUTE ON FUNCTION realtime.drain(), realtime.drain_gens() TO ")
 }
+
+func TestLiveGatewayJoinUsedEverywhere(t *testing.T) {
+	got := strings.Join(Provisioning(domain.DefaultRoles()), "\n")
+	if n := strings.Count(got, "g.lease_expires > now()"); n != 4 {
+		t.Fatalf("liveness predicate appears %d times, want 4 (_live, _presence_state, _presence track and untrack)", n)
+	}
+	if n := strings.Count(got, LiveGatewayJoin); n != 4 {
+		t.Fatalf("LiveGatewayJoin appears %d times, want 4", n)
+	}
+}
+
+func TestUpsertGatewayDefinedOnce(t *testing.T) {
+	got := strings.Join(Provisioning(domain.DefaultRoles()), "\n")
+	if n := strings.Count(got, "ON CONFLICT (id) DO UPDATE SET boot"); n != 1 {
+		t.Fatalf("gateway upsert appears %d times, want 1", n)
+	}
+	up, join := strings.Index(got, "realtime._upsert_gateway(p_id text"), strings.Index(got, "realtime._join(p jsonb)")
+	if up < 0 || join < 0 || up > join {
+		t.Fatalf("_upsert_gateway at %d must precede _join at %d", up, join)
+	}
+	mustContain(t, got, "PERFORM realtime._upsert_gateway(p->>'gateway_id'")
+	mustContain(t, got, "realtime._join(jsonb), realtime._upsert_gateway(text, text, text, bigint)")
+}

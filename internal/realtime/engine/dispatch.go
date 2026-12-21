@@ -17,6 +17,7 @@ import (
 
 	"github.com/instancez/instancez/internal/domain"
 	"github.com/instancez/instancez/internal/realtime"
+	"github.com/instancez/instancez/internal/realtime/schema"
 )
 
 const (
@@ -28,7 +29,7 @@ const sqlDispatchBindings = `SELECT s.conn_id, s.topic, s.join_ref, s.role, COAL
   g.id AS gw, s.host, g.url, b.ord, b.id, b.event, b.schema_name, b.table_name, COALESCE(b.filter, '') AS filter, b.columns
 FROM realtime.bindings b
 JOIN realtime.subscriptions s ON s.conn_id = b.conn_id AND s.topic = b.topic
-JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
+JOIN ` + schema.LiveGatewayJoin + `
 WHERE b.schema_name = ANY($1::text[] || ARRAY['*']) AND b.table_name = ANY($2::text[] || ARRAY['*'])
   AND (s.token_exp IS NULL OR s.token_exp > now())
 ORDER BY s.conn_id, s.topic, b.ord`

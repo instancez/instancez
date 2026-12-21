@@ -21,12 +21,7 @@ FROM realtime.subscriptions WHERE conn_id = $1 AND topic = $2`
   can_read = $8, can_write = $9, can_persist = $10, can_presence_read = $11, can_presence_write = $12
 WHERE conn_id = $1 AND topic = $2 AND join_ref = $13`
 
-	// ponytail: a clock stepping back across a restart is ignored until the old lease expires (one lease TTL), then self-heals.
-	sqlUpsertGateway = `INSERT INTO realtime.gateways (id, boot, url, lease_expires)
-VALUES ($1, $2, $3, now() + $4::bigint * interval '1 millisecond')
-ON CONFLICT (id) DO UPDATE SET boot = EXCLUDED.boot, url = EXCLUDED.url,
-  lease_expires = greatest(realtime.gateways.lease_expires, EXCLUDED.lease_expires)
-WHERE realtime.gateways.boot COLLATE "C" <= EXCLUDED.boot COLLATE "C" OR realtime.gateways.lease_expires < now()`
+	sqlUpsertGateway = `SELECT realtime._upsert_gateway($1, $2, $3, $4::bigint)`
 
 	sqlExpireGateways = `DELETE FROM realtime.gateways WHERE lease_expires < now() - interval '10 minutes' RETURNING id`
 
@@ -34,7 +29,7 @@ WHERE realtime.gateways.boot COLLATE "C" <= EXCLUDED.boot COLLATE "C" OR realtim
 
 	// $1,$2: optional (conn, topic) filter; $3: gateway id filter, '' for any.
 	sqlDeadRows = `SELECT s.conn_id, s.topic, s.private FROM realtime.subscriptions s
-LEFT JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
+LEFT JOIN ` + schema.LiveGatewayJoin + `
 WHERE g.id IS NULL AND ($3 = '' OR s.gateway_id = $3)
   AND (cardinality($1::text[]) = 0 OR (s.conn_id, s.topic) IN (SELECT * FROM unnest($1::text[], $2::text[])))
 ORDER BY s.topic, s.conn_id LIMIT 5000`
@@ -71,12 +66,12 @@ RETURNING conn_id, topic, key, phx_ref, meta::text AS meta`
 RETURNING conn_id, topic, private, join_ref`
 
 	sqlRecipientGateways = `SELECT s.conn_id, s.topic, s.gateway_id, s.host, g.url FROM realtime.subscriptions s
-JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
+JOIN ` + schema.LiveGatewayJoin + `
 WHERE (s.conn_id, s.topic) IN (SELECT * FROM unnest($1::text[], $2::text[]))`
 
 	sqlLiveGateways = `SELECT DISTINCT s.topic, s.private, s.gateway_id, s.host, g.url
 FROM realtime.subscriptions s
-JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
+JOIN ` + schema.LiveGatewayJoin + `
 WHERE (s.topic, s.private) IN (SELECT * FROM unnest($1::text[], $2::boolean[]))`
 
 	sqlAuthorize = `SELECT read_ok, write_ok FROM realtime.authorize($1, $2::text[], $3::text[])`

@@ -597,3 +597,34 @@ func TestRealtimePresenceFunctionEdges(t *testing.T) {
 		t.Fatalf("presence rows: %v", n)
 	}
 }
+
+func TestUpgradeAddsUpsertGateway(t *testing.T) {
+	owner, req := rtSetup(t, rtConfig())
+	ctx := context.Background()
+	for _, q := range []string{
+		`DROP FUNCTION realtime._upsert_gateway(text, text, text, bigint) CASCADE`,
+		`CREATE OR REPLACE FUNCTION realtime._join(p jsonb) RETURNS jsonb LANGUAGE sql AS $$ SELECT '{}'::jsonb $$`,
+	} {
+		if _, err := owner.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	if err := app.NewMigrator(owner).Harden(ctx, rtConfig()); err != nil {
+		t.Fatalf("upgrade harden: %v", err)
+	}
+	tx := rtBegin(t, req, rtService)
+	args := rtJoinArgs("c", "room", map[string]any{"gateway_id": "gw-up", "boot": "b1"})
+	if _, err := tx.QueryRow(ctx, `SELECT realtime._join($1::jsonb)::text AS r`, args); err != nil {
+		t.Fatalf("_join after upgrade: %v", err)
+	}
+	if _, err := tx.QueryRow(ctx, `SELECT realtime._upsert_gateway('gw-lease', 'b1', 'http://x', 30000::bigint)::text AS r`); err != nil {
+		t.Fatalf("_upsert_gateway after upgrade: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	row, err := owner.QueryRow(ctx, `SELECT count(*) AS n FROM realtime.gateways WHERE id IN ('gw-up', 'gw-lease')`)
+	if err != nil || row["n"] != int64(2) {
+		t.Fatalf("gateways %v err %v", row, err)
+	}
+}

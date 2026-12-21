@@ -14,6 +14,7 @@ import (
 
 	"github.com/instancez/instancez/internal/domain"
 	"github.com/instancez/instancez/internal/realtime"
+	"github.com/instancez/instancez/internal/realtime/schema"
 )
 
 const (
@@ -31,7 +32,7 @@ RETURNING id::text AS id`
 
 	sqlRecipients = `SELECT s.topic, s.private, s.conn_id, s.join_ref, s.gateway_id, s.host, g.url
 FROM realtime.subscriptions s
-JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
+JOIN ` + schema.LiveGatewayJoin + `
 WHERE (s.topic, s.private) IN (SELECT * FROM unnest($1::text[], $2::boolean[])) AND s.can_read
   AND (s.token_exp IS NULL OR s.token_exp > now())
   AND ($3 OR s.conn_id <> $4)`

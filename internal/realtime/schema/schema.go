@@ -290,6 +290,7 @@ BEGIN
   END LOOP;
   PERFORM set_config('realtime.probe_write', 'off', true);
 END $$;`,
+		realtimeUpsertGatewayFunction,
 		realtimeLiveFunction,
 		realtimePresenceStateFunction,
 		realtimeJoinFunction,
@@ -297,13 +298,27 @@ END $$;`,
 	}
 }
 
+// LiveGatewayJoin joins a subscription row `s` to its gateway `g` while the gateway lease is live.
+const LiveGatewayJoin = `realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()`
+
+// realtimeUpsertGatewayFunction renews a gateway lease; the lease RPC and _join both call it.
+// ponytail: a clock stepping back across a restart is ignored until the old lease expires (one lease TTL), then self-heals.
+const realtimeUpsertGatewayFunction = `CREATE OR REPLACE FUNCTION realtime._upsert_gateway(p_id text, p_boot text, p_url text, p_lease_ms bigint) RETURNS void
+LANGUAGE sql SET search_path = pg_catalog AS $$
+  INSERT INTO realtime.gateways (id, boot, url, lease_expires)
+  VALUES (p_id, p_boot, p_url, now() + p_lease_ms * interval '1 millisecond')
+  ON CONFLICT (id) DO UPDATE SET boot = EXCLUDED.boot, url = EXCLUDED.url,
+    lease_expires = greatest(realtime.gateways.lease_expires, EXCLUDED.lease_expires)
+  WHERE realtime.gateways.boot COLLATE "C" <= EXCLUDED.boot COLLATE "C" OR realtime.gateways.lease_expires < now()
+$$;`
+
 // realtimeLiveFunction lists the live gateway targets of one channel.
 const realtimeLiveFunction = `CREATE OR REPLACE FUNCTION realtime._live(p_topic text, p_private boolean) RETURNS jsonb
 LANGUAGE sql SET search_path = pg_catalog AS $$
   SELECT coalesce(jsonb_agg(to_jsonb(r)), '[]') FROM (
     SELECT DISTINCT s.topic, s.private, s.gateway_id, s.host, g.url
     FROM realtime.subscriptions s
-    JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
+    JOIN ` + LiveGatewayJoin + `
     WHERE s.topic = p_topic AND s.private = p_private) r
 $$;`
 
@@ -313,7 +328,7 @@ LANGUAGE sql SET search_path = pg_catalog AS $$
   SELECT coalesce(jsonb_agg(jsonb_build_object('key', pr.key, 'phx_ref', pr.phx_ref, 'meta', pr.meta) ORDER BY pr.key, pr.updated_at), '[]')
   FROM realtime.presence pr
   JOIN realtime.subscriptions s ON s.conn_id = pr.conn_id AND s.topic = pr.topic
-  JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
+  JOIN ` + LiveGatewayJoin + `
   WHERE pr.topic = p_topic AND pr.private = p_private AND (s.token_exp IS NULL OR s.token_exp > now())
 $$;`
 
@@ -358,11 +373,7 @@ BEGIN
      (p->>'can_read')::boolean, (p->>'can_write')::boolean, (p->>'can_persist')::boolean,
      (p->>'can_presence_read')::boolean, (p->>'can_presence_write')::boolean, p->>'host');
 
-  INSERT INTO realtime.gateways (id, boot, url, lease_expires)
-  VALUES (p->>'gateway_id', p->>'boot', p->>'url', now() + (p->>'lease_ms')::bigint * interval '1 millisecond')
-  ON CONFLICT (id) DO UPDATE SET boot = EXCLUDED.boot, url = EXCLUDED.url,
-    lease_expires = greatest(realtime.gateways.lease_expires, EXCLUDED.lease_expires)
-  WHERE realtime.gateways.boot COLLATE "C" <= EXCLUDED.boot COLLATE "C" OR realtime.gateways.lease_expires < now();
+  PERFORM realtime._upsert_gateway(p->>'gateway_id', p->>'boot', p->>'url', (p->>'lease_ms')::bigint);
 
   v_cur := realtime._live(v_topic, v_private);
 
@@ -398,7 +409,7 @@ const presenceRateCalls = `CASE WHEN presence_window > now() - interval '30 seco
 // presenceResult is the _presence result; %[1]s holds the tracked key, %[2]s the previous entry.
 const presenceResult = `r AS (
   SELECT s.conn_id, s.join_ref, s.gateway_id, s.host, g.url
-  FROM realtime.subscriptions s JOIN realtime.gateways g ON g.id = s.gateway_id AND g.boot = s.boot AND g.lease_expires > now()
+  FROM realtime.subscriptions s JOIN ` + LiveGatewayJoin + `
   WHERE s.topic = v_topic AND s.private = v_private AND s.can_presence_read
     AND (s.token_exp IS NULL OR s.token_exp > now()) AND (s.presence_enabled OR s.conn_id = v_conn))
 SELECT jsonb_build_object('calls', (SELECT presence_calls FROM rl), 'key', (SELECT key FROM %[1]s),
@@ -470,8 +481,8 @@ func generateRealtimeFunctionGrants(roles domain.Roles) []string {
 		`REVOKE ALL ON FUNCTION realtime._ensure_partition(timestamp), realtime._probe(text, text[]), realtime._send(jsonb, bytea, text, text, boolean) FROM PUBLIC;`,
 		fmt.Sprintf(`GRANT EXECUTE ON FUNCTION realtime._ensure_partition(timestamp), realtime._probe(text, text[]), realtime._send(jsonb, bytea, text, text, boolean) TO %s;`, apiRoles),
 		fmt.Sprintf(`GRANT EXECUTE ON FUNCTION realtime.topic(), realtime.authorize(text, text[], text[]) TO %s;`, apiRoles),
-		`REVOKE ALL ON FUNCTION realtime._join(jsonb), realtime._presence(jsonb), realtime._live(text, boolean), realtime._presence_state(text, boolean) FROM PUBLIC;`,
-		fmt.Sprintf(`GRANT EXECUTE ON FUNCTION realtime._join(jsonb), realtime._presence(jsonb), realtime._live(text, boolean), realtime._presence_state(text, boolean) TO %s;`, roles.Service),
+		`REVOKE ALL ON FUNCTION realtime._join(jsonb), realtime._upsert_gateway(text, text, text, bigint), realtime._presence(jsonb), realtime._live(text, boolean), realtime._presence_state(text, boolean) FROM PUBLIC;`,
+		fmt.Sprintf(`GRANT EXECUTE ON FUNCTION realtime._join(jsonb), realtime._upsert_gateway(text, text, text, bigint), realtime._presence(jsonb), realtime._live(text, boolean), realtime._presence_state(text, boolean) TO %s;`, roles.Service),
 		`REVOKE ALL ON FUNCTION realtime._subscribed(text, text), realtime._ensure_buffer(), realtime.capture(), realtime.capture_update(), realtime.capture_prime(), realtime.capture_messages(), realtime.drain(), realtime.drain_gens() FROM PUBLIC;`,
 		fmt.Sprintf(`GRANT EXECUTE ON FUNCTION realtime.drain(), realtime.drain_gens() TO %s;`, apiRoles),
 	}
