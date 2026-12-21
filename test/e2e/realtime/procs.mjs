@@ -184,7 +184,6 @@ export async function startStack({
   const stack = {
     url: `http://${HOST}:${front.port}`,
     hosts: { a: HOST, b: HOST_B },
-    env,
     db,
     front,
     upstream,

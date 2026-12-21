@@ -32,6 +32,7 @@ import (
 	"github.com/instancez/instancez/internal/domain"
 	"github.com/instancez/instancez/internal/realtime"
 	"github.com/instancez/instancez/internal/testutil/dbboot"
+	"github.com/instancez/instancez/internal/testutil/procutil"
 )
 
 const gatewayMasterSecret = "compat-gateway-master"
@@ -351,6 +352,7 @@ func runGateway(t *testing.T, bin, port, serveURL string) error {
 		"INSTANCEZ_GATEWAY_DRAIN_SECONDS=0",
 	)
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	procutil.DieWithParent(cmd)
 	if err := cmd.Start(); err != nil {
 		return err
 	}

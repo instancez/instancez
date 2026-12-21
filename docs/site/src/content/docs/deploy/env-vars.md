@@ -148,7 +148,7 @@ Read by `inz serve` and `inz dev`. See [Realtime](/build/realtime/) for how the 
 | `INSTANCEZ_REALTIME_DISPATCH_BATCH` | `500` | Most captured rows a worker folds into one delivery when changes queue up behind a busy one. Minimum 1. A policy error or timeout drops the whole merged batch, so set it to `1` to isolate deliveries. |
 | `INSTANCEZ_REALTIME_DISPATCH_TIMEOUT` | `3s` | How long a write waits for a full queue, and how long one delivery may run, before it is dropped. Minimum `100ms`. |
 | `INSTANCEZ_REALTIME_LEASE_TTL` | `30s` | How long a gateway's lease lasts. Gateways renew every third of it. Sockets on a crashed gateway leave presence after about this plus one sweep. Minimum `16s`. |
-| `INSTANCEZ_REALTIME_SWEEP_INTERVAL` | `15s` | Most often a replica sweeps rows left by dead gateways. Minimum `1s`. |
+| `INSTANCEZ_REALTIME_SWEEP_INTERVAL` | `15s` | How often each replica sweeps rows left by dead gateways (on Lambda: at most this often, during requests). Minimum `1s`. |
 | `INSTANCEZ_REALTIME_BINDING_CACHE_TTL` | `5s` | How long a replica caches a table's change subscriptions between writes. Minimum `1ms`. |
 
 A cap lowers a YAML limit that is higher. `0` or unset means no cap. A value that is not a non-negative integer stops startup.

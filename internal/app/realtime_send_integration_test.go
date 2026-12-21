@@ -559,7 +559,6 @@ func TestRealtimeSendProvisioningIdempotent(t *testing.T) {
 	}
 }
 
-
 func TestBroadcastChangesNullOperationRaises(t *testing.T) {
 	_, req := sendSetup(t)
 	for _, op := range []string{"NULL", "''", "'insert'"} {

@@ -1,12 +1,11 @@
 import { deepStrictEqual } from 'node:assert/strict'
-// Defaults from internal/realtime/settings.go, in seconds; overridable via exported env.
 const UNIT = { ns: 1e-9, us: 1e-6, 'µs': 1e-6, 'μs': 1e-6, ms: 1e-3, s: 1, m: 60, h: 3600 }
 const DURATION = /^[-+]?(?:(?:\d+(?:\.\d*)?|\.\d+)(?:ns|us|µs|μs|ms|s|m|h))+$|^[-+]?0$/
 const PART = /(\d+(?:\.\d*)?|\.\d+)(ns|us|µs|μs|ms|s|m|h)/g
 
-// knob parses a Go duration from env (process env overlaid by `env`), else returns dflt seconds.
-export const knob = (env, name, dflt) => {
-  const v = { ...process.env, ...env }[name]
+// knob parses a Go duration from process env, else returns dflt seconds.
+export const knob = (name, dflt) => {
+  const v = process.env[name]
   if (v === undefined || v === '') return dflt
   if (!DURATION.test(v)) throw new Error(`bad duration ${name}=${v}`)
   if (v.startsWith('-')) throw new Error(`negative duration ${name}=${v}`)
@@ -15,10 +14,11 @@ export const knob = (env, name, dflt) => {
   return sum
 }
 
+// Defaults from internal/realtime/settings.go, in seconds; overridable via exported env.
 export const KNOBS = {
-  leaseTTL: knob({}, 'INSTANCEZ_REALTIME_LEASE_TTL', 30),
-  sweepEvery: knob({}, 'INSTANCEZ_REALTIME_SWEEP_INTERVAL', 15),
-  heartbeat: knob({}, 'INSTANCEZ_GATEWAY_HEARTBEAT_TIMEOUT', 60),
+  leaseTTL: knob('INSTANCEZ_REALTIME_LEASE_TTL', 30),
+  sweepEvery: knob('INSTANCEZ_REALTIME_SWEEP_INTERVAL', 15),
+  heartbeat: knob('INSTANCEZ_GATEWAY_HEARTBEAT_TIMEOUT', 60),
 }
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))

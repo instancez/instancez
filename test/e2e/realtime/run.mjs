@@ -14,6 +14,9 @@ for (const f of readdirSync(dir).filter((f) => f.endsWith('.mjs')).sort()) {
   cases.push(...(await import(pathToFileURL(path.join(dir, f)))).cases)
 }
 
+process.on('exit', killAll)
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { killAll(); process.exit(130) })
+
 const caseTimeoutMs = Number(process.env.RT_E2E_CASE_TIMEOUT_MS) || 180_000
 const withTimeout = (p, ms, name) => {
   let t
