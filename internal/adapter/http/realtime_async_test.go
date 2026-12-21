@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	nethttp "net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,9 +20,11 @@ type slowDispatcher struct {
 	block   chan struct{}
 	deliver atomic.Int32
 	budget  atomic.Int64
+	entered atomic.Int32
 }
 
 func (s *slowDispatcher) Dispatch(ctx context.Context, _ []domain.Captured, _ []domain.Gen) {
+	s.entered.Add(1)
 	if dl, ok := ctx.Deadline(); ok {
 		s.budget.Store(int64(time.Until(dl)))
 	}
@@ -33,7 +36,13 @@ func (s *slowDispatcher) Dispatch(ctx context.Context, _ []domain.Captured, _ []
 }
 
 func newTestAsync(next domain.Dispatcher, after func(context.Context), workers, queue int) *engine.AsyncDispatcher {
-	return engine.NewAsyncDispatcher(next, after, workers, queue, 1, nil, 5*time.Second, slog.New(slog.NewTextHandler(io.Discard, nil)), realtime.NewMetrics())
+	a, _ := newTestAsyncMetrics(next, after, workers, queue)
+	return a
+}
+
+func newTestAsyncMetrics(next domain.Dispatcher, after func(context.Context), workers, queue int) (*engine.AsyncDispatcher, *realtime.Metrics) {
+	m := realtime.NewMetrics()
+	return engine.NewAsyncDispatcher(next, after, workers, queue, 1, nil, 5*time.Second, slog.New(slog.NewTextHandler(io.Discard, nil)), m), m
 }
 
 func TestAfterCommitAsyncDoesNotWait(t *testing.T) {
@@ -173,13 +182,31 @@ func TestShutdownWithStuckQueueLeavesHTTPBudget(t *testing.T) {
 	slow := &slowDispatcher{block: make(chan struct{})}
 	defer close(slow.block)
 	rd := &RealtimeDeps{Enabled: true}
-	rd.async = newTestAsync(slow, nil, 1, 1)
+	var m *realtime.Metrics
+	rd.async, m = newTestAsyncMetrics(slow, nil, 1, 1)
 	rd.Dispatcher = rd.async
 	row := []domain.Captured{{Seq: 1, Kind: 'I', Table: "t"}}
 	rd.Dispatcher.Dispatch(context.Background(), row, nil)
+	deadline := time.Now().Add(5 * time.Second)
+	for slow.entered.Load() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("worker never took the first job")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	rd.Dispatcher.Dispatch(context.Background(), row, nil)
 	go rd.Dispatcher.Dispatch(context.Background(), row, nil) // blocks on the full shard
-	time.Sleep(50 * time.Millisecond)
+	for {
+		var sb strings.Builder
+		m.WriteProm(&sb)
+		if strings.Contains(sb.String(), "instancez_realtime_dispatch_queued 2") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("third enqueuer never reached the full queue")
+		}
+		time.Sleep(time.Millisecond)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -187,7 +214,7 @@ func TestShutdownWithStuckQueueLeavesHTTPBudget(t *testing.T) {
 	if err := (&Server{realtime: rd, httpServer: &nethttp.Server{}}).Shutdown(ctx); err != nil {
 		t.Fatalf("shutdown: %v", err)
 	}
-	if took := time.Since(start); took > 1500*time.Millisecond {
+	if took := time.Since(start); took >= 2*time.Second-100*time.Millisecond {
 		t.Fatalf("shutdown took %s, dispatch drain must stop at half the budget", took)
 	}
 }

@@ -570,8 +570,9 @@ func TestRunLeasesTicks(t *testing.T) {
 	eventually(t, "connected", func() bool { return len(e.hub.Hosts()) == 1 })
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
+	start := e.clk.Now()
 	go func() { e.hub.RunLeases(ctx, 20*time.Second); close(done) }()
-	time.Sleep(20 * time.Millisecond)
+	eventually(t, "lease timer armed", func() bool { return slices.Contains(e.clk.pending(), start.Add(20*time.Second)) })
 	if len(lu.hosts()) != 0 {
 		t.Fatalf("leased before the interval: %v", lu.hosts())
 	}

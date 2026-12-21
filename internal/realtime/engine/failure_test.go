@@ -55,7 +55,7 @@ func TestPrivateJoinDeniedWhenAuthorizeFails(t *testing.T) {
 			}
 			for _, m := range res.Messages {
 				if m.Event == "phx_reply" {
-					if status, _ := replyOf(t, res); status == "ok" {
+					if data(t, m)["status"] == "ok" {
 						t.Fatal("must not reply ok")
 					}
 				}
@@ -64,6 +64,15 @@ func TestPrivateJoinDeniedWhenAuthorizeFails(t *testing.T) {
 				t.Fatal("must not grant")
 			}
 		})
+	}
+}
+
+func TestAuthorizeTopicRejectsMissingRow(t *testing.T) {
+	f := newFix(t)
+	f.override(sqlAuthorize, func([]any) ([]map[string]any, error) { return nil, nil })
+	readOK, writeOK, err := f.e.AuthorizeTopic(context.Background(), Sub{SubTopic: "realtime:r"}, nil, nil)
+	if err == nil || readOK != nil || writeOK != nil {
+		t.Fatalf("got %v %v %v, want error and no grants", readOK, writeOK, err)
 	}
 }
 

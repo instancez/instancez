@@ -152,8 +152,8 @@ func TestSlowConsumerClosesImmediatelyWhenQueueFull(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.up.waitKind(t, "disconnect", 1)
-	if d := time.Since(start); d > time.Second {
-		t.Errorf("server took %s to drop a stalled peer, want < 1s", d)
+	if d := time.Since(start); d >= writeTimeout/2 {
+		t.Errorf("server took %s to drop a stalled peer, want well under the %s write timeout", d, writeTimeout)
 	}
 }
 

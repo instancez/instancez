@@ -246,19 +246,25 @@ func TestRateLimitCountsUntrackAndWindowResets(t *testing.T) {
 	}
 }
 
-func TestRateLimitWindowResetsAfterThirtySeconds(t *testing.T) {
-	if testing.Short() {
-		t.Skip("waits for the real window")
-	}
+func TestRateLimitWindowBoundary(t *testing.T) {
 	env := itSetup(t)
 	eng := env.engine("gw1", nil)
-	joinPresent(t, eng, "gw1", "c1", roomTopic, "")
-	for i := range 5 {
-		presFrame(t, eng, "gw1", "c1", roomTopic, "track", map[string]any{"i": i})
+	spend := func() {
+		for i := range 5 {
+			presFrame(t, eng, "gw1", "c1", roomTopic, "track", map[string]any{"i": i})
+		}
 	}
-	time.Sleep(31 * time.Second)
+	joinPresent(t, eng, "gw1", "c1", roomTopic, "")
+	spend()
+	env.exec(`UPDATE realtime.subscriptions SET presence_window = now() - interval '29 seconds'`)
+	if got := events(presFrame(t, eng, "gw1", "c1", roomTopic, "track", map[string]any{})); got[0] != "system" {
+		t.Fatalf("29s into the window must still close: %v", got)
+	}
+	joinPresent(t, eng, "gw1", "c1", roomTopic, "")
+	spend()
+	env.exec(`UPDATE realtime.subscriptions SET presence_window = now() - interval '31 seconds'`)
 	if status, _ := replyOf(t, presFrame(t, eng, "gw1", "c1", roomTopic, "track", map[string]any{})); status != "ok" {
-		t.Fatal("window must reset after 30 s")
+		t.Fatal("31s into the window must reset")
 	}
 }
 

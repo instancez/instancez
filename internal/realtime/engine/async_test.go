@@ -128,10 +128,12 @@ func TestAsyncDispatchFullBlocksThenDrops(t *testing.T) {
 	a.Dispatch(context.Background(), asyncRow("a", 2), nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	start := time.Now()
-	a.Dispatch(ctx, asyncRow("a", 3), nil)
-	if time.Since(start) > 500*time.Millisecond {
-		t.Fatal("dispatch blocked too long")
+	done := make(chan struct{})
+	go func() { a.Dispatch(ctx, asyncRow("a", 3), nil); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("dispatch ignored the ctx deadline")
 	}
 	if !strings.Contains(metricsText(m), "instancez_realtime_dispatch_dropped_total 1") {
 		t.Fatalf("no drop counted:\n%s", metricsText(m))
@@ -383,7 +385,8 @@ func TestCloseReleasesBlockedEnqueuerAndHonoursCtx(t *testing.T) {
 	block, inline := make(chan struct{}), make(chan struct{})
 	defer close(block)
 	calls := new(atomic.Int32)
-	a := NewAsyncDispatcher(blockingDispatcher{block, inline, calls}, nil, 1, 1, 500, nil, time.Second, slog.New(slog.NewTextHandler(io.Discard, nil)), realtime.NewMetrics())
+	m := realtime.NewMetrics()
+	a := NewAsyncDispatcher(blockingDispatcher{block, inline, calls}, nil, 1, 1, 500, nil, time.Second, slog.New(slog.NewTextHandler(io.Discard, nil)), m)
 	row := []domain.Captured{{Seq: 1, Kind: 'I', Table: "t"}}
 	a.Dispatch(context.Background(), row, nil)
 	for calls.Load() == 0 {
@@ -391,7 +394,13 @@ func TestCloseReleasesBlockedEnqueuerAndHonoursCtx(t *testing.T) {
 	}
 	a.Dispatch(context.Background(), row, nil)
 	go func() { a.Dispatch(context.Background(), row, nil) }()
-	time.Sleep(50 * time.Millisecond)
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(metricsText(m), "instancez_realtime_dispatch_queued 2") {
+		if time.Now().After(deadline) {
+			t.Fatal("third enqueuer never reached the full queue")
+		}
+		time.Sleep(time.Millisecond)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()

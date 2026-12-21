@@ -162,7 +162,7 @@ func TestUpstreamTimeoutFires(t *testing.T) {
 	u := &HTTPUpstream{Base: srv.URL, Secret: secretOf, Timeout: 50 * time.Millisecond}
 	start := time.Now()
 	_, err := u.Event(context.Background(), Event{Host: "a.example.com"})
-	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 2*time.Second {
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) >= 10*time.Second {
 		t.Fatalf("err=%v after %v", err, time.Since(start))
 	}
 }

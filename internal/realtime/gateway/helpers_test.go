@@ -66,6 +66,16 @@ func (c *fakeClock) Advance(d time.Duration) {
 	c.timers = keep
 }
 
+func (c *fakeClock) pending() []time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]time.Time, len(c.timers))
+	for i, t := range c.timers {
+		out[i] = t.at
+	}
+	return out
+}
+
 func (c *fakeClock) registered() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
