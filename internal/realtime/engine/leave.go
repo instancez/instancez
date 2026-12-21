@@ -25,7 +25,7 @@ func (e *sessions) dropSub(ctx context.Context, ev realtime.Event, sub Sub) (rea
 		outs    []realtime.Outbound
 		changes []fanoutChange
 	)
-	err := e.WithTopicLock(ctx, []TopicKey{key}, func(tx domain.Tx) error {
+	err := e.withTopicLock(ctx, []TopicKey{key}, func(tx domain.Tx) error {
 		var err error
 		outs, changes, err = e.dropTx(ctx, tx, sub.Conn, []TopicKey{key})
 		return err
@@ -77,7 +77,7 @@ func (e *sessions) dropConn(ctx context.Context, callerGW, conn, host, reason st
 		outs    []realtime.Outbound
 		changes []fanoutChange
 	)
-	err = e.WithTopicLock(ctx, keys, func(tx domain.Tx) error {
+	err = e.withTopicLock(ctx, keys, func(tx domain.Tx) error {
 		var err error
 		outs, changes, err = e.dropTx(ctx, tx, conn, keys)
 		return err
@@ -117,7 +117,7 @@ func (e *sessions) dropConns(ctx context.Context, conns []string) error {
 		outs    []realtime.Outbound
 		changes []fanoutChange
 	)
-	err = e.WithTopicLock(txCtx, keys, func(tx domain.Tx) error {
+	err = e.withTopicLock(txCtx, keys, func(tx domain.Tx) error {
 		var err error
 		outs, changes, err = e.dropPairsTx(txCtx, tx, pc, pt, keys)
 		return err

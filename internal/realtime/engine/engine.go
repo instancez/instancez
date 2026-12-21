@@ -94,11 +94,11 @@ func hostOf(ctx context.Context) string {
 
 // Dispatch fans committed changes out to subscribers; it never returns an error.
 func (e *Engine) Dispatch(ctx context.Context, host string, rows []domain.Captured, gens []domain.Gen) {
-	e.disp.Dispatch(ctx, host, rows, gens)
+	e.disp.dispatch(ctx, host, rows, gens)
 }
 
 // MaxChangesPerTx is the current per-transaction capture limit.
-func (e *Engine) MaxChangesPerTx() int { return e.disp.MaxChangesPerTx() }
+func (e *Engine) MaxChangesPerTx() int { return e.disp.maxChangesPerTx() }
 
 // enter checks the contract version, tags ctx with the host and opens the entry span.
 func enter(ctx context.Context, v int, host, name string, attrs ...attribute.KeyValue) (context.Context, trace.Span, error) {

@@ -196,7 +196,7 @@ func (d *dispatcher) fanOut(ctx context.Context, callerGW string, msgs []message
 	}
 	var mine []realtime.Outbound
 	if len(routed) > 0 {
-		if mine, err = d.r.Route(ctx, callerGW, routed); err != nil {
+		if mine, err = d.r.route(ctx, callerGW, routed); err != nil {
 			return nil, err
 		}
 	}

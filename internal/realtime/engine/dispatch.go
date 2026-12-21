@@ -130,8 +130,7 @@ type match struct {
 	hits []*boundSub
 }
 
-// Dispatch fans committed changes out to subscribers; it never returns an error.
-func (d *dispatcher) Dispatch(ctx context.Context, host string, rows []domain.Captured, gens []domain.Gen) {
+func (d *dispatcher) dispatch(ctx context.Context, host string, rows []domain.Captured, gens []domain.Gen) {
 	if len(rows) == 0 {
 		return
 	}
@@ -225,8 +224,7 @@ func (d *dispatcher) runDispatch(ctx context.Context, rows []domain.Captured, ge
 	return err
 }
 
-// MaxChangesPerTx is the current per-transaction capture limit.
-func (d *dispatcher) MaxChangesPerTx() int {
+func (d *dispatcher) maxChangesPerTx() int {
 	if d.d.Config == nil {
 		return 0
 	}
@@ -280,7 +278,7 @@ func (d *dispatcher) routeLogged(ctx context.Context, msgs []RoutedMsg) {
 	if len(msgs) == 0 {
 		return
 	}
-	if _, err := d.r.Route(ctx, "", msgs); err != nil {
+	if _, err := d.r.route(ctx, "", msgs); err != nil {
 		d.d.Logger.Warn("realtime route failed", "host", hostOf(ctx), "err", err)
 	}
 }

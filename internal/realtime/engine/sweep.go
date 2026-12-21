@@ -159,7 +159,7 @@ func (e *sweeper) reapBatch(ctx context.Context, callerGW string, q reapQuery, c
 		deleted int
 		cur     map[TopicKey][]gateway
 	)
-	err := e.WithTopicLock(ctx, keys, func(tx domain.Tx) error {
+	err := e.withTopicLock(ctx, keys, func(tx domain.Tx) error {
 		rows, err := tx.Query(ctx, q.sql, q.args(conns, topics)...)
 		if err != nil {
 			return err

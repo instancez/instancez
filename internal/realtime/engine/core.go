@@ -36,8 +36,8 @@ func (c *core) query(ctx context.Context, sql string, args ...any) ([]map[string
 	return rows, err
 }
 
-// WithTopicLock runs fn in one service tx holding every topic lock, taken in hash order.
-func (c *core) WithTopicLock(ctx context.Context, topics []TopicKey, fn func(tx domain.Tx) error) error {
+// withTopicLock runs fn in one service tx holding every topic lock, taken in hash order.
+func (c *core) withTopicLock(ctx context.Context, topics []TopicKey, fn func(tx domain.Tx) error) error {
 	keys := make([]string, 0, len(topics))
 	for _, k := range topics {
 		keys = append(keys, lockKey(k))
@@ -66,7 +66,7 @@ func (c *core) loadSub(ctx context.Context, conn, topic string) (*subRow, error)
 	return &r, nil
 }
 
-func (c *core) SubFor(ctx context.Context, conn, topic string) (*Sub, error) {
+func (c *core) subFor(ctx context.Context, conn, topic string) (*Sub, error) {
 	row, err := c.loadSub(ctx, conn, topic)
 	if err != nil || row == nil {
 		return nil, err

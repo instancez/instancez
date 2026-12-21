@@ -51,7 +51,7 @@ func (e *sessions) accessToken(ctx context.Context, ev realtime.Event, sub *subR
 		updated bool
 		leaves  []realtime.Outbound
 	)
-	err = e.WithTopicLock(ctx, []TopicKey{key}, func(tx domain.Tx) error {
+	err = e.withTopicLock(ctx, []TopicKey{key}, func(tx domain.Tx) error {
 		n, err := tx.Exec(ctx, sqlUpdateIdentity, sub.Conn, sub.Topic, id.session.Role, id.session.UserID, id.session.Email,
 			claimsJSON(id.claims), id.exp, caps.Read, caps.Write, caps.Persist, caps.PresenceRead, caps.PresenceWrite, sub.JoinRef)
 		if err != nil {

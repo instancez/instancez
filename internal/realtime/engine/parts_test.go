@@ -121,7 +121,7 @@ func TestPartsExportNothing(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, d := range f.Decls {
-			if fd, ok := d.(*ast.FuncDecl); ok && (recvName(fd) == "sessions" || recvName(fd) == "sweeper") && fd.Name.IsExported() {
+			if fd, ok := d.(*ast.FuncDecl); ok && guarded[recvName(fd)] && fd.Name.IsExported() {
 				t.Errorf("%s.%s is exported", recvName(fd), fd.Name.Name)
 			}
 		}

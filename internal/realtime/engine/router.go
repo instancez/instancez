@@ -50,8 +50,8 @@ type sendJob struct {
 
 type jobKey struct{ gw, host string }
 
-// Route returns the caller gateway's share and sends every other gateway's share.
-func (rt *router) Route(ctx context.Context, caller string, msgs []RoutedMsg) ([]realtime.Outbound, error) {
+// route returns the caller gateway's share and sends every other gateway's share.
+func (rt *router) route(ctx context.Context, caller string, msgs []RoutedMsg) ([]realtime.Outbound, error) {
 	var mine []realtime.Outbound
 	jobs := map[jobKey]*sendJob{}
 	reqHost := hostOf(ctx)
@@ -267,6 +267,6 @@ func (rt *router) deliverFrom(ctx context.Context, callerGW string, outs []realt
 			msgs = append(msgs, m)
 		}
 	}
-	routed, _ := rt.Route(ctx, callerGW, msgs)
+	routed, _ := rt.route(ctx, callerGW, msgs)
 	return append(mine, routed...)
 }

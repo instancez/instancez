@@ -2,6 +2,11 @@ package http
 
 import (
 	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -71,4 +76,17 @@ func TestNewRealtimeDispatchAndSweepModes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNoSecretSenderRefusesWithoutCounting(t *testing.T) {
+	var before strings.Builder
+	realtime.Default.WriteProm(&before)
+	s := remoteSender("", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	_, err := s.Send(context.Background(), "http://other:1/realtime/v1/_send", realtime.Batch{})
+	var se *realtime.StatusError
+	require.True(t, errors.As(err, &se), "got %v", err)
+	require.Equal(t, http.StatusUnauthorized, se.Code)
+	var after strings.Builder
+	realtime.Default.WriteProm(&after)
+	require.Equal(t, before.String(), after.String(), "the sender must not count; the engine does")
 }
