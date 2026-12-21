@@ -49,19 +49,19 @@ type txKey struct{}
 
 type fakeDB struct {
 	domain.Database
-	mu        sync.Mutex
-	handler   func(sql string, args []any) ([]map[string]any, error)
-	execRows  map[string]int64
-	stmts     []string
-	roles     []string
-	commits   int
-	rollbacks int
-	begins    int
-	sessions  func(stmts []domain.SessionStmt) ([][]map[string]any, error)
-	batches   int
-	unknown   []string
-	beginErr  error
-	rlsErr    error
+	mu         sync.Mutex
+	handler    func(sql string, args []any) ([]map[string]any, error)
+	execRows   map[string]int64
+	stmts      []string
+	roles      []string
+	commits    int
+	rollbacks  int
+	begins     int
+	sessions   func(stmts []domain.SessionStmt) ([][]map[string]any, error)
+	batches    int
+	unknownSQL []string
+	beginErr   error
+	rlsErr     error
 }
 
 func (f *fakeDB) WithRLS(ctx context.Context, s domain.Session) (context.Context, error) {
@@ -104,7 +104,7 @@ func (t *fakeTx) run(sql string, args []any) ([]map[string]any, error) {
 	t.f.mu.Lock()
 	t.f.stmts = append(t.f.stmts, sql)
 	if _, ok := queryName(sql); !ok {
-		t.f.unknown = append(t.f.unknown, sql)
+		t.f.unknownSQL = append(t.f.unknownSQL, sql)
 	}
 	t.f.mu.Unlock()
 	if t.f.handler == nil {
@@ -221,8 +221,8 @@ func newFix(t testing.TB) *fix {
 	t.Cleanup(func() {
 		f.db.mu.Lock()
 		defer f.db.mu.Unlock()
-		if len(f.db.unknown) > 0 {
-			t.Errorf("unregistered SQL: %q", f.db.unknown)
+		if len(f.db.unknownSQL) > 0 {
+			t.Errorf("unregistered SQL: %q", f.db.unknownSQL)
 		}
 	})
 	return f
@@ -1356,6 +1356,49 @@ func TestRouteBoundsConcurrency(t *testing.T) {
 	}
 }
 
+func TestRouteStopsQueueingWhenCtxEnds(t *testing.T) {
+	f := newFix(t)
+	release := make(chan struct{})
+	f.sender.onSend = func() { <-release }
+	var to []Target
+	for i := 0; i < maxConcurrentSends+8; i++ {
+		id := fmt.Sprint("gw", i+10)
+		to = append(to, Target{Recipient: realtime.Recipient{Conn: id}, GatewayID: id, URL: "http://" + id})
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.e.Route(ctx, "gw1", []RoutedMsg{{Event: "x", To: to}})
+		done <- err
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		f.sender.mu.Lock()
+		n := f.sender.active
+		f.sender.mu.Unlock()
+		if n == maxConcurrentSends {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d sends started", n)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if len(f.sender.batches) != maxConcurrentSends {
+		t.Fatalf("sent %d batches, want %d", len(f.sender.batches), maxConcurrentSends)
+	}
+	var prom strings.Builder
+	f.e.d.Metrics.WriteProm(&prom)
+	if !strings.Contains(prom.String(), `reason="http"} 8`) {
+		t.Fatalf("unsent jobs must be counted: %s", prom.String())
+	}
+}
+
 func TestRouteUnknownConnIsDroppedBeforeRouteReturns(t *testing.T) {
 	f := newFix(t)
 	f.sender.unknown = []string{"ghost1", "ghost2", "ghost3"}
@@ -1456,7 +1499,7 @@ func TestSendFanoutReachesEveryHostOfAGateway(t *testing.T) {
 		{ID: "gw1", URL: "http://gw1", Hosts: []string{"a.example.com", "b.example.com"}},
 		{ID: "gw2", URL: "http://gw2", Hosts: []string{"a.example.com", "b.example.com"}},
 	}}
-	f.e.sendFanout(withHost(context.Background(), "a.example.com"), "gw1", []fanoutChange{ch})
+	f.e.r.sendFanout(withHost(context.Background(), "a.example.com"), "gw1", []fanoutChange{ch})
 	var got []string
 	for url, bs := range f.sender.batches {
 		for _, b := range bs {
@@ -1481,7 +1524,7 @@ func TestDeliverFromKeepsBinaryFlag(t *testing.T) {
 	}
 	out := realtime.Outbound{Event: "broadcast", Data: json.RawMessage(`{}`), BinaryB64: "AQI=", Binary: true,
 		To: []realtime.Recipient{{Conn: "c2", Topic: "realtime:r", JoinRef: "1"}}}
-	f.e.deliverFrom(withHost(context.Background(), "h.example.com"), "gw1", []realtime.Outbound{out})
+	f.e.r.deliverFrom(withHost(context.Background(), "h.example.com"), "gw1", []realtime.Outbound{out})
 	b := f.sender.batches["http://gw2"]
 	if len(b) != 1 || len(b[0].Messages) != 1 || !b[0].Messages[0].Binary || b[0].Messages[0].BinaryB64 != "AQI=" {
 		t.Fatalf("binary flag lost: %+v", b)

@@ -726,8 +726,8 @@ func TestDispatchCacheSkippedWithoutHost(t *testing.T) {
 	row := cap2(1, 'I', "plain", msgRow(1), "")
 	f.e.Dispatch(context.Background(), "", []domain.Captured{row}, gens("plain"))
 	f.e.Dispatch(context.Background(), "", []domain.Captured{row}, gens("plain"))
-	if f.bindCall != 2 || len(f.e.disp.bindings) != 0 {
-		t.Fatalf("empty host must not use the cache: queries=%d entries=%d", f.bindCall, len(f.e.disp.bindings))
+	if f.bindCall != 2 || len(f.e.disp.st.bindings) != 0 {
+		t.Fatalf("empty host must not use the cache: queries=%d entries=%d", f.bindCall, len(f.e.disp.st.bindings))
 	}
 }
 

@@ -33,8 +33,8 @@ func (e *Engine) dropSub(ctx context.Context, ev realtime.Event, sub Sub) (realt
 	if err != nil {
 		return realtime.Result{}, err
 	}
-	e.sendFanout(ctx, ev.Gateway.ID, changes)
-	outs = e.deliverFrom(ctx, ev.Gateway.ID, outs)
+	e.r.sendFanout(ctx, ev.Gateway.ID, changes)
+	outs = e.r.deliverFrom(ctx, ev.Gateway.ID, outs)
 	chans := []realtime.ChannelOp{{Op: "del", Conn: sub.Conn, Topic: sub.Topic, JoinRef: sub.JoinRef}}
 	chans = append(chans, callerFanoutOps(ev.Gateway.ID, changes)...)
 	return realtime.Result{Messages: outs, Channels: chans}, nil
@@ -85,8 +85,8 @@ func (e *Engine) dropConn(ctx context.Context, callerGW, conn, host, reason stri
 	if err != nil {
 		return realtime.Result{}, err
 	}
-	e.sendFanout(ctx, callerGW, changes)
-	outs = e.deliverFrom(ctx, callerGW, outs)
+	e.r.sendFanout(ctx, callerGW, changes)
+	outs = e.r.deliverFrom(ctx, callerGW, outs)
 	e.d.Logger.Info("disconnect", "host", host, "conn_id", conn, "reason", reason, "channels", len(keys))
 	return realtime.Result{Messages: outs, Channels: callerFanoutOps(callerGW, changes)}, nil
 }
@@ -127,8 +127,8 @@ func (e *Engine) dropConns(ctx context.Context, conns []string) error {
 	}
 	sendCtx, cancelSend := context.WithTimeout(ctx, dropDeliverBudget)
 	defer cancelSend()
-	e.sendFanout(sendCtx, "", changes)
-	e.deliver(sendCtx, outs)
+	e.r.sendFanout(sendCtx, "", changes)
+	e.r.deliver(sendCtx, outs)
 	e.d.Logger.Info("disconnect", "host", hostOf(ctx), "reason", "unknown_conn", "conns", len(conns), "channels", len(pc))
 	return nil
 }

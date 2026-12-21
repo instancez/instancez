@@ -578,13 +578,13 @@ func TestRegressionBindingCacheDoesNotOutliveToken(t *testing.T) {
 	eng := d.eng("gw1", d.req)
 	d.join(eng, "c1", "", testPK, tbl("plain", nil))
 	d.dispatch(eng, ins1("plain", 1, userA))
-	eng.disp.mu.Lock()
-	for _, en := range eng.disp.bindings {
+	eng.disp.st.mu.Lock()
+	for _, en := range eng.disp.st.bindings {
 		for _, s := range en.subs {
 			s.exp = time.Now().Add(-time.Second)
 		}
 	}
-	eng.disp.mu.Unlock()
+	eng.disp.st.mu.Unlock()
 	d.reset()
 	d.dispatch(eng, ins1("plain", 2, userA))
 	if len(d.events()) != 0 {

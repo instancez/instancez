@@ -68,12 +68,12 @@ type bindingsPlan struct {
 }
 
 // planBindings validates before the join tx; a failing config with wait fails the join.
-func (e *Engine) planBindings(cfg JoinConfig) (bindingsPlan, error) {
+func (d *dispatcher) planBindings(cfg JoinConfig) (bindingsPlan, error) {
 	raw := cfg.PostgresChanges
 	if len(raw) == 0 {
 		return bindingsPlan{}, nil
 	}
-	echo, rows, msg := e.validateBindings(raw)
+	echo, rows, msg := d.validateBindings(raw)
 	if msg != "" && cfg.PostgresChangesOptions.Wait {
 		return bindingsPlan{}, &joinFailure{reason: "RealtimeDisabledForConfiguration: " + msg, metric: "invalid"}
 	}
@@ -108,13 +108,13 @@ func postgresSystem(s Sub, status, message string) realtime.Outbound {
 }
 
 // validateBindings is all-or-nothing; echo is nil when any entry cannot be decoded.
-func (e *Engine) validateBindings(raw []json.RawMessage) (echo []map[string]any, rows []bindingRow, msg string) {
+func (d *dispatcher) validateBindings(raw []json.RawMessage) (echo []map[string]any, rows []bindingRow, msg string) {
 	if len(raw) > maxBindingsPerChannel {
 		return nil, nil, fmt.Sprintf("Too many postgres_changes bindings, maximum %d", maxBindingsPerChannel)
 	}
 	var cfg *domain.Config
-	if e.d.Config != nil {
-		cfg = e.d.Config()
+	if d.d.Config != nil {
+		cfg = d.d.Config()
 	}
 	for i, r := range raw {
 		var b bindingIn

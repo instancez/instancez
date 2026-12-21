@@ -597,7 +597,7 @@ func TestBroadcastManyOneRecipientsQueryAndVerbatim(t *testing.T) {
 		{From: ok, Topic: "room", Private: true, Event: "", Data: json.RawMessage(`{}`)},
 		{From: ok, Topic: "room", Private: true, Event: "p", Data: json.RawMessage(`{}`), TTL: 60},
 	}
-	res, err := f.e.broadcastMany(context.Background(), sends)
+	res, err := f.e.disp.broadcastMany(context.Background(), sends)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -625,11 +625,11 @@ func TestBroadcastManyOneRecipientsQueryAndVerbatim(t *testing.T) {
 
 func TestBroadcastManyAllRejectedSkipsRecipients(t *testing.T) {
 	f := newBcFix(t, true)
-	res, err := f.e.broadcastMany(context.Background(), []send{{From: &Sub{}, Topic: "room", Event: "a", Data: json.RawMessage(`{}`)}})
+	res, err := f.e.disp.broadcastMany(context.Background(), []send{{From: &Sub{}, Topic: "room", Event: "a", Data: json.RawMessage(`{}`)}})
 	if err != nil || res[0].AckErr != "unauthorized" || len(f.recipArg) != 0 {
 		t.Fatalf("res %v err %v recip %d", res, err, len(f.recipArg))
 	}
-	if res, err := f.e.broadcastMany(context.Background(), nil); err != nil || len(res) != 0 {
+	if res, err := f.e.disp.broadcastMany(context.Background(), nil); err != nil || len(res) != 0 {
 		t.Fatalf("empty: %v %v", res, err)
 	}
 }
@@ -637,7 +637,7 @@ func TestBroadcastManyAllRejectedSkipsRecipients(t *testing.T) {
 func TestBroadcastManyRecipientsErrorSurfaces(t *testing.T) {
 	f := newBcFix(t, false)
 	f.recipErr = errors.New("db down")
-	_, err := f.e.broadcastMany(context.Background(), []send{{From: &Sub{CanWrite: true}, Topic: "room", Event: "a", Data: json.RawMessage(`{}`)}})
+	_, err := f.e.disp.broadcastMany(context.Background(), []send{{From: &Sub{CanWrite: true}, Topic: "room", Event: "a", Data: json.RawMessage(`{}`)}})
 	if err == nil {
 		t.Fatal("want error")
 	}

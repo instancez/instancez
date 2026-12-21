@@ -417,7 +417,7 @@ func TestDeliverDropsRecipientsOnExpiredGateways(t *testing.T) {
 	env.sender.batches = nil
 	env.sender.mu.Unlock()
 
-	eng.deliver(withHost(context.Background(), "h"), presenceDiffTo("c2", "c3", "nobody"))
+	eng.r.deliver(withHost(context.Background(), "h"), presenceDiffTo("c2", "c3", "nobody"))
 	if len(batchesOf(env, "http://gw3")) != 0 {
 		t.Fatal("expired gateway must get nothing")
 	}
@@ -430,8 +430,8 @@ func TestDeliverDropsRecipientsOnExpiredGateways(t *testing.T) {
 func TestDeliverWithNoRecipientsSendsNothing(t *testing.T) {
 	env := itSetup(t)
 	eng := env.engine("gw1", nil)
-	eng.deliver(context.Background(), nil)
-	eng.deliver(context.Background(), []realtime.Outbound{{Event: "x"}})
+	eng.r.deliver(context.Background(), nil)
+	eng.r.deliver(context.Background(), []realtime.Outbound{{Event: "x"}})
 	if len(env.sender.batches) != 0 {
 		t.Fatal("unexpected send")
 	}

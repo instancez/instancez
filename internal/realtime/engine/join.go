@@ -187,7 +187,7 @@ func (e *Engine) doJoin(ctx context.Context, ev realtime.Event, c chanID) (realt
 		}
 	}
 
-	bp, err := e.planBindings(p.Config)
+	bp, err := e.disp.planBindings(p.Config)
 	if err != nil {
 		return realtime.Result{}, err
 	}
@@ -200,7 +200,7 @@ func (e *Engine) doJoin(ctx context.Context, ev realtime.Event, c chanID) (realt
 	if err != nil {
 		return realtime.Result{}, err
 	}
-	e.sendFanout(ctx, ev.Gateway.ID, out.changes)
+	e.r.sendFanout(ctx, ev.Gateway.ID, out.changes)
 
 	j := out.join
 	var msgs []realtime.Outbound
@@ -214,7 +214,7 @@ func (e *Engine) doJoin(ctx context.Context, ev realtime.Event, c chanID) (realt
 		}
 		msgs = append(msgs, m)
 	}
-	msgs = append(msgs, e.deliverFrom(ctx, ev.Gateway.ID, out.leaveOut)...)
+	msgs = append(msgs, e.r.deliverFrom(ctx, ev.Gateway.ID, out.leaveOut)...)
 	chans := []realtime.ChannelOp{{Op: "set", Conn: c.conn, Topic: c.topic, JoinRef: c.joinRef, Grant: j.Grant}}
 	chans = append(chans, callerFanoutOps(ev.Gateway.ID, out.changes)...)
 	return realtime.Result{Messages: msgs, Channels: chans}, nil

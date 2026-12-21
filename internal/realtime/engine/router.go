@@ -37,6 +37,12 @@ type RoutedMsg struct {
 	To        []Target
 }
 
+// router sends batches to gateways and finds who holds a recipient.
+type router struct {
+	*core
+	dropConns func(ctx context.Context, conns []string) error // set by New; breaks the router to sessions cycle
+}
+
 type sendJob struct {
 	gw    gateway
 	batch realtime.Batch
@@ -45,7 +51,7 @@ type sendJob struct {
 type jobKey struct{ gw, host string }
 
 // Route returns the caller gateway's share and sends every other gateway's share.
-func (e *Engine) Route(ctx context.Context, caller string, msgs []RoutedMsg) ([]realtime.Outbound, error) {
+func (rt *router) Route(ctx context.Context, caller string, msgs []RoutedMsg) ([]realtime.Outbound, error) {
 	var mine []realtime.Outbound
 	jobs := map[jobKey]*sendJob{}
 	reqHost := hostOf(ctx)
@@ -71,39 +77,48 @@ func (e *Engine) Route(ctx context.Context, caller string, msgs []RoutedMsg) ([]
 			j.batch.Messages = append(j.batch.Messages, out)
 		}
 	}
-	e.dispatch(ctx, jobs)
+	rt.dispatch(ctx, jobs)
 	return mine, nil
 }
 
-func (e *Engine) senderFor(gwID string) realtime.Sender {
-	if e.d.Local.ID != "" && gwID == e.d.Local.ID && e.d.LocalSender != nil {
-		return e.d.LocalSender
+func (rt *router) senderFor(gwID string) realtime.Sender {
+	if rt.d.Local.ID != "" && gwID == rt.d.Local.ID && rt.d.LocalSender != nil {
+		return rt.d.LocalSender
 	}
-	return e.d.Remote
+	return rt.d.Remote
 }
 
 // dispatch sends batches concurrently, bounded; failures are counted and logged, never returned.
-func (e *Engine) dispatch(ctx context.Context, jobs map[jobKey]*sendJob) {
+func (rt *router) dispatch(ctx context.Context, jobs map[jobKey]*sendJob) {
 	if len(jobs) == 0 {
 		return
 	}
 	sem := make(chan struct{}, maxConcurrentSends)
 	var wg sync.WaitGroup
 	for _, j := range jobs {
+		if err := ctx.Err(); err != nil {
+			rt.d.Metrics.Inc("instancez_realtime_send_errors_total", sendErrReason(err))
+			continue
+		}
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			rt.d.Metrics.Inc("instancez_realtime_send_errors_total", sendErrReason(ctx.Err()))
+			continue
+		}
 		wg.Add(1)
-		sem <- struct{}{}
 		go func() {
 			defer func() { <-sem; wg.Done() }()
-			e.sendOne(ctx, *j)
+			rt.sendOne(ctx, *j)
 		}()
 	}
 	wg.Wait()
 }
 
-func (e *Engine) sendOne(ctx context.Context, j sendJob) {
-	sender := e.senderFor(j.gw.ID)
+func (rt *router) sendOne(ctx context.Context, j sendJob) {
+	sender := rt.senderFor(j.gw.ID)
 	if sender == nil {
-		e.d.Metrics.Inc("instancez_realtime_send_errors_total", "http")
+		rt.d.Metrics.Inc("instancez_realtime_send_errors_total", "http")
 		return
 	}
 	ctx, span := realtime.StartSpan(ctx, "realtime.send", trace.SpanKindClient,
@@ -112,22 +127,26 @@ func (e *Engine) sendOne(ctx context.Context, j sendJob) {
 	resp, err := sender.Send(ctx, j.gw.URL, j.batch)
 	realtime.EndSpan(span, err)
 	if err != nil {
-		reason := "http"
-		var se *realtime.StatusError
-		switch {
-		case errors.Is(err, context.DeadlineExceeded):
-			reason = "timeout"
-		case errors.As(err, &se) && (se.Code == 401 || se.Code == 403):
-			reason = "unauthorized"
-		}
-		e.d.Metrics.Inc("instancez_realtime_send_errors_total", reason)
-		e.d.Logger.Warn("realtime send failed", "host", j.batch.Host, "gateway", j.gw.ID, "reason", reason)
+		reason := sendErrReason(err)
+		rt.d.Metrics.Inc("instancez_realtime_send_errors_total", reason)
+		rt.d.Logger.Warn("realtime send failed", "host", j.batch.Host, "gateway", j.gw.ID, "reason", reason)
 		return
 	}
 	if len(resp.Unknown) > 0 {
-		e.d.Metrics.Add("instancez_realtime_send_errors_total", int64(len(resp.Unknown)), "unknown_conn")
-		e.dropUnknown(ctx, j.batch.Host, resp.Unknown)
+		rt.d.Metrics.Add("instancez_realtime_send_errors_total", int64(len(resp.Unknown)), "unknown_conn")
+		rt.dropUnknown(ctx, j.batch.Host, resp.Unknown)
 	}
+}
+
+func sendErrReason(err error) string {
+	var se *realtime.StatusError
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.As(err, &se) && (se.Code == 401 || se.Code == 403):
+		return "unauthorized"
+	}
+	return "http"
 }
 
 func urlHost(raw string) string {
@@ -148,15 +167,15 @@ func recipients(b realtime.Batch) int {
 
 // dropUnknown deletes the rows of conns a gateway no longer holds, in one tx, within dropBudget.
 // No caller gateway is passed so its peers on that gateway get the leave over /send.
-func (e *Engine) dropUnknown(ctx context.Context, host string, conns []string) {
+func (rt *router) dropUnknown(ctx context.Context, host string, conns []string) {
 	ctx = context.WithoutCancel(withHost(ctx, host))
-	if err := e.dropConns(ctx, conns); err != nil {
-		e.d.Logger.Warn("drop unknown conns failed", "host", host, "conns", len(conns), "err", err)
+	if err := rt.dropConns(ctx, conns); err != nil {
+		rt.d.Logger.Warn("drop unknown conns failed", "host", host, "conns", len(conns), "err", err)
 	}
 }
 
 // sendFanout tells every gateway but the caller to switch a topic's fanout mode.
-func (e *Engine) sendFanout(ctx context.Context, callerGW string, changes []fanoutChange) {
+func (rt *router) sendFanout(ctx context.Context, callerGW string, changes []fanoutChange) {
 	jobs := map[jobKey]*sendJob{}
 	reqHost := hostOf(ctx)
 	for _, ch := range changes {
@@ -176,7 +195,7 @@ func (e *Engine) sendFanout(ctx context.Context, callerGW string, changes []fano
 			}
 		}
 	}
-	e.dispatch(ctx, jobs)
+	rt.dispatch(ctx, jobs)
 }
 
 // callerFanoutOps are the fanout ops answered in the response of the calling gateway.
@@ -197,4 +216,49 @@ func cmpHosts(hosts []string, reqHost string) []string {
 		out = append(out, cmp.Or(h, reqHost))
 	}
 	return slices.Compact(out)
+}
+
+// deliver finds the live gateway of every recipient and sends each its share.
+func (rt *router) deliver(ctx context.Context, outs []realtime.Outbound) {
+	rt.deliverFrom(ctx, "", outs)
+}
+
+// deliverFrom is deliver for a request from callerGW, whose own share is returned; outs without recipients pass through.
+func (rt *router) deliverFrom(ctx context.Context, callerGW string, outs []realtime.Outbound) []realtime.Outbound {
+	var mine []realtime.Outbound
+	var conns, topics []string
+	for _, o := range outs {
+		if len(o.To) == 0 {
+			mine = append(mine, o)
+		}
+		for _, r := range o.To {
+			conns, topics = append(conns, r.Conn), append(topics, r.Topic)
+		}
+	}
+	if len(conns) == 0 {
+		return mine
+	}
+	rows, err := rt.query(ctx, sqlRecipientGateways, conns, topics)
+	if err != nil {
+		rt.d.Logger.Warn("realtime deliver lookup failed", "host", hostOf(ctx), "err", err)
+		return mine
+	}
+	where := make(map[[2]string]gateway, len(rows))
+	for _, r := range rows {
+		where[[2]string{str(r["conn_id"]), str(r["topic"])}] = gateway{ID: str(r["gateway_id"]), URL: str(r["url"]), Hosts: []string{str(r["host"])}}
+	}
+	msgs := make([]RoutedMsg, 0, len(outs))
+	for _, o := range outs {
+		m := RoutedMsg{Event: o.Event, Data: o.Data, BinaryB64: o.BinaryB64, Binary: o.Binary, Meta: o.Meta}
+		for _, r := range o.To {
+			if g, ok := where[[2]string{r.Conn, r.Topic}]; ok {
+				m.To = append(m.To, Target{Recipient: r, GatewayID: g.ID, URL: g.URL, Host: g.Hosts[0]})
+			}
+		}
+		if len(m.To) > 0 {
+			msgs = append(msgs, m)
+		}
+	}
+	routed, _ := rt.Route(ctx, callerGW, msgs)
+	return append(mine, routed...)
 }

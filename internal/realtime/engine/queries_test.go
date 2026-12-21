@@ -56,8 +56,8 @@ func TestFakeRecordsUnregisteredSQL(t *testing.T) {
 	if _, err := tx.Query(ctx, sqlMaintain); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"SELECT 1"}; !slices.Equal(db.unknown, want) {
-		t.Fatalf("unknown = %q, want %q", db.unknown, want)
+	if want := []string{"SELECT 1"}; !slices.Equal(db.unknownSQL, want) {
+		t.Fatalf("unknownSQL = %q, want %q", db.unknownSQL, want)
 	}
 }
 

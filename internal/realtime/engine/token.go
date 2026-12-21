@@ -82,7 +82,7 @@ func (e *Engine) accessToken(ctx context.Context, ev realtime.Event, sub *subRow
 		Private: sub.Private, Read: caps.Read, Write: caps.Write, Presence: sub.PresenceEnabled,
 		Self: sub.Self, Ack: sub.Ack, Exp: id.exp, Vsn: sub.Vsn, Fanout: fanoutMode(len(gws[key])), Limits: e.limits(),
 	}
-	ok.Messages = append(ok.Messages, e.deliverFrom(ctx, ev.Gateway.ID, leaves)...)
+	ok.Messages = append(ok.Messages, e.r.deliverFrom(ctx, ev.Gateway.ID, leaves)...)
 	ok.Channels = []realtime.ChannelOp{{Op: "set", Conn: sub.Conn, Topic: sub.Topic, JoinRef: sub.JoinRef, Grant: grant}}
 	return ok, nil
 }

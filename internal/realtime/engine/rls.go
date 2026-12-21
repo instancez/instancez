@@ -114,7 +114,7 @@ type stmtOwner struct {
 }
 
 // checkRLS returns, per identity and table, the primary keys the identity may read. Anything missing is denied.
-func (e *Engine) checkRLS(ctx context.Context, lt *lazyTx, metas map[tableKey]TableMeta, need *rlsNeed) map[rlsKey]map[string]bool {
+func (d *dispatcher) checkRLS(ctx context.Context, lt *lazyTx, metas map[tableKey]TableMeta, need *rlsNeed) map[rlsKey]map[string]bool {
 	allowed := map[rlsKey]map[string]bool{}
 	idents := make([]string, 0, len(need.sess))
 	for id := range need.sess {
@@ -122,12 +122,12 @@ func (e *Engine) checkRLS(ctx context.Context, lt *lazyTx, metas map[tableKey]Ta
 	}
 	slices.Sort(idents)
 	for chunk := range slices.Chunk(idents, identsPerBatch) {
-		e.rlsChunk(ctx, lt, metas, need, chunk, allowed)
+		d.rlsChunk(ctx, lt, metas, need, chunk, allowed)
 	}
 	return allowed
 }
 
-func (e *Engine) rlsChunk(ctx context.Context, lt *lazyTx, metas map[tableKey]TableMeta, need *rlsNeed, idents []string, allowed map[rlsKey]map[string]bool) {
+func (d *dispatcher) rlsChunk(ctx context.Context, lt *lazyTx, metas map[tableKey]TableMeta, need *rlsNeed, idents []string, allowed map[rlsKey]map[string]bool) {
 	var stmts []domain.SessionStmt
 	var owners []stmtOwner
 	for _, id := range idents {
@@ -135,8 +135,8 @@ func (e *Engine) rlsChunk(ctx context.Context, lt *lazyTx, metas map[tableKey]Ta
 			sql, ok := rlsSQL(metas[tk])
 			set := need.sets[rlsKey{id, tk}]
 			if !ok {
-				e.warnRLSUnsupported(tk)
-				e.d.Metrics.Add("instancez_realtime_rls_checks_total", int64(len(set.vals)), "error")
+				d.warnRLSUnsupported(tk)
+				d.d.Metrics.Add("instancez_realtime_rls_checks_total", int64(len(set.vals)), "error")
 				continue
 			}
 			for off := 0; off < len(set.vals); off += maxPKsPerStmt {
@@ -161,21 +161,21 @@ func (e *Engine) rlsChunk(ctx context.Context, lt *lazyTx, metas map[tableKey]Ta
 	if len(stmts) == 0 {
 		return
 	}
-	res, err := e.runSessions(ctx, lt, stmts)
+	res, err := d.runSessions(ctx, lt, stmts)
 	if err != nil {
 		lt.reset()
 		if len(idents) > 1 && ctx.Err() == nil {
 			mid := len(idents) / 2
-			e.rlsChunk(ctx, lt, metas, need, idents[:mid], allowed)
-			e.rlsChunk(ctx, lt, metas, need, idents[mid:], allowed)
+			d.rlsChunk(ctx, lt, metas, need, idents[:mid], allowed)
+			d.rlsChunk(ctx, lt, metas, need, idents[mid:], allowed)
 			return
 		}
 		n := 0
 		for _, o := range owners {
 			n += o.size
 		}
-		e.d.Metrics.Add("instancez_realtime_rls_checks_total", int64(n), "error")
-		e.d.Logger.Warn("realtime rls check failed", "host", hostOf(ctx), "identities", len(idents), "err", err)
+		d.d.Metrics.Add("instancez_realtime_rls_checks_total", int64(n), "error")
+		d.d.Logger.Warn("realtime rls check failed", "host", hostOf(ctx), "identities", len(idents), "err", err)
 		return
 	}
 	var allow, deny int64
@@ -197,14 +197,14 @@ func (e *Engine) rlsChunk(ctx context.Context, lt *lazyTx, metas map[tableKey]Ta
 		deny += int64(o.size - len(ok))
 	}
 	if allow > 0 {
-		e.d.Metrics.Add("instancez_realtime_rls_checks_total", allow, "allow")
+		d.d.Metrics.Add("instancez_realtime_rls_checks_total", allow, "allow")
 	}
 	if deny > 0 {
-		e.d.Metrics.Add("instancez_realtime_rls_checks_total", deny, "deny")
+		d.d.Metrics.Add("instancez_realtime_rls_checks_total", deny, "deny")
 	}
 }
 
-func (e *Engine) runSessions(ctx context.Context, lt *lazyTx, stmts []domain.SessionStmt) ([][]map[string]any, error) {
+func (d *dispatcher) runSessions(ctx context.Context, lt *lazyTx, stmts []domain.SessionStmt) ([][]map[string]any, error) {
 	tx, err := lt.get()
 	if err != nil {
 		return nil, err
@@ -228,17 +228,17 @@ func sortedTables(n *rlsNeed, ident string) []tableKey {
 }
 
 // warnRLSUnsupported logs a table whose primary key cannot be probed, at most once a minute per table.
-func (e *Engine) warnRLSUnsupported(tk tableKey) {
-	d := &e.disp
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.warned == nil {
-		d.warned = map[tableKey]time.Time{}
+func (d *dispatcher) warnRLSUnsupported(tk tableKey) {
+	st := &d.st
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.warned == nil {
+		st.warned = map[tableKey]time.Time{}
 	}
-	now := e.d.Now()
-	if last, ok := d.warned[tk]; ok && now.Sub(last) < time.Minute {
+	now := d.d.Now()
+	if last, ok := st.warned[tk]; ok && now.Sub(last) < time.Minute {
 		return
 	}
-	d.warned[tk] = now
-	e.d.Logger.Warn("realtime rls check skipped: unsupported primary key type", "table", tk.Table)
+	st.warned[tk] = now
+	d.d.Logger.Warn("realtime rls check skipped: unsupported primary key type", "table", tk.Table)
 }

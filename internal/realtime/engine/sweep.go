@@ -92,14 +92,6 @@ func (e *Engine) sweep(ctx context.Context, callerGW string) int {
 	return n
 }
 
-func (e *Engine) execCount(ctx context.Context, sql string, args ...any) (n int64, err error) {
-	err = e.withTx(ctx, serviceSession, func(tx domain.Tx) (err error) {
-		n, err = tx.Exec(ctx, sql, args...)
-		return err
-	})
-	return n, err
-}
-
 // noteBoot sweeps a gateway's older-boot rows the first time this process sees a newer boot.
 func (e *Engine) noteBoot(ctx context.Context, gw realtime.GatewayRef) {
 	e.mu.Lock()
@@ -185,50 +177,7 @@ func (e *Engine) reapBatch(ctx context.Context, callerGW string, q reapQuery, ca
 			changes = append(changes, fanoutChange{key: k, mode: fanoutMode(len(g)), gws: g})
 		}
 	}
-	e.sendFanout(ctx, callerGW, changes)
-	e.deliver(ctx, outs)
+	e.r.sendFanout(ctx, callerGW, changes)
+	e.r.deliver(ctx, outs)
 	return deleted, nil
-}
-
-// deliver finds the live gateway of every recipient and sends each its share.
-func (e *Engine) deliver(ctx context.Context, outs []realtime.Outbound) { e.deliverFrom(ctx, "", outs) }
-
-// deliverFrom is deliver for a request from callerGW, whose own share is returned; outs without recipients pass through.
-func (e *Engine) deliverFrom(ctx context.Context, callerGW string, outs []realtime.Outbound) []realtime.Outbound {
-	var mine []realtime.Outbound
-	var conns, topics []string
-	for _, o := range outs {
-		if len(o.To) == 0 {
-			mine = append(mine, o)
-		}
-		for _, r := range o.To {
-			conns, topics = append(conns, r.Conn), append(topics, r.Topic)
-		}
-	}
-	if len(conns) == 0 {
-		return mine
-	}
-	rows, err := e.query(ctx, sqlRecipientGateways, conns, topics)
-	if err != nil {
-		e.d.Logger.Warn("realtime deliver lookup failed", "host", hostOf(ctx), "err", err)
-		return mine
-	}
-	where := make(map[[2]string]gateway, len(rows))
-	for _, r := range rows {
-		where[[2]string{str(r["conn_id"]), str(r["topic"])}] = gateway{ID: str(r["gateway_id"]), URL: str(r["url"]), Hosts: []string{str(r["host"])}}
-	}
-	msgs := make([]RoutedMsg, 0, len(outs))
-	for _, o := range outs {
-		m := RoutedMsg{Event: o.Event, Data: o.Data, BinaryB64: o.BinaryB64, Binary: o.Binary, Meta: o.Meta}
-		for _, r := range o.To {
-			if g, ok := where[[2]string{r.Conn, r.Topic}]; ok {
-				m.To = append(m.To, Target{Recipient: r, GatewayID: g.ID, URL: g.URL, Host: g.Hosts[0]})
-			}
-		}
-		if len(m.To) > 0 {
-			msgs = append(msgs, m)
-		}
-	}
-	routed, _ := e.Route(ctx, callerGW, msgs)
-	return append(mine, routed...)
 }

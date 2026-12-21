@@ -20,51 +20,8 @@ type TopicKey struct {
 
 var serviceSession = domain.Session{Role: domain.JWTRoleService, IsAuthenticated: true}
 
-func (e *Engine) withTx(ctx context.Context, s domain.Session, fn func(domain.Tx) error) error {
-	sctx, err := e.d.DB.WithRLS(ctx, s)
-	if err != nil {
-		return err
-	}
-	tx, err := e.d.DB.Begin(sctx)
-	if err != nil {
-		return err
-	}
-	if err := fn(tx); err != nil {
-		_ = tx.Rollback(context.WithoutCancel(ctx))
-		return err
-	}
-	return tx.Commit(ctx)
-}
-
-func (e *Engine) query(ctx context.Context, sql string, args ...any) ([]map[string]any, error) {
-	var rows []map[string]any
-	err := e.withTx(ctx, serviceSession, func(tx domain.Tx) (err error) {
-		rows, err = tx.Query(ctx, sql, args...)
-		return err
-	})
-	return rows, err
-}
-
 func lockKey(k TopicKey) string {
 	return strconv.FormatBool(k.Private) + ":" + k.Topic
-}
-
-// WithTopicLock runs fn in one service tx holding every topic lock, taken in hash order.
-func (e *Engine) WithTopicLock(ctx context.Context, topics []TopicKey, fn func(tx domain.Tx) error) error {
-	keys := make([]string, 0, len(topics))
-	for _, k := range topics {
-		keys = append(keys, lockKey(k))
-	}
-	slices.Sort(keys)
-	keys = slices.Compact(keys)
-	return e.withTx(ctx, serviceSession, func(tx domain.Tx) error {
-		if len(keys) > 0 {
-			if _, err := tx.Exec(ctx, sqlLockTopics, keys); err != nil {
-				return err
-			}
-		}
-		return fn(tx)
-	})
 }
 
 type gateway struct {
@@ -142,18 +99,6 @@ type subRow struct {
 	PresenceEnabled bool
 }
 
-func (e *Engine) loadSub(ctx context.Context, conn, topic string) (*subRow, error) {
-	rows, err := e.query(ctx, sqlGetSub, conn, topic)
-	if err != nil || len(rows) == 0 {
-		return nil, err
-	}
-	r, err := parseSubRow(rows[0])
-	if err != nil {
-		return nil, err
-	}
-	return &r, nil
-}
-
 func parseSubRow(r map[string]any) (subRow, error) {
 	var claims map[string]any
 	if c := str(r["claims"]); c != "" {
@@ -176,14 +121,6 @@ func parseSubRow(r map[string]any) (subRow, error) {
 		s.TokenExp = &t
 	}
 	return s, nil
-}
-
-func (e *Engine) SubFor(ctx context.Context, conn, topic string) (*Sub, error) {
-	row, err := e.loadSub(ctx, conn, topic)
-	if err != nil || row == nil {
-		return nil, err
-	}
-	return &row.Sub, nil
 }
 
 // sessionFor rebuilds app.jwt as x.<claims>.x, which is all auth.jwt() reads.

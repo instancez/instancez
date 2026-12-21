@@ -345,7 +345,7 @@ func TestRegressionUnknownConnLeaveReachesPeersOnItsGateway(t *testing.T) {
 	joinPresent(t, eng, "gw1", "trk", roomTopic, "ada")
 	presFrame(t, eng, "gw1", "trk", roomTopic, "track", map[string]any{"n": 1})
 	resetSender(env)
-	eng.dropUnknown(context.Background(), "h", []string{"trk"})
+	eng.r.dropUnknown(context.Background(), "h", []string{"trk"})
 	if leavesSeen(t, env, "obs", "ada") != 1 {
 		t.Fatalf("peer on the same gateway must get the leave over /send: %v", sentDiffs(env, "http://gw1", "obs"))
 	}
@@ -359,7 +359,7 @@ func TestRegressionUnknownConnLeaveDeliveryOutlivesDropBudget(t *testing.T) {
 	presFrame(t, eng, "gw1", "trk", roomTopic, "track", map[string]any{"n": 1})
 	resetSender(env)
 	env.sender.left = nil
-	eng.dropUnknown(context.Background(), "h", []string{"trk"})
+	eng.r.dropUnknown(context.Background(), "h", []string{"trk"})
 	if len(env.sender.left) == 0 {
 		t.Fatal("no leave was sent")
 	}

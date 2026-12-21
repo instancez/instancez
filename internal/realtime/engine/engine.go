@@ -38,14 +38,15 @@ type Deps struct {
 }
 
 type Engine struct {
-	d Deps
+	*core
 
 	mu           sync.Mutex
 	lastSweep    time.Time
 	lastMaintain time.Time
 	boots        map[string]string
 
-	disp dispatchState
+	r    *router
+	disp *dispatcher
 }
 
 func New(d Deps) *Engine {
@@ -67,7 +68,11 @@ func New(d Deps) *Engine {
 	if d.BindingCacheTTL <= 0 {
 		d.BindingCacheTTL = realtime.DefaultBindingCacheTTL
 	}
-	return &Engine{d: d, boots: map[string]string{}}
+	c := &core{d: d}
+	e := &Engine{core: c, boots: map[string]string{}}
+	e.r = &router{core: c, dropConns: e.dropConns}
+	e.disp = &dispatcher{core: c, r: e.r}
+	return e
 }
 
 // InlineSweep reports Lambda mode: requests sweep and no background sweeper runs.
@@ -84,6 +89,19 @@ func hostOf(ctx context.Context) string {
 	h, _ := ctx.Value(hostKey{}).(string)
 	return h
 }
+
+// Route returns the caller gateway's share and sends every other gateway's share.
+func (e *Engine) Route(ctx context.Context, caller string, msgs []RoutedMsg) ([]realtime.Outbound, error) {
+	return e.r.Route(ctx, caller, msgs)
+}
+
+// Dispatch fans committed changes out to subscribers; it never returns an error.
+func (e *Engine) Dispatch(ctx context.Context, host string, rows []domain.Captured, gens []domain.Gen) {
+	e.disp.Dispatch(ctx, host, rows, gens)
+}
+
+// MaxChangesPerTx is the current per-transaction capture limit.
+func (e *Engine) MaxChangesPerTx() int { return e.disp.MaxChangesPerTx() }
 
 func (e *Engine) Event(ctx context.Context, ev realtime.Event) (realtime.Result, error) {
 	if err := realtime.CheckVersion(ev.V); err != nil {
@@ -136,21 +154,6 @@ func (e *Engine) event(ctx context.Context, ev realtime.Event) (realtime.Result,
 		}
 	}
 	return res, err
-}
-
-func (e *Engine) realtimeConfig() *domain.Realtime {
-	if e.d.Config == nil {
-		return nil
-	}
-	if c := e.d.Config(); c != nil {
-		return c.Realtime
-	}
-	return nil
-}
-
-func (e *Engine) limits() realtime.Limits {
-	l, _ := realtime.Effective(e.realtimeConfig().EffectiveLimits(), e.d.Caps)
-	return l
 }
 
 func (e *Engine) connect(ev realtime.Event) realtime.Result {
@@ -254,3 +257,9 @@ func mustJSON(v any) json.RawMessage {
 	}
 	return b
 }
+
+// Limits returns the effective realtime limits.
+func (e *Engine) Limits() realtime.Limits { return e.limits() }
+
+// PublicChannelsEnabled reports whether public channels are allowed.
+func (e *Engine) PublicChannelsEnabled() bool { return e.realtimeConfig().PublicChannelsEnabled() }

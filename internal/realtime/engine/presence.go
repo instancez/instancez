@@ -272,7 +272,7 @@ func (e *Engine) settle(ctx context.Context, ev realtime.Event, s *Sub, o presen
 		msgs = append(msgs, realtime.Outbound{Event: "presence_state", Data: encodeState(o.state), To: c.noRef().to()})
 	}
 	if diff != nil && len(o.to) > 0 {
-		mine, rerr := e.Route(ctx, s.GatewayID, []RoutedMsg{{Event: "presence_diff", Data: diff, To: o.to}})
+		mine, rerr := e.r.Route(ctx, s.GatewayID, []RoutedMsg{{Event: "presence_diff", Data: diff, To: o.to}})
 		if rerr != nil {
 			e.d.Logger.Warn("realtime presence diff failed", "host", hostOf(ctx), "topic", c.topic, "err", rerr)
 		}

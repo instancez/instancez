@@ -43,9 +43,9 @@ func BenchmarkDispatch10kColdBindings(b *testing.B) {
 	row := cap2(1, 'I', "plain", msgRow(1), "")
 	b.ReportAllocs()
 	for b.Loop() {
-		f.e.disp.mu.Lock()
-		f.e.disp.bindings = nil
-		f.e.disp.mu.Unlock()
+		f.e.disp.st.mu.Lock()
+		f.e.disp.st.bindings = nil
+		f.e.disp.st.mu.Unlock()
 		f.sender.mu.Lock()
 		f.sender.batches = nil
 		f.sender.mu.Unlock()
