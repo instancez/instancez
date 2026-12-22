@@ -250,18 +250,28 @@ func TestCorkConnCloseSendsCorkedBytes(t *testing.T) {
 	}
 }
 
-func TestCorkConnCloseSkipsFlushWhileSendIsStuck(t *testing.T) {
-	f := &fakeNetConn{}
-	cc := &corkConn{Conn: f}
-	cc.cork()
-	_, _ = cc.Write([]byte("echo"))
-	cc.mu.Lock()
-	defer cc.mu.Unlock()
-	if err := cc.Close(); err != nil {
-		t.Fatal(err)
+func TestCorkConnCloseBoundsAStuckSend(t *testing.T) {
+	server, client := net.Pipe()
+	defer func() { _ = client.Close() }()
+	cc := &corkConn{Conn: server}
+	sent := make(chan error, 1)
+	go func() {
+		_, err := cc.Write([]byte("nobody reads this"))
+		sent <- err
+	}()
+	for deadline := time.Now().Add(5 * time.Second); cc.mu.TryLock(); time.Sleep(time.Millisecond) {
+		cc.mu.Unlock()
+		if time.Now().After(deadline) {
+			t.Fatal("send never started")
+		}
 	}
-	if len(f.writes) != 0 || !f.closed {
-		t.Fatalf("writes = %q closed = %v, want an immediate close", f.writes, f.closed)
+	start := time.Now()
+	_ = cc.Close()
+	if took := time.Since(start); took > closeGrace+2*time.Second {
+		t.Fatalf("Close took %v behind a stuck send, want about closeGrace", took)
+	}
+	if err := <-sent; err == nil {
+		t.Fatal("stuck send succeeded after Close")
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -15,9 +16,10 @@ var corkBufs = sync.Pool{New: func() any { b := make([]byte, 0, corkFlushAt); re
 // corkConn holds writes while corked so a batch of frames leaves in one syscall.
 type corkConn struct {
 	net.Conn
-	mu     sync.Mutex
-	corked bool
-	buf    *[]byte
+	mu      sync.Mutex
+	corked  bool
+	buf     *[]byte
+	closing atomic.Bool
 }
 
 func (cc *corkConn) Write(p []byte) (int, error) {
@@ -65,21 +67,24 @@ func (cc *corkConn) flushLocked() error {
 	return err
 }
 
-// Close sends corked bytes first, such as the library's close echo, unless a send is stuck.
+// Close sends corked bytes first, such as the library's close echo, within closeGrace.
 func (cc *corkConn) Close() error {
-	if cc.mu.TryLock() {
-		if cc.buf != nil && len(*cc.buf) > 0 {
-			_ = cc.SetWriteDeadline(time.Now().Add(closeGrace))
-			_, _ = cc.Conn.Write(*cc.buf)
-			*cc.buf = (*cc.buf)[:0]
-		}
-		cc.mu.Unlock()
+	cc.closing.Store(true)
+	_ = cc.SetWriteDeadline(time.Now().Add(closeGrace))
+	cc.mu.Lock()
+	if cc.buf != nil && len(*cc.buf) > 0 {
+		_, _ = cc.Conn.Write(*cc.buf)
+		*cc.buf = (*cc.buf)[:0]
 	}
+	cc.mu.Unlock()
 	return cc.Conn.Close()
 }
 
 func (cc *corkConn) send(p []byte) (int, error) {
 	_ = cc.SetWriteDeadline(time.Now().Add(writeTimeout))
+	if cc.closing.Load() {
+		_ = cc.SetWriteDeadline(time.Now().Add(closeGrace))
+	}
 	return cc.Conn.Write(p)
 }
 
