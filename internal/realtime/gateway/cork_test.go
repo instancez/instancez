@@ -289,3 +289,46 @@ func TestPeerCloseDuringCorkedBatchIsClean(t *testing.T) {
 		t.Fatalf("client close = %v, want the echo the server corked", err)
 	}
 }
+
+func TestCorkConnCloseBoundsQueuedSendsTogether(t *testing.T) {
+	server, client := net.Pipe()
+	defer func() { _ = client.Close() }()
+	cc := &corkConn{Conn: server}
+	const senders = 4
+	sent := make(chan error, senders)
+	for range senders {
+		go func() {
+			_, err := cc.Write([]byte("nobody reads this"))
+			sent <- err
+		}()
+	}
+	for deadline := time.Now().Add(5 * time.Second); cc.mu.TryLock(); time.Sleep(time.Millisecond) {
+		cc.mu.Unlock()
+		if time.Now().After(deadline) {
+			t.Fatal("send never started")
+		}
+	}
+	time.Sleep(20 * time.Millisecond)
+	start := time.Now()
+	_ = cc.Close()
+	if took := time.Since(start); took > 2*closeGrace {
+		t.Fatalf("Close took %v behind %d queued sends, want one closeGrace in total", took, senders)
+	}
+	for range senders {
+		if err := <-sent; err == nil {
+			t.Fatal("send succeeded after Close")
+		}
+	}
+}
+
+func TestCorkConnWriteAfterCloseFails(t *testing.T) {
+	server, client := net.Pipe()
+	defer func() { _ = client.Close() }()
+	cc := &corkConn{Conn: server}
+	cc.cork()
+	_ = cc.Close()
+	if _, err := cc.Write([]byte("late")); err == nil {
+		t.Fatal("corked write after Close succeeded, want an error")
+	}
+	_ = cc.uncork()
+}

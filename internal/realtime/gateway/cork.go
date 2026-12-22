@@ -19,7 +19,7 @@ type corkConn struct {
 	mu      sync.Mutex
 	corked  bool
 	buf     *[]byte
-	closing atomic.Bool
+	closeAt atomic.Int64
 }
 
 func (cc *corkConn) Write(p []byte) (int, error) {
@@ -67,11 +67,12 @@ func (cc *corkConn) flushLocked() error {
 	return err
 }
 
-// Close sends corked bytes first, such as the library's close echo, within closeGrace.
+// Close sends corked bytes first, such as the library's close echo, all within one closeGrace.
 func (cc *corkConn) Close() error {
-	cc.closing.Store(true)
-	_ = cc.SetWriteDeadline(time.Now().Add(closeGrace))
+	cc.closeAt.CompareAndSwap(0, time.Now().Add(closeGrace).UnixNano())
+	_ = cc.SetWriteDeadline(time.Unix(0, cc.closeAt.Load()))
 	cc.mu.Lock()
+	cc.corked = false
 	if cc.buf != nil && len(*cc.buf) > 0 {
 		_, _ = cc.Conn.Write(*cc.buf)
 		*cc.buf = (*cc.buf)[:0]
@@ -82,8 +83,8 @@ func (cc *corkConn) Close() error {
 
 func (cc *corkConn) send(p []byte) (int, error) {
 	_ = cc.SetWriteDeadline(time.Now().Add(writeTimeout))
-	if cc.closing.Load() {
-		_ = cc.SetWriteDeadline(time.Now().Add(closeGrace))
+	if at := cc.closeAt.Load(); at != 0 {
+		_ = cc.SetWriteDeadline(time.Unix(0, at))
 	}
 	return cc.Conn.Write(p)
 }
