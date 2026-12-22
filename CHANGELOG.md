@@ -4,6 +4,8 @@ All notable changes to instancez are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.0.21] - 2026-12-21
+
 ### Added
 
 - Realtime: supabase-js `channel()` now works. Postgres changes (`realtime: true` on a table), broadcast over WebSocket and REST including binary payloads, persisted broadcasts with replay, presence, private channels through `realtime.policies`, and `setAuth` token refresh. It runs inside `inz serve` with no extra setup. See the Realtime guide.
@@ -538,7 +540,8 @@ First tagged release.
 - CLI: `init`, `dev`, `serve`, `validate`, `bundle`, `doctor`, `status`, `login`, `logout`, `whoami`, `deploy`, `cloud`
 - Deployment targets: Docker, Docker Compose, Kubernetes (Helm chart), AWS Lambda
 
-[Unreleased]: https://github.com/instancez/instancez/compare/v0.0.20...HEAD
+[Unreleased]: https://github.com/instancez/instancez/compare/v0.0.21...HEAD
+[0.0.21]: https://github.com/instancez/instancez/compare/v0.0.20...v0.0.21
 [0.0.20]: https://github.com/instancez/instancez/compare/v0.0.19...v0.0.20
 [0.0.19]: https://github.com/instancez/instancez/compare/v0.0.18...v0.0.19
 [0.0.18]: https://github.com/instancez/instancez/compare/v0.0.17...v0.0.18
