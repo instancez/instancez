@@ -10,22 +10,24 @@ import (
 
 const corkFlushAt = 64 << 10
 
+var corkBufs = sync.Pool{New: func() any { b := make([]byte, 0, corkFlushAt); return &b }}
+
 // corkConn holds writes while corked so a batch of frames leaves in one syscall.
 type corkConn struct {
 	net.Conn
 	mu     sync.Mutex
 	corked bool
-	buf    []byte
+	buf    *[]byte
 }
 
 func (cc *corkConn) Write(p []byte) (int, error) {
 	cc.mu.Lock()
 	defer cc.mu.Unlock()
-	if !cc.corked {
+	if !cc.corked || cc.buf == nil || (len(*cc.buf) == 0 && len(p) >= corkFlushAt) {
 		return cc.send(p)
 	}
-	cc.buf = append(cc.buf, p...)
-	if len(cc.buf) >= corkFlushAt {
+	*cc.buf = append(*cc.buf, p...)
+	if len(*cc.buf) >= corkFlushAt {
 		if err := cc.flushLocked(); err != nil {
 			return 0, err
 		}
@@ -33,10 +35,12 @@ func (cc *corkConn) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (cc *corkConn) cork(sizeHint int) {
+func (cc *corkConn) cork() {
 	cc.mu.Lock()
 	cc.corked = true
-	cc.buf = make([]byte, 0, min(sizeHint, corkFlushAt))
+	if cc.buf == nil {
+		cc.buf = corkBufs.Get().(*[]byte)
+	}
 	cc.mu.Unlock()
 }
 
@@ -45,17 +49,33 @@ func (cc *corkConn) uncork() error {
 	defer cc.mu.Unlock()
 	cc.corked = false
 	err := cc.flushLocked()
+	if cc.buf != nil && cap(*cc.buf) <= 2*corkFlushAt {
+		corkBufs.Put(cc.buf)
+	}
 	cc.buf = nil
 	return err
 }
 
 func (cc *corkConn) flushLocked() error {
-	if len(cc.buf) == 0 {
+	if cc.buf == nil || len(*cc.buf) == 0 {
 		return nil
 	}
-	_, err := cc.send(cc.buf)
-	cc.buf = cc.buf[:0]
+	_, err := cc.send(*cc.buf)
+	*cc.buf = (*cc.buf)[:0]
 	return err
+}
+
+// Close sends corked bytes first, such as the library's close echo, unless a send is stuck.
+func (cc *corkConn) Close() error {
+	if cc.mu.TryLock() {
+		if cc.buf != nil && len(*cc.buf) > 0 {
+			_ = cc.SetWriteDeadline(time.Now().Add(closeGrace))
+			_, _ = cc.Conn.Write(*cc.buf)
+			*cc.buf = (*cc.buf)[:0]
+		}
+		cc.mu.Unlock()
+	}
+	return cc.Conn.Close()
 }
 
 func (cc *corkConn) send(p []byte) (int, error) {

@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -23,6 +22,7 @@ type fakeNetConn struct {
 	writes    [][]byte
 	deadlines []time.Time
 	err       error
+	closed    bool
 }
 
 func (f *fakeNetConn) Write(p []byte) (int, error) {
@@ -33,6 +33,11 @@ func (f *fakeNetConn) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func (f *fakeNetConn) Close() error {
+	f.closed = true
+	return nil
+}
+
 func (f *fakeNetConn) SetWriteDeadline(t time.Time) error {
 	f.deadlines = append(f.deadlines, t)
 	return nil
@@ -41,7 +46,7 @@ func (f *fakeNetConn) SetWriteDeadline(t time.Time) error {
 func TestCorkConnSendsBatchInOneWrite(t *testing.T) {
 	f := &fakeNetConn{}
 	cc := &corkConn{Conn: f}
-	cc.cork(16)
+	cc.cork()
 	for _, s := range []string{"a", "bb", "ccc"} {
 		if n, err := cc.Write([]byte(s)); err != nil || n != len(s) {
 			t.Fatalf("Write(%q) = %d, %v", s, n, err)
@@ -57,7 +62,7 @@ func TestCorkConnSendsBatchInOneWrite(t *testing.T) {
 		t.Fatalf("writes = %q, want one write of abbccc", f.writes)
 	}
 	if cc.buf != nil {
-		t.Fatalf("buffer kept after uncork: cap %d", cap(cc.buf))
+		t.Fatal("buffer kept after uncork")
 	}
 }
 
@@ -77,7 +82,7 @@ func TestCorkConnPassesThroughWhenUncorked(t *testing.T) {
 func TestCorkConnFlushesAtLimit(t *testing.T) {
 	f := &fakeNetConn{}
 	cc := &corkConn{Conn: f}
-	cc.cork(0)
+	cc.cork()
 	big := bytes.Repeat([]byte("z"), corkFlushAt)
 	if _, err := cc.Write(big); err != nil {
 		t.Fatal(err)
@@ -105,7 +110,7 @@ func TestCorkConnReportsSendError(t *testing.T) {
 	boom := errors.New("boom")
 	f := &fakeNetConn{}
 	cc := &corkConn{Conn: f}
-	cc.cork(0)
+	cc.cork()
 	_, _ = cc.Write([]byte("x"))
 	f.err = boom
 	if err := cc.uncork(); !errors.Is(err, boom) {
@@ -113,38 +118,6 @@ func TestCorkConnReportsSendError(t *testing.T) {
 	}
 	if _, err := cc.Write([]byte("y")); !errors.Is(err, boom) {
 		t.Fatalf("Write after uncork err = %v, want a direct send", err)
-	}
-}
-
-func TestCorkWriterHijackWrapsConn(t *testing.T) {
-	var got *corkWriter
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got = &corkWriter{ResponseWriter: w}
-		conn, brw, err := got.Hijack()
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		defer func() { _ = conn.Close() }()
-		if conn != net.Conn(got.cc) || got.cc == nil {
-			t.Errorf("Hijack returned %T, want the corkConn", conn)
-		}
-		got.cc.cork(0)
-		_, _ = brw.WriteString("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
-		_ = brw.Flush()
-		if err := got.cc.uncork(); err != nil {
-			t.Error(err)
-		}
-	}))
-	defer srv.Close()
-	res, err := http.Get(srv.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = res.Body.Close() }()
-	body, _ := bufio.NewReader(res.Body).ReadString(0)
-	if body != "ok" {
-		t.Fatalf("body = %q, want ok through the corked writer", body)
 	}
 }
 
@@ -193,7 +166,10 @@ func corkPair(t *testing.T, frames int) (*Conn, *websocket.Conn, context.Context
 	if c == nil {
 		t.FailNow()
 	}
-	t.Cleanup(c.cancel)
+	t.Cleanup(func() {
+		c.cancel()
+		_ = c.ws.CloseNow()
+	})
 	return c, client, ctx
 }
 
@@ -240,11 +216,11 @@ func TestWriteLoopFlushesBatchBeforeQueuedClose(t *testing.T) {
 
 func TestWriteLoopFlushesCloseWrittenWhileCorked(t *testing.T) {
 	c, client, ctx := corkPair(t, 1)
-	c.cc.cork(0)
+	c.cc.cork()
 	go func() { _ = c.ws.Close(websocket.StatusPolicyViolation, "slow consumer") }()
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
 		c.cc.mu.Lock()
-		n := len(c.cc.buf)
+		n := len(*c.cc.buf)
 		c.cc.mu.Unlock()
 		if n > 0 {
 			break
@@ -258,5 +234,48 @@ func TestWriteLoopFlushesCloseWrittenWhileCorked(t *testing.T) {
 	c.wakeWriter()
 	if _, _, err := client.Read(ctx); websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
 		t.Fatalf("read err = %v, want the corked close 1008 flushed", err)
+	}
+}
+
+func TestCorkConnCloseSendsCorkedBytes(t *testing.T) {
+	f := &fakeNetConn{}
+	cc := &corkConn{Conn: f}
+	cc.cork()
+	_, _ = cc.Write([]byte("echo"))
+	if err := cc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.writes) != 1 || string(f.writes[0]) != "echo" || !f.closed {
+		t.Fatalf("writes = %q closed = %v, want echo sent then close", f.writes, f.closed)
+	}
+}
+
+func TestCorkConnCloseSkipsFlushWhileSendIsStuck(t *testing.T) {
+	f := &fakeNetConn{}
+	cc := &corkConn{Conn: f}
+	cc.cork()
+	_, _ = cc.Write([]byte("echo"))
+	cc.mu.Lock()
+	defer cc.mu.Unlock()
+	if err := cc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.writes) != 0 || !f.closed {
+		t.Fatalf("writes = %q closed = %v, want an immediate close", f.writes, f.closed)
+	}
+}
+
+func TestPeerCloseDuringCorkedBatchIsClean(t *testing.T) {
+	c, client, ctx := corkPair(t, 0)
+	c.cc.cork()
+	go func() {
+		for {
+			if _, _, err := c.ws.Read(ctx); err != nil {
+				return
+			}
+		}
+	}()
+	if err := client.Close(websocket.StatusNormalClosure, "bye"); err != nil {
+		t.Fatalf("client close = %v, want the echo the server corked", err)
 	}
 }

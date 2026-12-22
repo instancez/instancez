@@ -178,7 +178,7 @@ func (c *Conn) writeLoop() {
 			c.outInflight = len(batch)
 			c.outMu.Unlock()
 			if len(batch) > 1 {
-				c.cc.cork(batchBytes(batch))
+				c.cc.cork()
 			}
 			for _, it := range batch {
 				if it.closing {
@@ -188,7 +188,7 @@ func (c *Conn) writeLoop() {
 					c.closeWS(it.closeCode, it.closeText)
 					return
 				}
-				// The socket's write deadline bounds this; teardown's CloseNow unblocks it.
+				// Read's ctx or teardown's CloseNow closes the socket; the write deadline bounds a stall.
 				if c.writeFailed(c.ws.Write(context.Background(), it.typ, it.data)) {
 					return
 				}
@@ -212,14 +212,6 @@ func (c *Conn) writeFailed(err error) bool {
 	c.setReason("error")
 	c.cancel()
 	return true
-}
-
-// batchBytes estimates a batch's wire size, allowing 10 server header bytes per frame.
-func batchBytes(batch []outItem) (n int) {
-	for _, it := range batch {
-		n += len(it.data) + 10
-	}
-	return n
 }
 
 func (c *Conn) readLoop() {
