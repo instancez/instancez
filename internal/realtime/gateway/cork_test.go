@@ -294,7 +294,7 @@ func TestCorkConnCloseBoundsQueuedSendsTogether(t *testing.T) {
 	server, client := net.Pipe()
 	defer func() { _ = client.Close() }()
 	cc := &corkConn{Conn: server}
-	const senders = 4
+	const senders = 8
 	sent := make(chan error, senders)
 	for range senders {
 		go func() {
@@ -308,7 +308,7 @@ func TestCorkConnCloseBoundsQueuedSendsTogether(t *testing.T) {
 			t.Fatal("send never started")
 		}
 	}
-	time.Sleep(20 * time.Millisecond)
+	time.Sleep(50 * time.Millisecond)
 	start := time.Now()
 	_ = cc.Close()
 	if took := time.Since(start); took > 2*closeGrace {
