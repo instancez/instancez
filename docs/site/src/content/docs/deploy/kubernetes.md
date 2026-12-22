@@ -107,6 +107,31 @@ ingress:
       secretName: instancez-tls
 ```
 
+## Realtime gateway
+
+By default the serve pods hold the WebSockets. To run them in a separate Deployment, enable the gateway. Create a Secret with `masterSecret` and `serveSecret`, where `serveSecret` is the output of `inz gateway secret --host <ingress.host>`:
+
+```bash
+kubectl create secret generic instancez-realtime \
+  --from-literal=masterSecret="$MASTER" \
+  --from-literal=serveSecret="$(INSTANCEZ_GATEWAY_MASTER_SECRET=$MASTER inz gateway secret --host instancez.example.com)"
+```
+
+```yaml
+realtime:
+  gateway:
+    enabled: true
+    replicas: 2
+    secretRef: instancez-realtime
+ingress:
+  enabled: true
+  host: instancez.example.com
+```
+
+The chart adds a gateway Deployment that runs `inz gateway` with a `/ready` probe and a 90 second termination grace period, plus a Service. The ingress sends `/realtime/v1/websocket` to it. `ingress.host` and `secretRef` are required. Set `realtime.enabled: false` to turn realtime off.
+
+Tune the sockets with `realtime.gateway.env`, for example `INSTANCEZ_GATEWAY_HEARTBEAT_TIMEOUT: "60s"`, `INSTANCEZ_GATEWAY_IDLE_TIMEOUT: "10m"` and `INSTANCEZ_GATEWAY_OUTBOUND_QUEUE: "1024"`.
+
 ## Upgrading
 
 ```bash

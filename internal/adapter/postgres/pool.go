@@ -3,7 +3,9 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -46,6 +48,31 @@ func NewRequest(ctx context.Context, databaseURL string, poolCfg domain.PoolConf
 	}
 	db.roles = &roles
 	return domain.RequestDB{Database: db}, nil
+}
+
+// NewRealtime opens a lazy, separately sized pool with the same connection settings and roles as base.
+func NewRealtime(ctx context.Context, base domain.RequestDB, maxConns int) (domain.RequestDB, error) {
+	b, ok := base.Database.(*DB)
+	if !ok || b.roles == nil {
+		return domain.RequestDB{}, fmt.Errorf("realtime pool: base must be a postgres request pool")
+	}
+	if maxConns < 1 {
+		return domain.RequestDB{}, fmt.Errorf("realtime pool: max conns must be >= 1, got %d", maxConns)
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, realtimePoolConfig(b.pool.Config(), maxConns))
+	if err != nil {
+		return domain.RequestDB{}, &domain.DatabaseError{Op: "connect", Err: err}
+	}
+	return domain.RequestDB{Database: &DB{pool: pool, roles: b.roles}}, nil
+}
+
+// realtimePoolConfig copies base with Exec mode: one flight per statement, pooler-safe.
+func realtimePoolConfig(base *pgxpool.Config, maxConns int) *pgxpool.Config {
+	cfg := base.Copy()
+	cfg.MaxConns = int32(maxConns)
+	cfg.MinConns = 0
+	cfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
+	return cfg
 }
 
 // New creates a new DB from a Postgres connection URL and pool config.
@@ -235,7 +262,7 @@ func withTx[T any](ctx context.Context, db *DB, fn func(domain.Tx) (T, error)) (
 		return zero, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return zero, &domain.DatabaseError{Op: "commit", Err: err}
+		return zero, err
 	}
 	return result, nil
 }
@@ -392,23 +419,29 @@ func (db *DB) WithRLS(ctx context.Context, session domain.Session) (context.Cont
 	return contextWithSession(ctx, session), nil
 }
 
-// Begin starts a new transaction. Session GUCs, request-id, and (on the
-// request pool) SET LOCAL ROLE are all batched into a single Exec to keep
-// the per-request hot path to one round-trip.
+// Begin acquires a conn and starts a transaction with session setup in one round trip.
 func (db *DB) Begin(ctx context.Context) (domain.Tx, error) {
-	tx, err := db.pool.Begin(ctx)
+	c, err := db.pool.Acquire(ctx)
 	if err != nil {
 		return nil, &domain.DatabaseError{Op: "begin", Err: err}
 	}
-
-	if stmt := buildSessionSetup(ctx, db.roles); stmt != "" {
-		if _, err := tx.Exec(ctx, stmt); err != nil {
-			_ = tx.Rollback(ctx)
-			return nil, &domain.DatabaseError{Op: "set_session_vars", Err: err}
-		}
+	if _, err := c.Exec(ctx, "BEGIN;"+buildSessionSetup(ctx, db.roles)); err != nil {
+		_ = rollbackConn(c)
+		c.Release()
+		return nil, &domain.DatabaseError{Op: "set_session_vars", Err: err}
 	}
-	return &Tx{tx: tx}, nil
+	return &Tx{c: c, roles: db.roles}, nil
 }
+
+// rollbackConn is a best-effort ROLLBACK that ignores the caller's ctx, which may already be cancelled.
+func rollbackConn(c *pgxpool.Conn) error {
+	ctx, cancel := context.WithTimeout(context.Background(), rollbackTimeout)
+	defer cancel()
+	_, err := c.Exec(ctx, "ROLLBACK")
+	return err
+}
+
+const rollbackTimeout = 5 * time.Second
 
 // buildSessionSetup composes the SET LOCAL statements for a transaction.
 // Role names come from Roles which is validated at construction; literal
@@ -428,29 +461,7 @@ func buildSessionSetup(ctx context.Context, roles *domain.Roles) string {
 		hasSession = true
 	}
 	if hasSession {
-		role := session.Role
-		if role == "" {
-			if session.IsAuthenticated {
-				role = "authenticated"
-			} else {
-				role = "anon"
-			}
-		}
-		isAuthed := "false"
-		if session.IsAuthenticated {
-			isAuthed = "true"
-		}
-		// For service_role we deliberately leave app.user_id empty so that
-		// auth.uid() (NULLIF(current_setting('app.user_id',true),'')::uuid)
-		// resolves to NULL, matching Supabase — a service_role token has no
-		// subject. inz-minted service tokens carry a synthetic all-zeros
-		// `sub` only to satisfy the middleware's non-empty-sub requirement;
-		// that synthetic value must NOT leak into auth.uid(). service_role has
-		// BYPASSRLS, so RLS does not depend on auth.uid() here anyway.
-		userID := session.UserID
-		if role == "service_role" {
-			userID = ""
-		}
+		role, userID, isAuthed := sessionParams(session)
 		fmt.Fprintf(&b, "SET LOCAL app.user_id = %s;", quote(userID))
 		fmt.Fprintf(&b, "SET LOCAL app.role = %s;", quote(role))
 		fmt.Fprintf(&b, "SET LOCAL app.email = %s;", quote(session.Email))
@@ -467,11 +478,36 @@ func buildSessionSetup(ctx context.Context, roles *domain.Roles) string {
 	if reqID := domain.RequestIDFromContext(ctx); reqID != "" {
 		fmt.Fprintf(&b, "SET LOCAL request.request_id = %s;", quote(reqID))
 	}
+	if n, ok := domain.RealtimeCaptureFromContext(ctx); ok {
+		fmt.Fprintf(&b, "SET LOCAL realtime.capture = 'on'; SET LOCAL realtime.max_changes = '%d';", n)
+	}
 	return b.String()
 }
 
+// sessionParams resolves the app.role, app.user_id and app.is_authenticated values for a session.
+func sessionParams(session domain.Session) (role, userID, isAuthed string) {
+	role = session.Role
+	if role == "" {
+		if session.IsAuthenticated {
+			role = "authenticated"
+		} else {
+			role = "anon"
+		}
+	}
+	isAuthed = "false"
+	if session.IsAuthenticated {
+		isAuthed = "true"
+	}
+	userID = session.UserID
+	if role == "service_role" {
+		userID = ""
+	}
+	return role, userID, isAuthed
+}
+
+// quote emits an escape-string literal so it reads the same whatever standard_conforming_strings is.
 func quote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+	return "E'" + strings.NewReplacer(`\`, `\\`, "'", "''").Replace(s) + "'"
 }
 
 // normalizeValue converts pgx's default Go decoding of a column into a
@@ -513,13 +549,33 @@ func collectRows(rows pgx.Rows) ([]map[string]any, error) {
 	return results, nil
 }
 
-// Tx wraps a pgx transaction implementing domain.Tx.
+var _ domain.Tx = (*Tx)(nil)
+
+// Tx is a transaction pinned to one pooled conn; the conn is released exactly once and never touched after.
 type Tx struct {
-	tx pgx.Tx
+	c     *pgxpool.Conn
+	roles *domain.Roles
+	done  bool
+}
+
+// finish releases the conn; every later call fails with ErrTxClosed.
+func (t *Tx) finish() {
+	t.done = true
+	t.c.Release()
+}
+
+func (t *Tx) closed(op string) error {
+	if t.done {
+		return &domain.DatabaseError{Op: op, Err: pgx.ErrTxClosed}
+	}
+	return nil
 }
 
 func (t *Tx) Query(ctx context.Context, query string, args ...any) ([]map[string]any, error) {
-	rows, err := t.tx.Query(ctx, query, args...)
+	if err := t.closed("tx_query"); err != nil {
+		return nil, err
+	}
+	rows, err := t.c.Query(ctx, query, args...)
 	if err != nil {
 		return nil, &domain.DatabaseError{Op: "tx_query", Err: err}
 	}
@@ -528,7 +584,10 @@ func (t *Tx) Query(ctx context.Context, query string, args ...any) ([]map[string
 }
 
 func (t *Tx) QueryRow(ctx context.Context, query string, args ...any) (map[string]any, error) {
-	rows, err := t.tx.Query(ctx, query, args...)
+	if err := t.closed("tx_query_row"); err != nil {
+		return nil, err
+	}
+	rows, err := t.c.Query(ctx, query, args...)
 	if err != nil {
 		return nil, &domain.DatabaseError{Op: "tx_query_row", Err: err}
 	}
@@ -545,7 +604,10 @@ func (t *Tx) QueryRow(ctx context.Context, query string, args ...any) (map[strin
 }
 
 func (t *Tx) Exec(ctx context.Context, query string, args ...any) (int64, error) {
-	tag, err := t.tx.Exec(ctx, query, args...)
+	if err := t.closed("tx_exec"); err != nil {
+		return 0, err
+	}
+	tag, err := t.c.Exec(ctx, query, args...)
 	if err != nil {
 		return 0, &domain.DatabaseError{Op: "tx_exec", Err: err}
 	}
@@ -553,15 +615,145 @@ func (t *Tx) Exec(ctx context.Context, query string, args ...any) (int64, error)
 }
 
 func (t *Tx) Commit(ctx context.Context) error {
-	if err := t.tx.Commit(ctx); err != nil {
+	if err := t.closed("commit"); err != nil {
+		return err
+	}
+	defer t.finish()
+	tag, err := t.c.Exec(ctx, "COMMIT")
+	if err != nil {
 		return &domain.DatabaseError{Op: "commit", Err: err}
+	}
+	if tag.String() == "ROLLBACK" {
+		return &domain.DatabaseError{Op: "commit", Err: pgx.ErrTxCommitRollback}
 	}
 	return nil
 }
 
-func (t *Tx) Rollback(ctx context.Context) error {
-	if err := t.tx.Rollback(ctx); err != nil {
+func (t *Tx) Rollback(_ context.Context) error {
+	if t.done {
+		return fmt.Errorf("rollback: %w", pgx.ErrTxClosed)
+	}
+	defer t.finish()
+	if err := rollbackConn(t.c); err != nil {
 		return fmt.Errorf("rollback: %w", err)
 	}
 	return nil
+}
+
+const drainCaptureSQL = `SET CONSTRAINTS ALL IMMEDIATE;
+SAVEPOINT inz_rt_drain;
+SELECT coalesce(json_agg(d ORDER BY d.seq), '[]') FROM realtime.drain() d;
+SELECT coalesce(json_agg(g), '[]') FROM realtime.drain_gens() g;
+RELEASE SAVEPOINT inz_rt_drain`
+
+const drainRecoverSQL = `ROLLBACK TO SAVEPOINT inz_rt_drain; RELEASE SAVEPOINT inz_rt_drain; COMMIT`
+
+type drainedRow struct {
+	Seq    int64           `json:"seq"`
+	Kind   string          `json:"kind"`
+	Schema string          `json:"schema_name"`
+	Table  string          `json:"table_name"`
+	New    json.RawMessage `json:"new"`
+	Old    json.RawMessage `json:"old"`
+	Total  int             `json:"total"`
+	TS     time.Time       `json:"ts"`
+}
+
+// DrainCommit drains the capture buffer and commits; a drain failure still commits the write and returns *domain.DrainSkipped.
+func (t *Tx) DrainCommit(ctx context.Context) ([]domain.Captured, []domain.Gen, error) {
+	if err := t.closed("drain_capture"); err != nil {
+		return nil, nil, err
+	}
+	defer t.finish()
+	conn := t.c.Conn().PgConn()
+	results, err := conn.Exec(ctx, drainCaptureSQL+";\nCOMMIT").ReadAll()
+	if err != nil {
+		if _, rerr := conn.Exec(ctx, drainRecoverSQL).ReadAll(); rerr == nil {
+			return nil, nil, &domain.DrainSkipped{Err: err}
+		}
+		_ = rollbackConn(t.c)
+		return nil, nil, &domain.DatabaseError{Op: "drain_capture", Err: err}
+	}
+	if len(results) != 6 {
+		_ = rollbackConn(t.c)
+		return nil, nil, &domain.DatabaseError{Op: "drain_capture", Err: fmt.Errorf("unexpected drain result shape")}
+	}
+	// the write is committed from here on, so a bad payload only skips dispatch
+	if len(results[2].Rows) != 1 || len(results[3].Rows) != 1 {
+		return nil, nil, &domain.DrainSkipped{Err: fmt.Errorf("unexpected drain result shape")}
+	}
+	var rows []drainedRow
+	var gens []domain.Gen
+	if err := json.Unmarshal(results[2].Rows[0][0], &rows); err != nil {
+		return nil, nil, &domain.DrainSkipped{Err: err}
+	}
+	if err := json.Unmarshal(results[3].Rows[0][0], &gens); err != nil {
+		return nil, nil, &domain.DrainSkipped{Err: err}
+	}
+	out := make([]domain.Captured, 0, len(rows))
+	for _, r := range rows {
+		var kind byte
+		if len(r.Kind) > 0 {
+			kind = r.Kind[0]
+		}
+		out = append(out, domain.Captured{Seq: r.Seq, Kind: kind, Schema: r.Schema, Table: r.Table, New: nullToNil(r.New), Old: nullToNil(r.Old), Total: r.Total, TS: r.TS})
+	}
+	return out, gens, nil
+}
+
+func nullToNil(b json.RawMessage) json.RawMessage {
+	if string(b) == "null" {
+		return nil
+	}
+	return b
+}
+
+const sessionSwitchSQL = `SELECT set_config('role', $1, true), set_config('app.user_id', $2, true), set_config('app.role', $3, true),
+  set_config('app.email', $4, true), set_config('app.jwt', $5, true), set_config('app.is_authenticated', $6, true),
+  set_config('statement_timeout', $7, true)`
+
+// QuerySessions runs each statement under its own session in one pipelined round trip.
+func (t *Tx) QuerySessions(ctx context.Context, stmts []domain.SessionStmt, timeout time.Duration) ([][]map[string]any, error) {
+	if err := t.closed("query_sessions"); err != nil {
+		return nil, err
+	}
+	if t.roles == nil {
+		return nil, &domain.DatabaseError{Op: "query_sessions", Err: fmt.Errorf("session batches need the request pool")}
+	}
+	if len(stmts) == 0 {
+		return nil, nil
+	}
+	ms := strconv.FormatInt(max(timeout.Milliseconds(), 1), 10)
+	b := &pgx.Batch{}
+	var prev domain.Session
+	for i, s := range stmts {
+		if i == 0 || s.Session != prev {
+			role, userID, isAuthed := sessionParams(s.Session)
+			b.Queue(sessionSwitchSQL, t.roles.AssumableFromSession(s.Session), userID, role, s.Session.Email, s.Session.JWT, isAuthed, ms)
+			prev = s.Session
+		}
+		b.Queue(s.SQL, s.Args...)
+	}
+	br := t.c.SendBatch(ctx, b)
+	defer func() { _ = br.Close() }()
+	out := make([][]map[string]any, len(stmts))
+	prev = domain.Session{}
+	for i, s := range stmts {
+		if i == 0 || s.Session != prev {
+			if _, err := br.Exec(); err != nil {
+				return nil, &domain.DatabaseError{Op: "query_sessions", Err: err}
+			}
+			prev = s.Session
+		}
+		rows, err := br.Query()
+		if err != nil {
+			return nil, &domain.DatabaseError{Op: "query_sessions", Err: err}
+		}
+		out[i], err = collectRows(rows)
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }

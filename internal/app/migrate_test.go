@@ -1462,3 +1462,11 @@ func TestGenerateStorageRLSAll_HyphenBucketDefaultAllQuoted(t *testing.T) {
 	joined := strings.Join(generateStorageRLSAll(cfg.Storage), "\n")
 	mustContain(t, joined, `"brand-logos_default_all"`)
 }
+
+func (tx *fakeTx) DrainCommit(context.Context) ([]domain.Captured, []domain.Gen, error) {
+	return nil, nil, errors.New("not supported")
+}
+
+func (tx *fakeTx) QuerySessions(context.Context, []domain.SessionStmt, time.Duration) ([][]map[string]any, error) {
+	return nil, errors.New("not supported")
+}

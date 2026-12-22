@@ -139,3 +139,31 @@ func TestMetrics_CumulativeUnderConcurrency(t *testing.T) {
 		t.Error("mean must not be published as a quantile")
 	}
 }
+
+func TestWebsocketExcludedFromHTTPMetrics(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	prev := globalMetrics
+	globalMetrics = newMetrics()
+	t.Cleanup(func() { globalMetrics = prev })
+	r := gin.New()
+	r.Use(metricsMiddleware())
+	var active int64
+	r.GET("/realtime/v1/websocket", func(c *gin.Context) { active = globalMetrics.activeRequests.Load(); c.Status(200) })
+	r.GET("/other", func(c *gin.Context) { c.Status(200) })
+	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/realtime/v1/websocket", nil))
+	if active != 0 || len(globalMetrics.requests) != 0 || len(globalMetrics.durationCount) != 0 {
+		t.Fatalf("websocket counted: active=%d requests=%v", active, globalMetrics.requests)
+	}
+	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/other", nil))
+	if len(globalMetrics.requests) != 1 {
+		t.Fatal("non-websocket route must still be counted")
+	}
+}
+
+func TestMetricsEndpointIncludesRealtime(t *testing.T) {
+	r := metricsEngine(t)
+	out := scrape(r)
+	if !strings.Contains(out, "# TYPE instancez_realtime_connections gauge") {
+		t.Errorf("realtime series missing:\n%s", out)
+	}
+}

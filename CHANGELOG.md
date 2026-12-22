@@ -4,6 +4,35 @@ All notable changes to instancez are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Added
+
+- Realtime: supabase-js `channel()` now works. Postgres changes (`realtime: true` on a table), broadcast over WebSocket and REST including binary payloads, persisted broadcasts with replay, presence, private channels through `realtime.policies`, and `setAuth` token refresh. It runs inside `inz serve` with no extra setup. See the Realtime guide.
+- `inz gateway`: a standalone WebSocket gateway for serverless or many-socket deployments, configured with `INSTANCEZ_GATEWAY_UPSTREAM` and `INSTANCEZ_GATEWAY_MASTER_SECRET`. `inz gateway secret --host <host>` prints the `INSTANCEZ_REALTIME_GATEWAY_SECRET` value for a project's serve.
+- Helm chart: `realtime.enabled` and an optional gateway Deployment (`realtime.gateway.*`).
+- Realtime metrics on `/metrics` and realtime spans in OTel traces.
+- `realtime-chat` template.
+- Dashboard: a Realtime switch on each table turns postgres_changes on or off (writes realtime: true).
+- `inz vet` realtime rules: `realtime-no-pk`, `realtime-rls-disabled`, `realtime-old-full-rls` and `realtime-policy-always-true`.
+- `inz doctor` checks the realtime setup, including that a gateway URL comes with a gateway secret.
+- Realtime uses its own database pool (`INSTANCEZ_REALTIME_DB_POOL_MAX`, default 8, opened on first use), so realtime load no longer starves REST and vice versa.
+- Realtime dispatches changes after the HTTP response by default (`INSTANCEZ_REALTIME_DISPATCH_MODE`, sync on Lambda), keeping per-table order; `INSTANCEZ_REALTIME_DISPATCH_QUEUE` and `INSTANCEZ_REALTIME_DISPATCH_TIMEOUT` bound it.
+- Queued realtime deliveries for a table are folded into one (`INSTANCEZ_REALTIME_DISPATCH_BATCH`, default 500 rows), which keeps write throughput up when many subscribers listen.
+- Metric `instancez_realtime_dispatch_dropped_total` counts dropped dispatches and `instancez_realtime_dispatch_queued` gauges the queue.
+- `INSTANCEZ_REALTIME_LEASE_TTL` (default 30s, was a fixed 60s), `INSTANCEZ_REALTIME_SWEEP_INTERVAL` and `INSTANCEZ_REALTIME_BINDING_CACHE_TTL`; sockets on a crashed gateway now leave presence in up to 45s.
+- Metric `instancez_realtime_drain_errors_total` counts realtime capture drains that failed and were skipped.
+- `INSTANCEZ_GATEWAY_HEARTBEAT_TIMEOUT`, `INSTANCEZ_GATEWAY_IDLE_TIMEOUT` and `INSTANCEZ_GATEWAY_OUTBOUND_QUEUE`.
+
+### Changed
+
+- Presence track and untrack take one database statement.
+- Go 1.26.11 or newer is required to build from source (was 1.26.10), and release binaries build with it. It fixes CVE-2026-97054, a net/http denial of service.
+- Breaking, rename any table that declares `schema: realtime`. The `realtime` schema is now reserved and managed by the migrator, like `auth` and `storage`.
+- Size values such as storage `max_size` now accept a `B` suffix. `max_size: "10B"` means 10 bytes.
+- `inz serve` no longer logs the single-replica warning. Several replicas work; with in-process gateways set the same `INSTANCEZ_REALTIME_GATEWAY_SECRET` on each.
+- Every database transaction starts in one round trip instead of two, and writes to realtime tables commit and hand off their changes in one round trip.
+- Realtime channel joins take one database statement instead of about ten.
+- Each realtime socket no longer preallocates a 1024-slot outbound buffer (about 64 KiB less per socket).
+
 ## [0.0.20] - 2026-11-25
 
 ### Added

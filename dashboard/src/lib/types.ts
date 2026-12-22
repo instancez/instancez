@@ -107,6 +107,8 @@ export interface Table {
   /** Explicit RLS switch; unset means "on iff rls has policies". */
   rls_enabled?: boolean;
   rls: RLSPolicy[];
+  /** Absent means off; `true` or `{old}` means postgres_changes is on. */
+  realtime?: boolean | { old?: "pk" | "full" };
   /** Previous table name, so the migrator renames instead of dropping. */
   renamed_from?: string;
 }

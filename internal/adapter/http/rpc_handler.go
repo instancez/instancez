@@ -155,8 +155,7 @@ func (h *CRUDHandler) handleRPC() gin.HandlerFunc {
 				handleDBError(c, err)
 				return
 			}
-			if err := tx.Commit(ctx); err != nil {
-				problemJSON(c, http.StatusInternalServerError, "internal", "Transaction commit failed")
+			if !realtimeCommit(c, ctx, tx, "") {
 				return
 			}
 			c.Status(http.StatusNoContent)
@@ -190,8 +189,7 @@ func (h *CRUDHandler) handleRPC() gin.HandlerFunc {
 					return
 				}
 			}
-			if err := tx.Commit(ctx); err != nil {
-				problemJSON(c, http.StatusInternalServerError, "internal", "Transaction commit failed")
+			if !realtimeCommit(c, ctx, tx, "") {
 				return
 			}
 			// Content-Range goes on every setof response, like PostgREST.
@@ -227,8 +225,7 @@ func (h *CRUDHandler) handleRPC() gin.HandlerFunc {
 			if len(rows) > 0 {
 				row = rows[0]
 			}
-			if err := tx.Commit(ctx); err != nil {
-				problemJSON(c, http.StatusInternalServerError, "internal", "Transaction commit failed")
+			if !realtimeCommit(c, ctx, tx, "") {
 				return
 			}
 			// For scalar functions, PostgREST returns the bare value

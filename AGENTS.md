@@ -2,7 +2,7 @@
 
 Guidance for AI coding agents working in this repo. Humans, see CONTRIBUTING.md.
 
-Needs Go 1.26.10+, Postgres 14+, Node 22+, Docker (integration tests only).
+Needs Go 1.26.11+, Postgres 14+, Node 22+, Docker (integration tests only).
 
 ## Non-negotiables
 
@@ -45,6 +45,7 @@ go build -o inz ./cmd/inz
 ./inz validate --use-dsn <owner-dsn>   # also prints migration plan (plan only, never applied)
 ./inz validate --use-dsn <owner-dsn> --dry-run-ddl   # also runs the migration in a rolled-back tx (takes DDL locks)
 ./inz vet              # security lint of instancez.yaml, no DB
+./inz gateway          # standalone realtime WebSocket gateway (INSTANCEZ_GATEWAY_UPSTREAM + INSTANCEZ_GATEWAY_MASTER_SECRET); serve/dev already run one in process
 ./inz bundle           # build instancez.yaml + functions/ into ./bundle.tar.gz
 ./inz bundle --output s3://bucket/key  # build + upload to S3, print pointer
 ./inz db reset --embedded-pg --yes   # wipe local DB (local hosts only)
@@ -109,6 +110,8 @@ internal/adapter/     postgres (pgx pool), http (Gin handlers + PostgREST surfac
 
 Removal DDL iterates sorted keys. Before that it ranged over maps, and a coupled parent+child rename resolved to either a clean rollback or silent double data loss depending on Go's map order.
 
+**Realtime capture happens in serve.** `realtime: true` on a table installs triggers that copy changed rows into a per-transaction buffer. serve drains the buffer in the same transaction as the write, and dispatches after commit (`internal/adapter/http/realtime_capture.go`, `internal/realtime/engine/dispatch.go`). Writes that skip serve emit nothing. Sockets live in a gateway (`internal/realtime/gateway`), in process by default or standalone via `inz gateway`; all state is in the `realtime` schema, whose DDL lives in `internal/realtime/schema`.
+
 **HTTP surface mirrors PostgREST + Supabase.** `internal/adapter/http/` contains `crud_handler.go`, `rpc_handler.go`, `storage_v1_handler.go`, `auth_handler.go`, `mfa_handler.go`. The `where.go` / `select.go` / `csv.go` files implement PostgREST query parsing. Handlers must stay parseable by `@supabase/supabase-js`. **Code functions** are served at `/functions/v1/<name>` by `functions_handler.go`; they run in Node.js worker processes managed by `internal/adapter/funcs/`. In `instancez.yaml`, `functions:` declares code functions exclusively, and `rpc:` declares Postgres stored procedures. Docs and examples must use `rpc:` for the latter.
 </architecture>
 
@@ -119,7 +122,7 @@ Removal DDL iterates sorted keys. Before that it ranged over maps, and a coupled
 - **JWT role tokens are not Postgres role names.** `anon`/`authenticated`/`service_role` on the wire stay constant; the Postgres-side names are looked up from `domain.Roles` and may differ. Don't conflate them.
 - **`auth.uid()` and `auth.is_authenticated()`** are Postgres functions installed by migrations, used inside RLS policy expressions. They read session GUCs set by the request middleware, not application memory. They live in the `auth` schema and are typically referenced from RLS policies on tables that FK to `auth.users.id`.
 - **No auto-added columns, not even `id`.** The migrator does not inject primary keys. Every column, including PKs, must be declared in YAML.
-- **Reserved schemas:** `auth` and `storage`. The migrator owns these schemas; user tables declaring `schema: auth` or `schema: storage` are rejected at validation. The auth user record lives at `auth.users`; profile data is a regular user-defined table FK'd to `auth.users.id`.
+- **Reserved schemas:** `auth`, `storage` and `realtime`. The migrator owns these schemas; user tables declaring `schema: auth`, `schema: storage` or `schema: realtime` are rejected at validation. The auth user record lives at `auth.users`; profile data is a regular user-defined table FK'd to `auth.users.id`.
 - **Underscore-prefixed names** are still reserved for framework-internal tables (`_instancez_migrations`).
 - **Lambda images and registries.** AWS Lambda only pulls single-arch images from private ECR: never manifest lists, never ghcr. The public `ghcr.io/instancez/instancez:<ver>-lambda` tag built by ci.yml's `images` job is intentionally a multi-arch manifest list (nothing feeds it to Lambda). The per-arch ECR image Lambda actually runs (`instancez/<env>:<sha>-lambda-arm64`) is built from instancez source by instancez-platform's `docker-services.yml`. Don't "simplify" that ECR build into a manifest list.
 </gotchas>

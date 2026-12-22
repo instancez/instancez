@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -21,6 +23,25 @@ import (
 // still accept arbitrary keys because KnownFields only constrains struct fields.
 // A genuine syntax error (not an unknown-field TypeError) is returned as fatal.
 func decodeYAMLStrict(data []byte, cfg *domain.Config) error {
+	err := decodeYAMLKnownFields(data, cfg)
+	if err == nil {
+		addRealtimeUnknownKeys(cfg)
+	}
+	return err
+}
+
+// addRealtimeUnknownKeys reports keys under tables.*.realtime, which the custom decoder swallows.
+func addRealtimeUnknownKeys(cfg *domain.Config) {
+	for _, name := range slices.Sorted(maps.Keys(cfg.Tables)) {
+		for _, k := range cfg.Tables[name].Realtime.UnknownKeys() {
+			cfg.UnknownKeys = append(cfg.UnknownKeys, &domain.ValidationError{
+				Path: "tables." + name + ".realtime", Message: fmt.Sprintf("unknown key %q", k), Suggestion: "Supported: old",
+			})
+		}
+	}
+}
+
+func decodeYAMLKnownFields(data []byte, cfg *domain.Config) error {
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	err := dec.Decode(cfg)
@@ -93,6 +114,9 @@ var yamlTypeToSection = map[string]string{
 	"domain.Field":           "tables.<name>.fields[]",
 	"domain.Index":           "tables.<name>.indexes[]",
 	"domain.RLSPolicy":       "tables.<name>.rls[]",
+	"domain.Realtime":        "realtime",
+	"domain.RealtimeLimits":  "realtime.limits",
+	"domain.RealtimePolicy":  "realtime.policies[]",
 	"domain.Function":        "rpc.<name>",
 	"domain.CodeFunction":    "functions.<name>",
 	"domain.Bucket":          "storage.<name>",
@@ -196,6 +220,7 @@ func UnmarshalConfigJSON(data []byte) (*domain.Config, error) {
 	for _, key := range jsonUnknownFields(data) {
 		cfg.UnknownKeys = append(cfg.UnknownKeys, &domain.ValidationError{Message: fmt.Sprintf("unknown key %q", key)})
 	}
+	addRealtimeUnknownKeys(&cfg)
 	ExpandShorthands(&cfg)
 	return &cfg, nil
 }

@@ -76,6 +76,7 @@ var checkIDs = []string{
 	"rpc-definer-no-auth", "rpc-definer-search-path", "rpc-dynamic-sql",
 	"function-public-secrets", "hardcoded-secret", "jwt-expiry-long", "signup-unverified-email",
 	"anonymous-signins", "redirect-insecure", "cors-wildcard", "cors-null-origin", "max-limit-disabled",
+	"realtime-no-pk", "realtime-rls-disabled", "realtime-old-full-rls", "realtime-policy-always-true",
 }
 
 // newReport always fills every severity count and a non-nil findings slice.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/instancez/instancez/internal/domain"
 )
@@ -157,4 +158,12 @@ func TestPlanRows(t *testing.T) {
 			t.Errorf("%v: got %d want %d", tc.rows, got, tc.want)
 		}
 	}
+}
+
+func (r *recordingTx) DrainCommit(context.Context) ([]domain.Captured, []domain.Gen, error) {
+	return nil, nil, errors.New("not supported")
+}
+
+func (r *recordingTx) QuerySessions(context.Context, []domain.SessionStmt, time.Duration) ([][]map[string]any, error) {
+	return nil, errors.New("not supported")
 }

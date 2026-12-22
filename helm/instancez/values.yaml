@@ -45,6 +45,35 @@ postgres:
 externalPostgres:
   url: ""           # full superuser DSN: postgres://user:pass@host:5432/db
 
+# Realtime (supabase.channel). Runs inside the main Deployment by default.
+# gateway.enabled adds a separate inz gateway Deployment that holds the sockets.
+realtime:
+  enabled: true
+  # Extra env for the serve Deployment, as NAME: value. For example:
+  # env:
+  #   INSTANCEZ_REALTIME_DB_POOL_MAX: "8"
+  #   INSTANCEZ_REALTIME_DISPATCH_MODE: "async"
+  #   INSTANCEZ_REALTIME_DISPATCH_QUEUE: "4096"
+  #   INSTANCEZ_REALTIME_DISPATCH_BATCH: "500"
+  #   INSTANCEZ_REALTIME_DISPATCH_TIMEOUT: "3s"
+  #   INSTANCEZ_REALTIME_LEASE_TTL: "30s"
+  #   INSTANCEZ_REALTIME_SWEEP_INTERVAL: "15s"
+  #   INSTANCEZ_REALTIME_BINDING_CACHE_TTL: "5s"
+  env: {}
+  gateway:
+    enabled: false
+    # Extra env for the gateway Deployment, as NAME: value. For example:
+    # env:
+    #   INSTANCEZ_GATEWAY_HEARTBEAT_TIMEOUT: "60s"
+    #   INSTANCEZ_GATEWAY_IDLE_TIMEOUT: "10m"
+    #   INSTANCEZ_GATEWAY_OUTBOUND_QUEUE: "1024"
+    env: {}
+    replicas: 1
+    # Existing Secret with keys masterSecret (gateway) and serveSecret (serve).
+    # serveSecret is the output of: inz gateway secret --host <ingress.host>
+    secretRef: ""
+    resources: {}
+
 resources: {}
 nodeSelector: {}
 tolerations: []

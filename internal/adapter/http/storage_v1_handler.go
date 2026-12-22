@@ -411,7 +411,7 @@ func writeObjectRow(ctx context.Context, db execer, r objectRow, isUpdate, upser
 const defaultMaxUpload = 50 << 20
 
 func bucketMaxBytes(b domain.Bucket) int64 {
-	if n := parseSizeBytes(b.MaxSize); n > 0 {
+	if n := domain.ParseSizeBytes(b.MaxSize); n > 0 {
 		return n
 	}
 	return defaultMaxUpload

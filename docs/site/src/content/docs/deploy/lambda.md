@@ -74,6 +74,21 @@ Set these on the Lambda function:
 
 See [Environment Variables](/instancez/deploy/env-vars/) for the full reference.
 
+## Realtime
+
+Lambda cannot hold WebSockets. Run [`inz gateway`](/build/realtime/#deploying-with-a-gateway) on an always-on host such as ECS Fargate behind an ALB, and set on the function:
+
+| Variable | Description |
+|----------|-------------|
+| `INSTANCEZ_REALTIME_GATEWAY_URL` | The gateway's public URL. Required when realtime is used. |
+| `INSTANCEZ_REALTIME_GATEWAY_SECRET` | Output of `inz gateway secret --host <host>`. |
+
+Lease calls invoke the function every `INSTANCEZ_REALTIME_LEASE_TTL / 3` (10s by default) per project with open sockets. Set `INSTANCEZ_REALTIME_LEASE_TTL=60s` to halve that.
+
+Realtime dispatch is synchronous on Lambda (`INSTANCEZ_REALTIME_DISPATCH_MODE=sync` by default), because the process freezes after the response.
+
+Each forwarded frame that needs serve is one invocation. Heartbeats and fast-path broadcasts cost none. API Gateway WebSockets cannot host the gateway.
+
 ## Config from S3
 
 On Lambda the working directory is read-only, so the most practical configuration source is S3:

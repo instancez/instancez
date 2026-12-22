@@ -45,6 +45,14 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
 {{/*
+Gateway selector labels; a distinct name keeps the main Service off gateway pods.
+*/}}
+{{- define "instancez.gatewaySelectorLabels" -}}
+app.kubernetes.io/name: {{ include "instancez.name" . }}-gateway
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end }}
+
+{{/*
 Postgres service name (used in databaseUrl construction).
 */}}
 {{- define "instancez.postgresServiceName" -}}

@@ -26,15 +26,19 @@ func enumKeys(m map[string]bool) []string {
 // schemaEnums are string enums keyed by "StructName.GoField"; slices apply them to their items.
 func schemaEnums() map[string][]string {
 	return map[string][]string{
-		"ForeignKey.OnDelete":  enumKeys(validOnDelete),
-		"RLSPolicy.Operations": enumKeys(validRLSOps),
-		"RLSPolicy.Type":       enumKeys(validRLSTypes),
-		"Index.Method":         slices.Clone(domain.IndexMethods),
-		"EmailProvider.Type":   enumKeys(validEmailProviders),
-		"StorageProvider.Type": enumKeys(validStorageProviders),
-		"Function.Language":    enumKeys(validRPCLanguages),
-		"Function.Volatility":  enumKeys(validRPCVolatility),
-		"Function.Security":    enumKeys(validRPCSecurity),
+		"ForeignKey.OnDelete":       enumKeys(validOnDelete),
+		"RLSPolicy.Operations":      enumKeys(validRLSOps),
+		"RLSPolicy.Type":            enumKeys(validRLSTypes),
+		"TableRealtime.Old":         slices.Clone(domain.RealtimeOldModes),
+		"RealtimePolicy.Operations": {"select", "insert"},
+		"RealtimePolicy.Extensions": slices.Clone(realtimeExtensions),
+		"RealtimePolicy.Type":       enumKeys(validRLSTypes),
+		"Index.Method":              slices.Clone(domain.IndexMethods),
+		"EmailProvider.Type":        enumKeys(validEmailProviders),
+		"StorageProvider.Type":      enumKeys(validStorageProviders),
+		"Function.Language":         enumKeys(validRPCLanguages),
+		"Function.Volatility":       enumKeys(validRPCVolatility),
+		"Function.Security":         enumKeys(validRPCSecurity),
 	}
 }
 
@@ -61,13 +65,22 @@ func (g *schemaGen) typeSchema(t reflect.Type, enumKey string) map[string]any {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
+	if t == reflect.TypeFor[domain.TableRealtime]() {
+		obj := map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}
+		g.addFields(t, obj["properties"].(map[string]any))
+		return map[string]any{"anyOf": []any{map[string]any{"type": "boolean"}, obj}}
+	}
 	switch t.Kind() {
 	case reflect.Struct:
 		props := map[string]any{}
 		g.addFields(t, props)
 		return map[string]any{"type": "object", "properties": props, "additionalProperties": false}
 	case reflect.Slice, reflect.Array:
-		return map[string]any{"type": "array", "items": g.typeSchema(t.Elem(), enumKey)}
+		arr := map[string]any{"type": "array", "items": g.typeSchema(t.Elem(), enumKey)}
+		if enumKey == "RealtimePolicy.Operations" {
+			arr["minItems"] = 1
+		}
+		return arr
 	case reflect.Map:
 		return map[string]any{"type": "object", "additionalProperties": g.typeSchema(t.Elem(), "")}
 	case reflect.Bool:

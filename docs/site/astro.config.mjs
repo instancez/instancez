@@ -85,6 +85,7 @@ export default defineConfig({
             { label: 'SQL Functions', slug: 'api-reference/rpc' },
             { label: 'Code Functions', slug: 'build/functions' },
             { label: 'Storage', slug: 'build/storage' },
+            { label: 'Realtime', slug: 'build/realtime' },
             { label: 'SQL Editor', slug: 'build/sql-editor' },
             { label: 'Querying', slug: 'build/querying' },
             { label: 'TypeScript Types', slug: 'build/types' },
@@ -110,6 +111,7 @@ export default defineConfig({
           items: [
             { label: 'Ecommerce Store', slug: 'examples/ecommerce-store' },
             { label: 'File Gallery', slug: 'examples/file-gallery' },
+            { label: 'Realtime Chat', slug: 'examples/realtime-chat' },
           ],
         },
         {

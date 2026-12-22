@@ -83,6 +83,7 @@ func newRootCmd(env teleEnv) *cobra.Command {
 		newBundleCmd(),
 		newDevCmd(),
 		newServeCmd(),
+		newGatewayCmd(),
 		newVersionCmd(),
 		newDoctorCmd(),
 		newDBCmd(),
@@ -146,11 +147,11 @@ func finish(root, cmd *cobra.Command, args []string, err error, stack []posthog.
 	reportCommand(name, err, time.Since(start), env, crash)
 }
 
-// skipsTelemetry is true for serve, which never touches telemetry state, and for telemetry, help, completion and internal commands.
+// skipsTelemetry is true for serve and gateway, which never touches telemetry state, and for telemetry, help, completion and internal commands.
 func skipsTelemetry(name string) bool {
 	first, _, _ := strings.Cut(name, " ")
 	switch first {
-	case "serve", "telemetry", "help", "completion":
+	case "serve", "gateway", "telemetry", "help", "completion":
 		return true
 	}
 	return strings.HasPrefix(name, "__")

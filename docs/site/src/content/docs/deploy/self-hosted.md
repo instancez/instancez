@@ -53,6 +53,10 @@ inz serve --migrate
 
 On startup, `inz serve` logs a JSON stream to stdout. The server is ready when you see `"listening"`.
 
+## Realtime
+
+`inz serve` serves WebSockets at `/realtime/v1/websocket` with no setup, so proxy that path with WebSocket upgrade enabled. For several replicas or a separate gateway, see [Realtime](/build/realtime/#deploying-with-a-gateway). Realtime state tables are UNLOGGED, see [Postgres requirements](/build/realtime/#postgres-requirements).
+
 ## Health checks
 
 | Endpoint | Behaviour |

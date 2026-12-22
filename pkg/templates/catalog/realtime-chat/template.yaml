@@ -1,0 +1,13 @@
+id: realtime-chat
+name: Realtime Chat
+tagline: Chat rooms with live messages, typing indicators and who is online.
+description: Authenticated users create rooms and post messages. Messages stream through postgres_changes, typing through broadcast and presence shows who is online, all on private channels. Boots without setup.
+category: community
+tags: [chat, realtime, presence, broadcast]
+secrets: []
+setup:
+  - "Sign up two users, then insert a room: supabase.from('rooms').insert({ name: 'general' }).select().single()."
+  - "Subscribe with supabase.channel(`room:${roomId}`, { config: { private: true, presence: { key: user.id } } }). Chain .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter: `room_id=eq.${roomId}` }, cb), .on('broadcast', { event: 'typing' }, cb) and .on('presence', { event: 'sync' }, cb), then .subscribe() and channel.track({ name })."
+  - "Send with supabase.from('messages').insert({ room_id, body }). Signal typing with channel.send({ type: 'broadcast', event: 'typing', payload: { user: user.id } })."
+  - "Push a server banner to everyone in a room with supabase.rpc('announce', { p_room: roomId, p_text: 'hello' }); listen with .on('broadcast', { event: 'announcement' }, cb)."
+  - "Channel names must start with room:. Change the realtime policies in instancez.yaml to scope rooms further."

@@ -35,6 +35,44 @@ Per-request logs carry the request's `trace_id` and `span_id`, so a log lines up
 - **S3** — outbound calls to the storage API.
 - **Function invocations** — the call from the Go runtime to the Node worker process. instancez injects a `traceparent` header into that call, so the trace context reaches the worker even though nothing inside the worker uses it yet (see [Known gaps](#known-gaps)).
 
+### Realtime spans
+
+| Span | Kind | Where |
+|------|------|-------|
+| `realtime.forward` | client | Gateway call to serve. Carries `traceparent`. |
+| `realtime.event <event>` | server | Serve handling a forwarded frame. |
+| `realtime.authorize` | internal | Private join and token refresh. |
+| `realtime.dispatch` | internal | Child of the write request span: changes, subscribers, RLS checks, sends. |
+| `realtime.send` | client | Serve pushing to a gateway. |
+| `realtime.lease` | server | Gateway lease renewal. |
+
+Spans carry the topic as `messaging.destination.name` where one applies. Heartbeats and fast-path broadcasts have no span. Payloads, tokens and keys are never recorded.
+
+### Realtime metrics
+
+`/metrics` on serve (admin key) and on the gateway (master secret as bearer token) includes these series. Labels are fixed sets. Topic, connection and user are never labels. `table` is bounded by your config.
+
+| Metric | Type | Labels |
+|--------|------|--------|
+| `instancez_realtime_connections` | gauge | |
+| `instancez_realtime_channels` | gauge | `type` (`public`, `private`) |
+| `instancez_realtime_disconnects_total` | counter | `reason` |
+| `instancez_realtime_joins_total` | counter | `result` |
+| `instancez_realtime_messages_total` | counter | `direction`, `type` |
+| `instancez_realtime_bytes_total` | counter | `direction` |
+| `instancez_realtime_messages_dropped_total` | counter | `reason` |
+| `instancez_realtime_broadcasts_total` | counter | `path` (`fast`, `serve`, `rest`, `db`) |
+| `instancez_realtime_changes_total` | counter | `table`, `type` |
+| `instancez_realtime_dispatch_duration_seconds` | summary | |
+| `instancez_realtime_dispatch_dropped_total` | counter | |
+| `instancez_realtime_dispatch_queued` | gauge | |
+| `instancez_realtime_forward_duration_seconds` | summary | `result` |
+| `instancez_realtime_rls_checks_total` | counter | `result` |
+| `instancez_realtime_rate_limited_total` | counter | `kind` |
+| `instancez_realtime_send_errors_total` | counter | `reason` |
+| `instancez_realtime_gateway_leases_expired_total` | counter | |
+| `instancez_realtime_drain_errors_total` | counter | |
+
 ## SDK environment knobs
 
 These are standard OTel SDK variables, read automatically — nothing instancez-specific to configure:

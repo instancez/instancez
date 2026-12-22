@@ -364,6 +364,7 @@ func validate(cfg *domain.Config, local bool) domain.ValidationErrors {
 	errs = append(errs, validateProviders(&cfg.Providers)...)
 	errs = append(errs, validateAuth(cfg.Auth, local)...)
 	errs = append(errs, validateTables(cfg.Tables, cfg.Auth)...)
+	errs = append(errs, validateRealtime(cfg.Realtime)...)
 	errs = append(errs, validateStorage(cfg.Storage)...)
 	errs = append(errs, validateRPC(cfg.RPC)...)
 	errs = append(errs, validateCodeFunctions(cfg.Functions)...)
@@ -449,6 +450,7 @@ func Warnings(cfg *domain.Config) domain.ValidationErrors {
 			})
 		}
 	}
+	ws = append(ws, realtimeWarnings(cfg.Realtime)...)
 	ws = append(ws, compositePKFKWarnings(cfg.Tables)...)
 	_, fkWarns := checkForeignKeys(cfg.Tables, cfg.Auth)
 	ws = append(ws, fkWarns...)
@@ -691,8 +693,8 @@ func validateTables(tables map[string]domain.Table, auth *domain.Auth) domain.Va
 			if err := validateIdent(path+".schema", table.Schema); err != nil {
 				errs = append(errs, err)
 			}
-			// auth and storage schemas are owned by the framework.
-			if table.Schema == "auth" || table.Schema == "storage" {
+			// auth, storage and realtime schemas are owned by the framework.
+			if table.Schema == "auth" || table.Schema == "storage" || table.Schema == "realtime" {
 				errs = append(errs, &domain.ValidationError{
 					Path:       fmt.Sprintf("tables.%s.schema", name),
 					Message:    fmt.Sprintf("schema %q is reserved by the framework", table.Schema),
@@ -701,6 +703,8 @@ func validateTables(tables map[string]domain.Table, auth *domain.Auth) domain.Va
 				continue
 			}
 		}
+
+		errs = append(errs, validateTableRealtime(path+".realtime", table.Realtime)...)
 
 		// Reserved name check
 		if reservedTableNames[name] {

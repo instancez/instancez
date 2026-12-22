@@ -1,0 +1,28 @@
+version: 1
+project:
+  name: rte2e
+auth:
+  jwt_expiry: 1h
+  allow_anonymous: true
+  email:
+    verify_email: false
+server:
+  cors:
+    origins: ["https://app.example.com"]
+realtime:
+  limits:
+    messages_per_second: 100
+    max_connections: 1000
+  policies:
+    - operations: [select]
+      using: "auth.uid() is not null AND realtime.topic() LIKE 'vault:%'"
+    - operations: [insert]
+      extensions: [broadcast, persistence]
+      with_check: "auth.uid() is not null AND realtime.topic() LIKE 'vault:%'"
+tables:
+  rt_items:
+    rls_enabled: false
+    realtime: true
+    fields:
+      - { name: id, type: bigserial, primary_key: true }
+      - { name: title, type: text }

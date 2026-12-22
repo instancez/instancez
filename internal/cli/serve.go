@@ -17,6 +17,7 @@ import (
 	"github.com/instancez/instancez/internal/cli/preflight"
 	"github.com/instancez/instancez/internal/config"
 	"github.com/instancez/instancez/internal/domain"
+	"github.com/instancez/instancez/internal/realtime"
 	"github.com/spf13/cobra"
 )
 
@@ -164,9 +165,11 @@ func runServe(opts serveOptions) error {
 		"watch_interval", opts.watchInterval.String(),
 		"dashboard", opts.dashboard.String())
 
-	logger.Warn("instancez is designed for single-replica deployments; multi-replica support is planned")
-
 	// Connect to database (owner + authenticator pools).
+	rtSettings, err := realtime.SettingsFromEnv(os.Getenv)
+	if err != nil {
+		return err
+	}
 	ownerDB, authDB, roles, err := dbConnections(ctx, cfg.Database.Pool, "")
 	if err != nil {
 		return fmt.Errorf("database: %w", err)
@@ -237,6 +240,17 @@ func runServe(opts serveOptions) error {
 	// below) so the handlers see live engine state once Start has run; before
 	// Start they fall back to nil/cfg.
 	var engine *app.Engine
+	liveCfg := func() *domain.Config {
+		if engine == nil {
+			return cfg
+		}
+		return engine.Config()
+	}
+	realtimeDeps, closeRT, err := newRealtime(ctx, rtSettings, authDB, km, liveCfg, logger)
+	if err != nil {
+		return err
+	}
+	defer closeRT()
 	httpServer := instancezhttp.NewServer(instancezhttp.ServerDeps{
 		Config:          cfg,
 		DB:              authDB,
@@ -248,6 +262,7 @@ func runServe(opts serveOptions) error {
 		Storage:         storage,
 		JWTKeys:         km,
 		FunctionRuntime: funcRuntime,
+		Realtime:        realtimeDeps,
 		ConfigPath:      adminConfigPath,
 		DashboardMode:   opts.dashboard.HTTP(),
 		DashboardAssets: dashboard.Assets(),
@@ -258,12 +273,7 @@ func runServe(opts serveOptions) error {
 			}
 			return engine.Drift()
 		},
-		ConfigFn: func() *domain.Config {
-			if engine == nil {
-				return cfg
-			}
-			return engine.Config()
-		},
+		ConfigFn: liveCfg,
 		UpdateConfigFn: func(c *domain.Config) {
 			if engine != nil {
 				engine.SetConfig(c)

@@ -57,3 +57,12 @@ func TestRolesAssumableFromSession_CustomNames(t *testing.T) {
 		t.Errorf("authenticated default should map to user, got %q", got)
 	}
 }
+
+func TestRolesAPIList(t *testing.T) {
+	if got := DefaultRoles().APIList(); got != "anon, authenticated, service_role" {
+		t.Errorf("got %q", got)
+	}
+	if got := (Roles{Authenticator: "a", Seed: "s"}).APIList(); got != ", , " {
+		t.Errorf("zero roles: got %q", got)
+	}
+}

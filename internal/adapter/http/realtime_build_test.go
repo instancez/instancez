@@ -1,0 +1,91 @@
+package http
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/instancez/instancez/internal/domain"
+	"github.com/instancez/instancez/internal/realtime"
+	"github.com/instancez/instancez/internal/realtime/engine"
+)
+
+func buildCfg() *domain.Config { return &domain.Config{} }
+
+func TestNewRealtimeDisabledReturnsEmptyDeps(t *testing.T) {
+	rd, err := newRTFromEnv(map[string]string{"INSTANCEZ_REALTIME_ENABLED": "false"}, domain.RequestDB{}, nil, buildCfg, nil)
+	require.NoError(t, err)
+	require.False(t, rd.Enabled)
+	require.Nil(t, rd.Engine)
+	require.Nil(t, rd.Hub)
+	require.Nil(t, rd.Dispatcher)
+	require.Empty(t, rd.Secret)
+}
+
+func TestLeaseIntervalFallsBackOnZeroTTL(t *testing.T) {
+	require.Equal(t, realtime.DefaultLeaseTTL/3, leaseInterval(0))
+	require.Equal(t, realtime.DefaultLeaseTTL/3, leaseInterval(-time.Second))
+	require.Equal(t, 10*time.Second, leaseInterval(30*time.Second))
+}
+
+func TestNewRealtimeGatewayModes(t *testing.T) {
+	local, err := newRTFromEnv(nil, domain.RequestDB{}, nil, buildCfg, nil)
+	require.NoError(t, err)
+	require.True(t, local.Enabled)
+	require.NotNil(t, local.Engine)
+	require.NotNil(t, local.Hub, "no gateway URL means an in-process hub")
+
+	remote, err := newRTFromEnv(map[string]string{
+		"INSTANCEZ_REALTIME_GATEWAY_URL": "http://gw:4001", "INSTANCEZ_REALTIME_GATEWAY_SECRET": "s", "INSTANCEZ_REALTIME_GATEWAY_SECRET_PREVIOUS": "p",
+	}, domain.RequestDB{}, nil, buildCfg, nil)
+	require.NoError(t, err)
+	require.Nil(t, remote.Hub)
+	require.Equal(t, "s", remote.Secret)
+	require.Equal(t, "p", remote.PreviousSecret)
+}
+
+func TestNewRealtimeDispatchAndSweepModes(t *testing.T) {
+	for name, tc := range map[string]struct {
+		env    map[string]string
+		async  bool
+		inline bool
+	}{
+		"server is async":     {nil, true, false},
+		"lambda is sync":      {map[string]string{"AWS_LAMBDA_FUNCTION_NAME": "fn"}, false, true},
+		"lambda forced async": {map[string]string{"AWS_LAMBDA_FUNCTION_NAME": "fn", "INSTANCEZ_REALTIME_DISPATCH_MODE": "async"}, true, true},
+		"server forced sync":  {map[string]string{"INSTANCEZ_REALTIME_DISPATCH_MODE": "sync"}, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rd, err := newRTFromEnv(tc.env, domain.RequestDB{}, nil, buildCfg, nil)
+			require.NoError(t, err)
+			a, isAsync := rd.Dispatcher.(*engine.AsyncDispatcher)
+			require.Equal(t, tc.async, isAsync, "dispatcher %T", rd.Dispatcher)
+			require.Equal(t, tc.inline, rd.Engine.InlineSweep())
+			if isAsync {
+				require.NoError(t, a.Close(context.Background()))
+			} else {
+				require.Same(t, rd.Engine, rd.Dispatcher)
+			}
+		})
+	}
+}
+
+func TestNoSecretSenderRefusesWithoutCounting(t *testing.T) {
+	var before strings.Builder
+	realtime.Default.WriteProm(&before)
+	s := remoteSender("", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	_, err := s.Send(context.Background(), "http://other:1/realtime/v1/_send", realtime.Batch{})
+	var se *realtime.StatusError
+	require.True(t, errors.As(err, &se), "got %v", err)
+	require.Equal(t, http.StatusUnauthorized, se.Code)
+	var after strings.Builder
+	realtime.Default.WriteProm(&after)
+	require.Equal(t, before.String(), after.String(), "the sender must not count; the engine does")
+}

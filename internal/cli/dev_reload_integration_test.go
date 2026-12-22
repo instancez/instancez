@@ -12,9 +12,10 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
+
+	"github.com/instancez/instancez/internal/testutil/procutil"
 )
 
 const reloadBaseYAML = "version: 1\nproject:\n  name: reload\n"
@@ -130,14 +131,11 @@ func startDevWith(t *testing.T, proj string, flags, env []string) (port int, log
 	cmd.Env = append(os.Environ(), "INSTANCEZ_TELEMETRY_DISABLED=1", "INSTANCEZ_SECRET_KEY=inz_secret_reloadtest", "INSTANCEZ_PUBLISHABLE_KEY=inz_publishable_reloadtest")
 	cmd.Env = append(cmd.Env, env...)
 	cmd.Stdout, cmd.Stderr = logs, logs
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	procutil.DieWithParent(cmd)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
-		_ = cmd.Wait()
-	})
+	t.Cleanup(func() { procutil.StopGroup(cmd, 90*time.Second) }) // 10s HTTP drain plus pg_ctl's 60s stop wait
 
 	// Any non-zero status means the server is up (unknown table is 404).
 	deadline := time.Now().Add(3 * time.Minute)
@@ -295,6 +293,7 @@ func TestDev_PortInUseFailsBeforePostgres(t *testing.T) {
 	cmd.Dir = proj
 	cmd.Env = append(os.Environ(), "INSTANCEZ_TELEMETRY_DISABLED=1")
 	cmd.Stdout, cmd.Stderr = &logs, &logs
+	procutil.DieWithParent(cmd)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

@@ -127,6 +127,62 @@ functions:
 
 Only variables matching the pattern `INSTANCEZ_ENV_*` are forwarded to function workers. They are never written to the worker process environment directly; they are passed via a secure in-memory channel. Set them in the host environment (or `.production.env`) and reference them with `${INSTANCEZ_ENV_YOUR_KEY}` in the YAML.
 
+## Realtime (serve)
+
+Read by `inz serve` and `inz dev`. See [Realtime](/build/realtime/) for how the pieces fit.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `INSTANCEZ_REALTIME_ENABLED` | `true` | `false` turns realtime off: every `/realtime/v1/*` route returns 404, writes capture nothing and no in-process gateway starts. The `realtime` schema is still migrated. |
+| `INSTANCEZ_REALTIME_GATEWAY_URL` | — | Declares that a remote `inz gateway` serves the sockets. This turns off the in-process gateway. serve never dials the URL. Required on Lambda. |
+| `INSTANCEZ_REALTIME_GATEWAY_SECRET` | — | This project's secret for gateway calls. For a remote gateway, print it with `inz gateway secret --host <host>`. With several serve replicas and in-process gateways, set the same value on every replica. |
+| `INSTANCEZ_REALTIME_GATEWAY_SECRET_PREVIOUS` | — | Previous secret, still accepted while you rotate. |
+| `INSTANCEZ_REALTIME_ADVERTISE_URL` | `http://<first non-loopback IP>:<port>` | URL other replicas use to reach this replica's in-process gateway. Set it when replicas cannot reach each other on that address. |
+| `INSTANCEZ_REALTIME_CAP_MAX_CONNECTIONS` | unset | Ceiling on `realtime.limits.max_connections`. |
+| `INSTANCEZ_REALTIME_CAP_MESSAGES_PER_SECOND` | unset | Ceiling on `realtime.limits.messages_per_second`. |
+| `INSTANCEZ_REALTIME_CAP_MAX_PAYLOAD` | unset | Ceiling on `realtime.limits.max_payload`, in bytes. |
+| `INSTANCEZ_REALTIME_CAP_CHANNELS_PER_CONNECTION` | unset | Ceiling on `realtime.limits.channels_per_connection`. |
+| `INSTANCEZ_REALTIME_DB_POOL_MAX` | `8` | Most database connections realtime holds per serve replica, on its own pool. Minimum 1. The pool opens on first use. |
+| `INSTANCEZ_REALTIME_DISPATCH_MODE` | `async` (`sync` on Lambda) | `async` delivers changes after the HTTP response. `sync` delivers before it. Lowercase only. |
+| `INSTANCEZ_REALTIME_DISPATCH_QUEUE` | `4096` | Most change batches waiting for delivery per replica. Minimum 1. |
+| `INSTANCEZ_REALTIME_DISPATCH_BATCH` | `500` | Most captured rows a worker folds into one delivery when changes queue up behind a busy one. Minimum 1. A policy error or timeout drops the whole merged batch, so set it to `1` to isolate deliveries. |
+| `INSTANCEZ_REALTIME_DISPATCH_TIMEOUT` | `3s` | How long a write waits for a full queue, and how long one delivery may run, before it is dropped. Minimum `100ms`. |
+| `INSTANCEZ_REALTIME_LEASE_TTL` | `30s` | How long a gateway's lease lasts. Gateways renew every third of it. Sockets on a crashed gateway leave presence after about this plus one sweep. Minimum `16s`. |
+| `INSTANCEZ_REALTIME_SWEEP_INTERVAL` | `15s` | How often each replica sweeps rows left by dead gateways (on Lambda: at most this often, during requests). Minimum `1s`. |
+| `INSTANCEZ_REALTIME_BINDING_CACHE_TTL` | `5s` | How long a replica caches a table's change subscriptions between writes. Minimum `1ms`. |
+
+A cap lowers a YAML limit that is higher. `0` or unset means no cap. A value that is not a non-negative integer stops startup.
+
+The realtime tuning and cap variables and the `INSTANCEZ_GATEWAY_*` socket knobs are validated at startup, even when `INSTANCEZ_REALTIME_ENABLED=false`. `INSTANCEZ_REALTIME_GATEWAY_URL` and the gateway secret are only checked when realtime is enabled.
+
+### Connection math
+
+Each serve replica holds up to `database.pool.max` (default 20, lowered by `INSTANCEZ_DB_POOL_MAX`) plus `INSTANCEZ_REALTIME_DB_POOL_MAX` (default 8). The realtime pool is opened only when realtime is used and idle-closed after `database.pool.idle_timeout` when set, otherwise after pgx's default of 30m. The owner pool adds up to 2 more, idle-closed after 10s. So N replicas hold up to N × 30 connections at the defaults. `inz gateway` holds none. If your host caps connections, budget both pools.
+
+## Realtime gateway
+
+Read by `inz gateway`. The gateway needs no database and no YAML.
+
+| Variable | Flag equivalent | Default | Description |
+|----------|----------------|---------|-------------|
+| `INSTANCEZ_GATEWAY_UPSTREAM` | `--upstream` | required | `inz serve` base URL. May contain `{host}`, which is replaced by the client's host. |
+| `INSTANCEZ_GATEWAY_MASTER_SECRET` | — | required | Master secret. Each project's serve secret is derived from it and the host. Never a flag, so it stays out of `ps`. |
+| `INSTANCEZ_GATEWAY_MASTER_SECRET_PREVIOUS` | — | — | Previous master secret, still accepted while you rotate. |
+| `INSTANCEZ_GATEWAY_FORWARD_HOST` | — | `false` | `true` sends the client's `Host` header to a fixed upstream. Needs an allowed-host list. |
+| `INSTANCEZ_GATEWAY_ALLOWED_HOST_SUFFIXES` | — | — | Comma list such as `.example.com`. Required when the upstream has `{host}` or `INSTANCEZ_GATEWAY_FORWARD_HOST` is `true`. |
+| `INSTANCEZ_GATEWAY_ALLOWED_HOSTS` | — | — | Comma list of exact extra hosts, for custom domains. |
+| `INSTANCEZ_GATEWAY_SINGLE_HOST` | — | — | Accept only this host, with a fixed upstream. |
+| `INSTANCEZ_GATEWAY_ADVERTISE_URL` | `--advertise-url` | `http://<first non-loopback IP>:<port>` | URL serve uses to call back `/send`. |
+| `INSTANCEZ_GATEWAY_ID` | `--id` | hostname | Replica id. Use the pod name. |
+| `INSTANCEZ_GATEWAY_FORWARD_TIMEOUT` | — | `30s` | Time allowed for one forward to serve. Long enough for a cold start. |
+| `INSTANCEZ_GATEWAY_MAX_CONNECTIONS` | — | `20000` | Sockets per gateway process. Over it, upgrades get 503. |
+| `INSTANCEZ_GATEWAY_MAX_CONNECTIONS_PER_HOST` | — | — | Sockets per host on this process, on top of the project's `max_connections`. |
+| `INSTANCEZ_GATEWAY_DRAIN_SECONDS` | — | `60` | On SIGTERM, sockets close spread over this many seconds. |
+| `INSTANCEZ_GATEWAY_HEARTBEAT_TIMEOUT` | — | `60s` | Closes a socket with no client frame for this long. Min `30s`, since supabase-js heartbeats every 25s. Also applies to the gateway inside `inz serve`. |
+| `INSTANCEZ_GATEWAY_IDLE_TIMEOUT` | — | `10m` | Closes a socket that has joined no channel for this long. Min `1s`. Also applies to the gateway inside `inz serve`. |
+| `INSTANCEZ_GATEWAY_OUTBOUND_QUEUE` | — | `1024` | Frames queued per socket before a slow consumer is closed. Min `16`. Memory is used only as the queue fills. Also applies to the gateway inside `inz serve`. |
+| `PORT` | `--port` | `4001` | Listen port for WebSockets, `/send`, `/metrics`, `/live` and `/ready`. |
+
 ## Migrations
 
 | Variable | Flag equivalent | Default | Description |

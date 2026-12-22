@@ -18,6 +18,7 @@ import (
 
 	"github.com/instancez/instancez/internal/config"
 	"github.com/instancez/instancez/internal/domain"
+	"github.com/instancez/instancez/internal/realtime/schema"
 )
 
 // ErrDestructive is returned when a migration plan would drop a table or a
@@ -229,6 +230,7 @@ func planFromScratchStatements(cfg *domain.Config, roles domain.Roles) []string 
 	// key, service tokens, JWKS). It is needed even when user-facing auth is
 	// off, so it is always emitted. The other auth tables stay gated on cfg.Auth.
 	ddl = append(ddl, generateJWTKeysTable()...)
+	ddl = append(ddl, schema.Provisioning(roles)...)
 
 	// Users table (core auth columns).
 	if cfg.Auth != nil {
@@ -247,6 +249,7 @@ func planFromScratchStatements(cfg *domain.Config, roles domain.Roles) []string 
 		ddl = append(ddl, generateIndexes(name, table)...)
 		ddl = append(ddl, generateDeferredFKs(name, table)...)
 		ddl = append(ddl, generateGuards(name, table)...)
+		ddl = append(ddl, generateRealtimeTriggers(name, table)...)
 	}
 
 	// Storage metadata table
@@ -260,12 +263,14 @@ func planFromScratchStatements(cfg *domain.Config, roles domain.Roles) []string 
 		ddl = append(ddl, generateRLSPolicies(name, cfg.Tables[name])...)
 	}
 	ddl = append(ddl, generateStorageRLSAll(cfg.Storage)...)
+	ddl = append(ddl, generateRealtimePolicies(cfg.Realtime)...)
 
 	// Backfill grants on tables created earlier in this same migration —
 	// ALTER DEFAULT PRIVILEGES applies to objects created after the ALTER,
 	// but the underlying behavior in some Postgres versions can race with
 	// CREATE TABLE in the same session, so we issue an explicit catch-up.
 	ddl = append(ddl, generateExistingObjectGrants(schemas, roles)...)
+	ddl = append(ddl, schema.MaintainStatement)
 
 	return ddl
 }
@@ -299,6 +304,7 @@ func planUpdateStatements(oldCfg, newCfg *domain.Config, roles domain.Roles) []s
 	// Always re-assert auth.jwt_keys (idempotent) so an app deployed without it
 	// heals on its next migration. This covers apps whose config has no auth block.
 	ddl = append(ddl, generateJWTKeysTable()...)
+	ddl = append(ddl, schema.Provisioning(roles)...)
 
 	// Before any table DDL: a new column default may call auth.uid().
 	if newCfg.Auth != nil || usesAuthDefault(newCfg) {
@@ -326,6 +332,7 @@ func planUpdateStatements(oldCfg, newCfg *domain.Config, roles domain.Roles) []s
 	for _, name := range ordered {
 		ddl = append(ddl, generateIndexes(name, newCfg.Tables[name])...)
 		ddl = append(ddl, generateGuards(name, newCfg.Tables[name])...)
+		ddl = append(ddl, generateRealtimeTriggers(name, newCfg.Tables[name])...)
 	}
 
 	// Heal storage.objects on existing DBs. diffNewStorage only emits the
@@ -348,9 +355,11 @@ func planUpdateStatements(oldCfg, newCfg *domain.Config, roles domain.Roles) []s
 		ddl = append(ddl, generateRLSPolicies(name, newCfg.Tables[name])...)
 	}
 	ddl = append(ddl, generateStorageRLSAll(newCfg.Storage)...)
+	ddl = append(ddl, generateRealtimePolicies(newCfg.Realtime)...)
 
 	// Catch-up grants on any newly-added tables.
 	ddl = append(ddl, generateExistingObjectGrants(schemas, roles)...)
+	ddl = append(ddl, schema.MaintainStatement)
 
 	return ddl
 }
@@ -494,8 +503,10 @@ func (m *Migrator) Harden(ctx context.Context, cfg *domain.Config) error {
 	}
 	// Best effort, so a busy table cannot crash-loop boot.
 	m.healStorageList(ctx)
-	stmts := append(generateJWTKeysTable(), generatePrivilegeRevokes(m.roles)...)
+	stmts := append(generateJWTKeysTable(), schema.Provisioning(m.roles)...)
+	stmts = append(stmts, generatePrivilegeRevokes(m.roles)...)
 	stmts = append(stmts, generateSeedReadGrants(m.roles)...)
+	stmts = append(stmts, schema.EnableRLS)
 	if cfg != nil && cfg.Auth != nil {
 		stmts = append(stmts, authHealDDL...)
 	}
@@ -507,7 +518,25 @@ func (m *Migrator) Harden(ctx context.Context, cfg *domain.Config) error {
 	if row, err := m.db.QueryRow(ctx, storageUploadedByFKNeedsHeal); err == nil && row["need"] == true {
 		stmts = append(stmts, storageUploadedByFKHeal)
 	}
-	return m.applyStatements(ctx, stmts)
+	if err := m.applyStatements(ctx, stmts); err != nil {
+		return err
+	}
+	m.healRealtimeUnlogged(ctx)
+	return nil
+}
+
+// healRealtimeUnlogged converts pre-unlogged realtime state tables once; it never fails boot.
+func (m *Migrator) healRealtimeUnlogged(ctx context.Context) {
+	row, err := m.db.QueryRow(ctx, schema.NeedsUnlogged)
+	if err != nil || row["need"] != true {
+		if err != nil {
+			m.logger.Warn("harden: realtime unlogged heal skipped, retrying next boot", "error", err)
+		}
+		return
+	}
+	if _, err := m.healTx(ctx, m.lockTimeout, m.healTimeout, schema.SetUnlogged); err != nil {
+		m.logger.Warn("harden: realtime unlogged heal skipped, retrying next boot", "error", err)
+	}
 }
 
 // healStorageList never fails boot.
@@ -711,6 +740,8 @@ func idempotentProvisioning(cfg *domain.Config, roles domain.Roles) []string {
 	var ddl []string
 	ddl = append(ddl, generateSchemaGrants(orderedSchemas(cfg), roles)...)
 	ddl = append(ddl, generateJWTKeysTable()...)
+	ddl = append(ddl, schema.Provisioning(roles)...)
+	ddl = append(ddl, schema.EnableRLS)
 	if cfg.Auth != nil {
 		ddl = append(ddl, generateAuthTables(cfg.Auth)...)
 		ddl = append(ddl, generateRLSFunctions()...)
@@ -736,11 +767,11 @@ func recordMigration(ctx context.Context, tx domain.Tx, checksum, planSQL, confi
 	return err
 }
 
-// isReservedSchema reports whether a schema is engine-owned (auth, storage).
+// isReservedSchema reports whether a schema is engine-owned (auth, storage, realtime).
 // The seed role used by run_sql gets no write access to these, only the
 // read grants in generateSeedReadGrants.
 func isReservedSchema(s string) bool {
-	return s == "auth" || s == "storage"
+	return s == "auth" || s == "storage" || s == "realtime"
 }
 
 // generateSchemaGrants emits per-schema USAGE + default privileges for the
@@ -748,7 +779,7 @@ func isReservedSchema(s string) bool {
 // init, applied uniformly to every schema we manage. CREATE SCHEMA is
 // idempotent so this is safe to re-emit every migration.
 func generateSchemaGrants(schemas []string, roles domain.Roles) []string {
-	rlist := apiRoleList(roles)
+	rlist := roles.APIList()
 	ddl := make([]string, 0, len(schemas)*4+1)
 	// Postgres 14 and older ship the public schema with CREATE granted to
 	// PUBLIC, so anon/authenticated/seed could create objects there. 15 dropped
@@ -827,22 +858,18 @@ END $$;`, seed),
 	}
 }
 
-func apiRoleList(roles domain.Roles) string {
-	return fmt.Sprintf("%s, %s, %s", roles.Anon, roles.Authenticated, roles.Service)
-}
-
 // tableGrantees limits auth tables to service_role; other schemas get every API role.
 func tableGrantees(schema string, roles domain.Roles) string {
 	if schema == "auth" {
 		return roles.Service
 	}
-	return apiRoleList(roles)
+	return roles.APIList()
 }
 
 // generatePrivilegeRevokes strips API-role access to auth.* and migration history; idempotent.
 func generatePrivilegeRevokes(roles domain.Roles) []string {
 	users := fmt.Sprintf("%s, %s", roles.Anon, roles.Authenticated)
-	history := apiRoleList(roles)
+	history := roles.APIList()
 	if roles.Seed != "" {
 		history += ", " + roles.Seed
 	}
@@ -851,7 +878,7 @@ func generatePrivilegeRevokes(roles domain.Roles) []string {
 		fmt.Sprintf("REVOKE ALL ON ALL SEQUENCES IN SCHEMA auth FROM %s;", users),
 		fmt.Sprintf("ALTER DEFAULT PRIVILEGES IN SCHEMA auth REVOKE ALL ON TABLES FROM %s;", users),
 		fmt.Sprintf("ALTER DEFAULT PRIVILEGES IN SCHEMA auth REVOKE ALL ON SEQUENCES FROM %s;", users),
-		fmt.Sprintf("REVOKE ALL ON auth.jwt_keys FROM %s;", apiRoleList(roles)),
+		fmt.Sprintf("REVOKE ALL ON auth.jwt_keys FROM %s;", roles.APIList()),
 		fmt.Sprintf("REVOKE ALL ON _instancez_migrations FROM %s;", history),
 	}
 }

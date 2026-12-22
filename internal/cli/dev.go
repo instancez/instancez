@@ -21,6 +21,7 @@ import (
 	"github.com/instancez/instancez/internal/cli/preflight"
 	"github.com/instancez/instancez/internal/config"
 	"github.com/instancez/instancez/internal/domain"
+	"github.com/instancez/instancez/internal/realtime"
 	"github.com/instancez/instancez/internal/telemetry"
 	"github.com/spf13/cobra"
 )
@@ -145,6 +146,10 @@ func runDev(opts devOptions) error {
 	banner := newDevBanner(embeddedSuperuserDSN, cfg, opts)
 
 	ctx := context.Background()
+	rtSettings, err := realtime.SettingsFromEnv(os.Getenv)
+	if err != nil {
+		return err
+	}
 	ownerDB, authDB, roles, err := dbConnections(ctx, cfg.Database.Pool, embeddedSuperuserDSN)
 	if err != nil {
 		return fmt.Errorf("database: %w", err)
@@ -200,6 +205,17 @@ func runDev(opts devOptions) error {
 	// below) so handlers see live engine state once Start has run; before
 	// Start they fall back to nil/cfg.
 	var engine *app.Engine
+	liveCfg := func() *domain.Config {
+		if engine == nil {
+			return cfg
+		}
+		return engine.Config()
+	}
+	realtimeDeps, closeRT, err := newRealtime(ctx, rtSettings, authDB, km, liveCfg, logger)
+	if err != nil {
+		return err
+	}
+	defer closeRT()
 	httpServer := instancezhttp.NewServer(instancezhttp.ServerDeps{
 		Config:          cfg,
 		DB:              authDB,
@@ -211,6 +227,7 @@ func runDev(opts devOptions) error {
 		Storage:         storage,
 		JWTKeys:         km,
 		FunctionRuntime: funcRuntime,
+		Realtime:        realtimeDeps,
 		ConfigPath:      opts.configPath,
 		DashboardMode:   opts.dashboard.HTTP(),
 		DashboardAssets: dashboard.Assets(),
@@ -221,12 +238,7 @@ func runDev(opts devOptions) error {
 			}
 			return engine.Drift()
 		},
-		ConfigFn: func() *domain.Config {
-			if engine == nil {
-				return cfg
-			}
-			return engine.Config()
-		},
+		ConfigFn: liveCfg,
 		UpdateConfigFn: func(c *domain.Config) {
 			if engine != nil {
 				engine.SetConfig(c)
