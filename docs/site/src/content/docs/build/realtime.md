@@ -11,6 +11,8 @@ Three features share one channel API:
 - **Broadcast**: messages between clients, from the server over REST, or from SQL. Messages can be stored and replayed.
 - **Presence**: who is online, with a small piece of state per client.
 
+> **How this differs from Supabase:** Supabase reads the Postgres write-ahead log, so every committed write emits an event, wherever it came from. instancez captures changes inside `inz serve` and `inz dev`, so only writes made through them emit events: the REST API, `rpc` and code functions. Writes from `psql`, migrations, cron jobs or another service connected straight to the database emit nothing. To get events for those, send the write through the REST API or an `rpc`. See [What is captured](#what-is-captured).
+
 The [realtime-chat template](https://github.com/instancez/instancez/tree/main/pkg/templates/catalog/realtime-chat) uses all three. Start it with `inz init --template realtime-chat`. In the template, every signed-in user can see and join every room.
 
 ## Postgres changes

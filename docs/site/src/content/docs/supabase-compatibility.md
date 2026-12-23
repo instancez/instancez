@@ -39,6 +39,8 @@ The harness runs supabase-js 2.120.0 against `inz serve` and `inz gateway`. See 
 
 Differences from Supabase Realtime:
 
+- Changes are captured inside `inz serve`, not read from the write-ahead log. Only writes through the REST API, `rpc` and code functions emit events, so writes from `psql`, migrations or other services connected to the database do not.
+
 - Permanent join denials send `phx_close` after the error, so the client does not retry. Retryable errors, such as an expired token at join, do not.
 - A publishable key passed as `access_token` downgrades the connection to `anon`.
 - `messages_per_second` is applied to REST broadcast. WebSocket sends use a fixed per-socket limit of 100 per second with a burst of 1000, and the excess waits.
