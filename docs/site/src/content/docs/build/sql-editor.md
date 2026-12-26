@@ -33,5 +33,5 @@ The `auth` and `storage` schemas are not write-protected in the SQL Editor, same
 
 ## What's next
 
-- [RLS](/instancez/build/rls/) — the policies the SQL Editor bypasses
-- [Tables / Schema](/instancez/build/schema/) — the YAML source of truth the migrator reapplies
+- [RLS](/build/rls/) — the policies the SQL Editor bypasses
+- [Tables / Schema](/build/schema/) — the YAML source of truth the migrator reapplies

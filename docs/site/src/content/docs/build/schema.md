@@ -292,5 +292,5 @@ Renaming is the one schema change you have to declare. Everything else is inferr
 
 ## What's next
 
-- [RLS](/instancez/build/rls/) — lock down table access with row-level security policies
-- [Auth](/instancez/build/auth/) — configure authentication, JWT expiry, and OAuth providers
+- [RLS](/build/rls/) — lock down table access with row-level security policies
+- [Auth](/build/auth/) — configure authentication, JWT expiry, and OAuth providers

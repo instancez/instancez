@@ -250,7 +250,7 @@ Unlike `/rest/v1`, `/auth/v1`, and `/storage/v1`, functions do **not** require t
 
 ## What's next
 
-- [RLS](/instancez/build/rls/) — the policies `ctx.supabase` runs under
-- [Storage](/instancez/build/storage/) — upload/download from a function via `ctx.serviceClient`
-- [Deploy](/instancez/deploy/cloud/) — `inz cloud deploy` ships function source alongside your schema
+- [RLS](/build/rls/) — the policies `ctx.supabase` runs under
+- [Storage](/build/storage/) — upload/download from a function via `ctx.serviceClient`
+- [Deploy](/deploy/cloud/) — `inz cloud deploy` ships function source alongside your schema
 

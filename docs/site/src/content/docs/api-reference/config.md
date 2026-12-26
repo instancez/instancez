@@ -187,13 +187,13 @@ tables:
         primary_key: true
 ```
 
-To reference one column of a composite key from another table's `foreign_key`, that column must be unique on its own: add a unique index on it (`indexes: [{columns: [serial], unique: true}]`). `unique: true` on an existing column adds no constraint. See [Schema](/instancez/build/schema/).
+To reference one column of a composite key from another table's `foreign_key`, that column must be unique on its own: add a unique index on it (`indexes: [{columns: [serial], unique: true}]`). `unique: true` on an existing column adds no constraint. See [Schema](/build/schema/).
 
 ### tables.\<name\>.rls_enabled
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `rls_enabled` | `boolean` | inferred: `true` if `rls` has policies, else `false` | Turn row-level security on or off for the table. `true` with no policies denies `anon`/`authenticated` everything. `false` with policies is a validation error. Leaving it unset produces a validation warning. See [RLS](/instancez/build/rls/). |
+| `rls_enabled` | `boolean` | inferred: `true` if `rls` has policies, else `false` | Turn row-level security on or off for the table. `true` with no policies denies `anon`/`authenticated` everything. `false` with policies is a validation error. Leaving it unset produces a validation warning. See [RLS](/build/rls/). |
 
 ### tables.\<name\>.timestamps
 

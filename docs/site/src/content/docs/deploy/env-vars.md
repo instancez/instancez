@@ -206,4 +206,4 @@ See [Telemetry](/telemetry/) for what is collected.
 | Variable | Description |
 |----------|-------------|
 | `INSTANCEZ_CLOUD_API` | Overrides the cloud API base URL used by `inz cloud` commands. Defaults to `https://my.instancez.ai/api`. |
-| `INSTANCEZ_CLOUD_PAT` | Personal access token for `inz cloud` commands, read directly from the environment. Lets CI authenticate without a `~/.instancez/credentials` file — see [Cloud deploys](/instancez/deploy/cloud/). |
+| `INSTANCEZ_CLOUD_PAT` | Personal access token for `inz cloud` commands, read directly from the environment. Lets CI authenticate without a `~/.instancez/credentials` file — see [Cloud deploys](/deploy/cloud/). |

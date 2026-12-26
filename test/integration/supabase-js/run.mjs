@@ -2660,6 +2660,38 @@ if (SECRET_KEY) {
 
 // --- Bucket admin ---
 
+await step('storage: supabase-js bucket reads follow the YAML, and guests are refused', async () => {
+  const storage = createClient(URL, SECRET_KEY, { auth: { persistSession: false, autoRefreshToken: false } }).storage
+  const { data: list, error: listError } = await storage.listBuckets()
+  assert(!listError, listError?.message)
+  assert(list.some((b) => b.name === 'avatars'), 'listBuckets lists avatars')
+  const { data: avatars, error: getError } = await storage.getBucket('avatars')
+  assert(!getError, getError?.message)
+  assertEq(avatars.public, true)
+  const { error: missing } = await storage.getBucket('nope')
+  assert(missing && /not found/.test(missing.message), `getBucket unknown: ${missing?.message}`)
+  const { error: missingEmpty } = await storage.emptyBucket('nope')
+  assert(missingEmpty, 'emptyBucket unknown must fail')
+  const guest = createClient(URL, PUBLISHABLE_KEY, { auth: { persistSession: false, autoRefreshToken: false } }).storage
+  for (const call of [() => guest.listBuckets(), () => guest.getBucket('avatars'), () => guest.emptyBucket('avatars')]) {
+    const { error } = await call()
+    assert(error, 'a guest must not reach bucket routes')
+  }
+})
+
+await step('storage: supabase-js bucket writes are rejected (YAML-only)', async () => {
+  const storage = createClient(URL, SECRET_KEY, { auth: { persistSession: false, autoRefreshToken: false } }).storage
+  for (const [name, call] of [
+    ['createBucket', () => storage.createBucket('nope')],
+    ['updateBucket', () => storage.updateBucket('avatars', { public: false })],
+    ['deleteBucket', () => storage.deleteBucket('avatars')],
+  ]) {
+    const { error } = await call()
+    assert(error, `${name} must fail`)
+    assert(/instancez\.yaml/.test(error.message), `${name}: ${error.message}`)
+  }
+})
+
 await step('storage: listBuckets returns configured buckets', async () => {
   const resp = await fetch(`${URL}/storage/v1/bucket`, {
     headers: { Authorization: `Bearer ${accessToken}`, apikey: PUBLISHABLE_KEY },

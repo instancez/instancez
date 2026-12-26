@@ -25,6 +25,7 @@ import (
 	"github.com/instancez/instancez/internal/cli"
 	"github.com/instancez/instancez/internal/domain"
 	"github.com/instancez/instancez/internal/testutil/dbboot"
+	"github.com/instancez/instancez/internal/testutil/nodedeps"
 )
 
 // TestInjectedClientsRLSAndEscalation proves the two injected data-access
@@ -184,6 +185,15 @@ func TestInjectedClientsRLSAndEscalation(t *testing.T) {
 		t.Fatalf("write fn: %v", err)
 	}
 
+	for name, src := range map[string]string{
+		"echo.js": `export default async (req) => ({ status: 200, body: { method: req.method, body: req.body ?? null } });`,
+		"fail.js": `export default async () => ({ status: 418, body: { error: "teapot" } });`,
+	} {
+		if err := os.WriteFile(filepath.Join(fnDir, name), []byte(src), 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+
 	// ---- 6. Listener first, so LoopbackURL exists before the server boots ----
 	// (httptest can't give us a URL before NewServer needs the runtime.)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -193,8 +203,12 @@ func TestInjectedClientsRLSAndEscalation(t *testing.T) {
 	loopback := "http://" + ln.Addr().String()
 
 	rt, err := funcs.New(funcs.Options{
-		Dir:            fnDir,
-		Functions:      map[string]domain.CodeFunction{"rls": {Runtime: "node", File: "rls.js"}},
+		Dir: fnDir,
+		Functions: map[string]domain.CodeFunction{
+			"rls":  {Runtime: "node", File: "rls.js"},
+			"echo": {Runtime: "node", File: "echo.js"},
+			"fail": {Runtime: "node", File: "fail.js"},
+		},
 		LoopbackURL:    loopback,
 		PublishableKey: publishableKey,
 		SecretKey:      secretKey,
@@ -222,6 +236,8 @@ func TestInjectedClientsRLSAndEscalation(t *testing.T) {
 	httpSrv := &http.Server{Handler: srv.Handler()}
 	go func() { _ = httpSrv.Serve(ln) }()
 	t.Cleanup(func() { _ = httpSrv.Close() })
+
+	runFunctionsInvokeJS(t, ctx, loopback, publishableKey)
 
 	// ---- 7. Invoke the function as U1 ----
 	req, err := http.NewRequestWithContext(ctx, "POST", loopback+"/functions/v1/rls", nil)
@@ -321,4 +337,23 @@ func signClaims(key *app.JWTKey, claims jwt.MapClaims) (string, error) {
 	tok := jwt.NewWithClaims(method, claims)
 	tok.Header["kid"] = key.KID
 	return tok.SignedString(signingKey)
+}
+
+// runFunctionsInvokeJS drives functions.invoke with the pinned supabase-js.
+func runFunctionsInvokeJS(t *testing.T, ctx context.Context, baseURL, publishableKey string) {
+	t.Helper()
+	dir, err := filepath.Abs("../../../test/integration/supabase-js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := nodedeps.Ensure(ctx, dir); err != nil {
+		t.Fatalf("npm ci: %v", err)
+	}
+	cmd := exec.CommandContext(ctx, "node", "functions.mjs")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "INSTANCEZ_URL="+baseURL, "INSTANCEZ_PUBLISHABLE_KEY="+publishableKey)
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("functions.invoke harness failed: %v", err)
+	}
 }

@@ -18,6 +18,8 @@ if (!docsVersion) {
   } catch {}
 }
 
+const ORGANIZATION = JSON.stringify({"@context": "https://schema.org", "@type": "Organization", "@id": "https://instancez.ai/#organization", "name": "instancez", "url": "https://instancez.ai", "logo": "https://instancez.ai/logo.png", "description": "instancez is an open-source backend as a service (BaaS) for Postgres that works with supabase-js, self-hosted or managed on instancez Cloud.", "sameAs": ["https://github.com/instancez", "https://linkedin.com/company/instancez", "https://www.wikidata.org/wiki/Q141923287"]});
+
 export default defineConfig({
   site: 'https://docs.instancez.ai',
   base: '/',
@@ -36,8 +38,9 @@ export default defineConfig({
           footerText: 'instancez — a lightweight, self-hosted backend. [GitHub](https://github.com/instancez/instancez)',
         }),
         starlightLlmsTxt({
+          details: "## Docs\n\n- [Quick start](https://docs.instancez.ai/quick-start/): create a project and call the API\n- [Installation](https://docs.instancez.ai/install/): install the inz CLI\n- [Supabase SDK compatibility](https://docs.instancez.ai/supabase-compatibility/): what works with supabase-js and what differs\n- [Tables and schema](https://docs.instancez.ai/build/schema/): declare tables in instancez.yaml\n- [Auth](https://docs.instancez.ai/build/auth/): password, magic link, OTP, OAuth and TOTP MFA\n- [RLS policies](https://docs.instancez.ai/build/rls/): row-level security in YAML\n- [Querying](https://docs.instancez.ai/build/querying/): filters, embeds, pagination and aggregates\n- [Storage](https://docs.instancez.ai/build/storage/): buckets, signed URLs and image resize\n- [Realtime](https://docs.instancez.ai/build/realtime/): Postgres changes, broadcast and presence\n- [Code functions](https://docs.instancez.ai/build/functions/): JavaScript functions on Node.js\n- [SQL functions](https://docs.instancez.ai/api-reference/rpc/): RPC declared in YAML\n- [MCP connector](https://docs.instancez.ai/deploy/mcp/): connect Claude and other agents to instancez Cloud\n- [Self-hosted deploy](https://docs.instancez.ai/deploy/self-hosted/): run the binary on your own server\n- [instancez.yaml reference](https://docs.instancez.ai/api-reference/config/): every config key\n- [CLI reference](https://docs.instancez.ai/api-reference/cli/): all inz commands\n\n## Guides on instancez.ai\n\n- [Backends that work with supabase-js unchanged](https://instancez.ai/blog/supabase-js-compatible-backends/): compatibility by feature, with tests\n- [A backend with MCP for Claude Code](https://instancez.ai/blog/backend-with-mcp-for-claude-code/): setup, permissions and deploy\n- [Supabase alternatives](https://instancez.ai/blog/supabase-alternatives/): eight backends with pricing",
           projectName: 'instancez',
-          description: 'A lightweight, self-hosted backend that speaks the Supabase wire protocol.',
+          description: "instancez is an open-source backend as a service (BaaS) for Postgres that works with supabase-js, self-hosted or managed on instancez Cloud.",
         }),
       ],
       title: 'instancez',
@@ -56,6 +59,9 @@ export default defineConfig({
             href: '/llms.txt',
           },
         },
+        { tag: 'meta', attrs: { property: 'og:image', content: 'https://docs.instancez.ai/og.png' } },
+        { tag: 'meta', attrs: { name: 'twitter:image', content: 'https://docs.instancez.ai/og.png' } },
+        { tag: 'script', attrs: { type: 'application/ld+json' }, content: ORGANIZATION },
         ...(docsVersion
           ? [
               {

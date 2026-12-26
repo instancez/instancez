@@ -4,6 +4,7 @@
   "version": "0.0.1",
   "scripts": {
     "dev": "astro dev",
+    "check": "node scripts/check-seo.mjs",
     "build": "astro build",
     "preview": "astro preview"
   },

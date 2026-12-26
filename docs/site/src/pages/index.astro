@@ -16,9 +16,11 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '')
 
 // Copy / Ask AI dropdown, same as the docs pages but pointed at the full docs
 // dump (there is no per-page markdown for the landing page).
+const organization = JSON.stringify({"@context": "https://schema.org", "@type": "Organization", "@id": "https://instancez.ai/#organization", "name": "instancez", "url": "https://instancez.ai", "logo": "https://instancez.ai/logo.png", "description": "instancez is an open-source backend as a service (BaaS) for Postgres that works with supabase-js, self-hosted or managed on instancez Cloud.", "sameAs": ["https://github.com/instancez", "https://linkedin.com/company/instancez", "https://www.wikidata.org/wiki/Q141923287"]})
+
 const allDocsMarkdown = `${base}/llms-full.txt`
 const aiPrompt = encodeURIComponent(
-  'Read the full instancez documentation at https://instancez.github.io/llms-full.txt and help me use instancez.',
+  'Read the full instancez documentation at https://docs.instancez.ai/llms-full.txt and help me use instancez.',
 )
 
 // Latest release tag — same source the docs SiteTitle uses.
@@ -34,8 +36,16 @@ if (!version) {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>instancez — A lightweight, self-hosted backend</title>
-<meta name="description" content="A lightweight, self-hosted backend. Define your schema in one YAML file and get a full Postgres-backed API with auth, RLS, functions, and storage. Compatible with supabase-js.">
+<title>instancez: open-source backend as a service for Postgres</title>
+<meta name="description" content="instancez is an open-source backend as a service (BaaS) for Postgres that works with supabase-js, self-hosted or managed on instancez Cloud.">
+<link rel="canonical" href="https://docs.instancez.ai/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="instancez: open-source backend as a service for Postgres">
+<meta property="og:description" content="instancez is an open-source backend as a service (BaaS) for Postgres that works with supabase-js, self-hosted or managed on instancez Cloud.">
+<meta property="og:url" content="https://docs.instancez.ai/">
+<meta property="og:image" content="https://docs.instancez.ai/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<script is:inline type="application/ld+json" set:html={organization} />
 <link rel="icon" href={`${base}/favicon.svg`} type="image/svg+xml">
 <link rel="alternate" type="text/plain" title="llms.txt" href={`${base}/llms.txt`}>
 <style>
@@ -421,7 +431,7 @@ if (!version) {
   <main class="canvas">
     <section class="hero" id="overview">
       <h1 class="headline">A <span class="mark">lightweight</span> backend,<br>in one YAML file.</h1>
-      <p class="lede">Define your schema in one YAML file and get a full Postgres-backed API with auth, RLS, functions, and storage. Self-host it as a single binary, point your existing <code style="font-family:var(--mono);color:#ddd">supabase-js</code> code at it, and you are running in minutes.</p>
+      <p class="lede">instancez is an open-source backend as a service (BaaS) for Postgres that works with supabase-js, self-hosted or managed on instancez Cloud. Define your schema in one YAML file and get a full Postgres-backed API with auth, RLS, functions, and storage. Self-host it as a single binary, point your existing <code style="font-family:var(--mono);color:#ddd">supabase-js</code> code at it, and you are running in minutes.</p>
       <div class="hero-actions">
         <a href={`${base}/quick-start/`} class="kbtn solid">Quick Start <span class="key">S</span></a>
         <a href={`${base}/demo/instancez-demo.html`} class="kbtn hot"><span class="play"></span>Interactive Demo <span class="key">D</span></a>
@@ -513,7 +523,7 @@ if (!version) {
     <section class="section" id="features">
       <div class="section-eyebrow">What you get</div>
       <h2>Everything you need. Nothing extra.</h2>
-      <p class="sub">Wire-compatible with <code style="font-family:var(--mono);background:#151515;padding:2px 6px;border-radius:4px;color:#ddd;border:1px solid #242424">@supabase/supabase-js</code>. Drop it in. Your client code stays the same.</p>
+      <p class="sub">Wire-compatible with <code style="font-family:var(--mono);background:#151515;padding:2px 6px;border-radius:4px;color:#ddd;border:1px solid #242424">@supabase/supabase-js</code>. Your client code stays the same, including <a href="/build/realtime/" style="color:inherit">Realtime</a>: Postgres changes, broadcast and presence.</p>
       <div class="features-grid">
         <div class="feature">
           <div class="ic">SCHEMA</div>

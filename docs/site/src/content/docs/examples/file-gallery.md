@@ -136,4 +136,4 @@ await supabase
 
 - Switch to `public: true` and use `.getPublicUrl()` to skip signed URLs for publicly shareable galleries
 - Add `types: [video/*]` to the bucket to accept video uploads
-- See [Storage](/instancez/build/storage/) for the full bucket and provider reference
+- See [Storage](/build/storage/) for the full bucket and provider reference

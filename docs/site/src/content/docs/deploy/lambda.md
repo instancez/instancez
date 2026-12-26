@@ -46,7 +46,7 @@ const { id, upload_url } = await fetch('/storage/avatars/sign', {
 await fetch(upload_url, { method: 'PUT', headers: { 'Content-Type': file.type }, body: file })
 ```
 
-Requests proxied through the function, including `supabase.storage.upload()`, are capped by Lambda's 6 MB payload limit (about 4.5 MB of file after base64). This direct flow avoids that limit and keeps large uploads off the function entirely. See [Storage — Direct upload](/instancez/build/storage/) for the full endpoint spec.
+Requests proxied through the function, including `supabase.storage.upload()`, are capped by Lambda's 6 MB payload limit (about 4.5 MB of file after base64). This direct flow avoids that limit and keeps large uploads off the function entirely. See [Storage — Direct upload](/build/storage/) for the full endpoint spec.
 
 ## Lambda configuration
 
@@ -72,7 +72,7 @@ Set these on the Lambda function:
 | `INSTANCEZ_CONFIG` | No | Config source; defaults to `instancez.yaml` in the working directory. Set to `s3://bucket/key` to load from S3 (see below). Use this only if you have no code functions — it ships the YAML but not function source. |
 | `INSTANCEZ_BUNDLE` | No | Use instead of `INSTANCEZ_CONFIG` when you have code functions. Points at an archive built by `inz bundle --output s3://bucket/key` that packages `instancez.yaml` and `functions/` together, so function source actually reaches the Lambda instance. |
 
-See [Environment Variables](/instancez/deploy/env-vars/) for the full reference.
+See [Environment Variables](/deploy/env-vars/) for the full reference.
 
 ## Realtime
 

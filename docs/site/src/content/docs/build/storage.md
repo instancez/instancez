@@ -43,9 +43,22 @@ storage:
 | `types` | list | Allowed MIME types. Wildcards supported (`image/*`). Omit to allow all types. |
 | `rls` | list | RLS policies on `storage.objects`. Same syntax as table RLS. |
 
-Buckets are managed exclusively through `instancez.yaml` — the migrator creates or updates them on boot.
+Buckets exist only in `instancez.yaml`. To add, change or delete a bucket, edit the file and deploy it. Deleting a bucket from the file does not delete its stored files.
 
-`storage.objects` is one table shared by every bucket, so a bucket's policies are scoped to `bucket_id` under the hood. A restrictive policy (`type: restrictive`, see [RLS](/instancez/build/rls/)) only narrows access within its own bucket — it never affects other buckets' rows.
+## Bucket operations
+
+| supabase-js call | Supported | Behavior |
+|---|---|---|
+| `listBuckets()` | Yes | Lists every bucket in `instancez.yaml` to any signed-in user or the secret key. |
+| `getBucket(id)` | Yes | Returns `id`, `name` and `public`. An unknown bucket is an error. |
+| `emptyBucket(id)` | Yes | Removes the objects the caller's `select` and `delete` policies allow. An unknown bucket is an error. |
+| `createBucket()` | No | Returns HTTP 400, code `not_supported`. Declare the bucket under `storage:`. |
+| `updateBucket()` | No | Returns HTTP 400, code `not_supported`. Change `public`, `max_size`, `types` or `rls` in the file. |
+| `deleteBucket()` | No | Returns HTTP 400, code `not_supported`. Remove the bucket from the file. |
+
+All six need a user token or the secret key. The publishable key alone is refused. `created_at` and `updated_at` in bucket responses are the time of the request, not when the bucket was added.
+
+`storage.objects` is one table shared by every bucket, so a bucket's policies are scoped to `bucket_id` under the hood. A restrictive policy (`type: restrictive`, see [RLS](/build/rls/)) only narrows access within its own bucket — it never affects other buckets' rows.
 
 ## Using from a Supabase client
 
@@ -256,6 +269,6 @@ These serverless-compatible `/storage/<bucket>` endpoints run as the calling use
 
 ## What's next
 
-- [RLS](/instancez/build/rls/) — write the policies that gate `storage.objects` access
-- [Functions](/instancez/build/functions/) — process uploads server-side with `ctx.serviceClient`
+- [RLS](/build/rls/) — write the policies that gate `storage.objects` access
+- [Functions](/build/functions/) — process uploads server-side with `ctx.serviceClient`
 
