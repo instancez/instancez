@@ -2660,6 +2660,19 @@ if (SECRET_KEY) {
 
 // --- Bucket admin ---
 
+await step('storage: supabase-js bucket writes are rejected (YAML-only)', async () => {
+  const storage = createClient(URL, SECRET_KEY, { auth: { persistSession: false, autoRefreshToken: false } }).storage
+  for (const [name, call] of [
+    ['createBucket', () => storage.createBucket('nope')],
+    ['updateBucket', () => storage.updateBucket('avatars', { public: false })],
+    ['deleteBucket', () => storage.deleteBucket('avatars')],
+  ]) {
+    const { error } = await call()
+    assert(error, `${name} must fail`)
+    assert(/instancez\.yaml/.test(error.message), `${name}: ${error.message}`)
+  }
+})
+
 await step('storage: listBuckets returns configured buckets', async () => {
   const resp = await fetch(`${URL}/storage/v1/bucket`, {
     headers: { Authorization: `Bearer ${accessToken}`, apikey: PUBLISHABLE_KEY },
