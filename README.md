@@ -4,22 +4,22 @@
 
 # instancez
 
-**An LLM-friendly, single-binary, drop-in replacement to Supabase.**
+**instancez is an open-source backend as a service (BaaS) for Postgres that works with supabase-js, self-hosted or managed on instancez Cloud.**
 
-Defined in one YAML file — self-hosted in seconds.
+A single-binary, drop-in replacement for Supabase, defined in one YAML file.
 
 [![CI](https://github.com/instancez/instancez/actions/workflows/ci.yml/badge.svg)](https://github.com/instancez/instancez/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/instancez/instancez)](https://github.com/instancez/instancez/releases)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-[Quick start](#quick-start) · [Docs](https://instancez.github.io) · [Roadmap](https://roadmap.instancez.ai/) · [Feature parity](#feature-parity)
+[Quick start](#quick-start) · [Docs](https://docs.instancez.ai) · [Roadmap](https://roadmap.instancez.ai/) · [Feature parity](#feature-parity)
 
 </div>
 
 ## Why instancez?
 
 - **One YAML file is the schema.** Edit `instancez.yaml` and instancez diffs it against the live database, applying just the delta migration, with no migration files to write or run by hand. Drops need `--allow-destructive` under `inz serve`.
-- **Compatible with Supabase clients** (`@supabase/supabase-js`, and others). Point your existing client at instancez and it works: auth, PostgREST-style REST, RPC, storage.
+- **Compatible with Supabase clients** (`@supabase/supabase-js`, and others). Point your existing client at instancez and it works: auth, PostgREST-style REST, RPC, storage, functions and [Realtime](https://docs.instancez.ai/build/realtime/).
 - **Runs anywhere.** One self-contained, portable binary — locally, in Docker, on a VM, or on AWS Lambda.
 - **LLM-friendly.** A simple, easy-to-understand YAML schema — tables, RLS, storage, RPC, functions — one file an LLM (or teammate) can read end to end.
 
@@ -200,7 +200,7 @@ Claude Code users can install it as a plugin instead:
 /plugin install instancez@instancez
 ```
 
-For any other agent, the skill is a single Markdown file: drop [`SKILL.md`](skills/instancez/SKILL.md) into your project and reference it from `AGENTS.md`. Details in the [Coding Agents docs](https://instancez.github.io/coding-agents/).
+For any other agent, the skill is a single Markdown file: drop [`SKILL.md`](skills/instancez/SKILL.md) into your project and reference it from `AGENTS.md`. Details in the [Coding Agents docs](https://docs.instancez.ai/coding-agents/).
 
 ## Hosting and Deployment
 
@@ -218,7 +218,7 @@ Secrets load automatically from `.production.env` if present, alongside the regu
 inz cloud deploy   # push instancez.yaml straight to a managed project
 ```
 
-Self-hosting also runs on [Docker](https://instancez.github.io/deploy/docker/), [Kubernetes](https://instancez.github.io/deploy/kubernetes/), [AWS Lambda](https://instancez.github.io/deploy/lambda/), or a [bare VM](https://instancez.github.io/deploy/self-hosted/). [More on deployment →](https://instancez.github.io/deploy/docker/)
+Self-hosting also runs on [Docker](https://docs.instancez.ai/deploy/docker/), [Kubernetes](https://docs.instancez.ai/deploy/kubernetes/), [AWS Lambda](https://docs.instancez.ai/deploy/lambda/), or a [bare VM](https://docs.instancez.ai/deploy/self-hosted/). [More on deployment →](https://docs.instancez.ai/deploy/docker/)
 
 ## Feature parity
 
@@ -230,7 +230,7 @@ Self-hosting also runs on [Docker](https://instancez.github.io/deploy/docker/), 
 | JavaScript functions | Yes (Node.js) | Yes (Deno) |
 | Storage (local or S3, RLS, signed URLs, image resize) | Yes (JPEG/PNG only, no WebP/AVIF) | Yes |
 | Row-Level Security (RLS) | Yes | Yes |
-| Realtime / websockets (changes, broadcast, presence) | Yes | Yes |
+| [Realtime](https://docs.instancez.ai/build/realtime/) (changes, broadcast, presence) | Yes, with [some differences](https://docs.instancez.ai/supabase-compatibility/#realtime). Lambda needs a separate `inz gateway`. | Yes |
 | Schema definition | One declarative YAML file | SQL migrations + dashboard |
 | Self-host footprint | One binary + Postgres | Multi-container stack |
 | OAuth providers built in | Google, GitHub, Apple | Many |
@@ -239,19 +239,19 @@ Self-hosting also runs on [Docker](https://instancez.github.io/deploy/docker/), 
 
 [`docs/examples/gearstore`](docs/examples/gearstore) is a full, runnable project: a React storefront talking to instancez over `@supabase/supabase-js`, exercising auth, RLS, and querying end to end. `docker compose up --build` gets you a working app with seeded data.
 
-The docs also walk through two smaller builds start to finish: an [ecommerce store](https://instancez.github.io/examples/ecommerce-store/) with Stripe Checkout, and a [file gallery](https://instancez.github.io/examples/file-gallery/) with direct-to-S3 uploads.
+The docs also walk through two smaller builds start to finish: an [ecommerce store](https://docs.instancez.ai/examples/ecommerce-store/) with Stripe Checkout, and a [file gallery](https://docs.instancez.ai/examples/file-gallery/) with direct-to-S3 uploads.
 
 ## Documentation
 
-Full docs live at **[instancez.github.io](https://instancez.github.io)**:
+Full docs live at **[docs.instancez.ai](https://docs.instancez.ai)**:
 
-- [Quick start](https://instancez.github.io/quick-start/)
-- [Tables and schema](https://instancez.github.io/build/schema/)
-- [Auth](https://instancez.github.io/build/auth/)
-- [RLS policies](https://instancez.github.io/build/rls/)
-- [Querying](https://instancez.github.io/build/querying/)
-- [Supabase SDK compatibility](https://instancez.github.io/supabase-compatibility/)
-- [Deploy](https://instancez.github.io/deploy/docker/)
+- [Quick start](https://docs.instancez.ai/quick-start/)
+- [Tables and schema](https://docs.instancez.ai/build/schema/)
+- [Auth](https://docs.instancez.ai/build/auth/)
+- [RLS policies](https://docs.instancez.ai/build/rls/)
+- [Querying](https://docs.instancez.ai/build/querying/)
+- [Supabase SDK compatibility](https://docs.instancez.ai/supabase-compatibility/)
+- [Deploy](https://docs.instancez.ai/deploy/docker/)
 
 ## Contributing
 

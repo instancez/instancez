@@ -264,7 +264,7 @@ inz bundle --output s3://bucket/app.tar.gz        # config + functions + vendore
 inz serve --bundle s3://bucket/app.tar.gz --migrate --watch
 ```
 
-Or `inz cloud deploy` for a managed project (shows a diff and asks before writing; `--yes` for CI). Production secrets load from `.production.env`. Full deploy docs: https://instancez.github.io/deploy/docker/
+Or `inz cloud deploy` for a managed project (shows a diff and asks before writing; `--yes` for CI). Production secrets load from `.production.env`. Full deploy docs: https://docs.instancez.ai/deploy/docker/
 
 ## Checklist before you finish
 
@@ -274,4 +274,4 @@ Or `inz cloud deploy` for a managed project (shows a diff and asks before writin
 - Secrets are `${INSTANCEZ_ENV_*}` references, never literals committed to the YAML.
 - Postgres stored procedures live under `rpc:`, JavaScript under `functions:`.
 
-This file covers the common paths. For anything deeper (query operators, OAuth setup, MFA, image resizing, Kubernetes/Lambda deploys), read the docs at https://instancez.github.io/ or run `inz <command> --help`.
+This file covers the common paths. For anything deeper (query operators, OAuth setup, MFA, image resizing, Kubernetes/Lambda deploys), read the docs at https://docs.instancez.ai/ or run `inz <command> --help`.
