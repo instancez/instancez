@@ -121,7 +121,7 @@ You can also manage Cloud projects and sites from Claude through the [MCP connec
 
 ## Realtime
 
-On instancez Cloud the platform runs the gateway for you. Declare `realtime: true` on tables and `realtime.policies` in `instancez.yaml` and deploy as usual. Availability is rolling out, so check your project before you depend on it.
+On instancez Cloud the platform runs the gateway for you. Declare `realtime: true` on tables and `realtime.policies` in `instancez.yaml` and deploy as usual.
 
 ## Check status
 
