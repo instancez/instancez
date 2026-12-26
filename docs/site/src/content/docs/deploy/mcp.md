@@ -39,6 +39,8 @@ Then run `/mcp` inside Claude Code and authenticate.
 
 To pin an organization, use `https://my.instancez.ai/mcp?org_id=<id>` as the URL.
 
+For a walkthrough with an example config, see [a backend with MCP for Claude Code](https://instancez.ai/blog/backend-with-mcp-for-claude-code/).
+
 ## Tools
 
 Read-only tools do not change anything:

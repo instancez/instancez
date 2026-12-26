@@ -5,6 +5,8 @@ description: Which Supabase client SDK features instancez supports.
 
 instancez implements the Supabase wire protocol. Any official Supabase SDK works against it — with the gaps noted below.
 
+For how this compares with other backends, see [backends that work with supabase-js unchanged](https://instancez.ai/blog/supabase-js-compatible-backends/) and [Supabase alternatives](https://instancez.ai/blog/supabase-alternatives/).
+
 ## supabase-js feature matrix
 
 | Feature | Status | Notes |
