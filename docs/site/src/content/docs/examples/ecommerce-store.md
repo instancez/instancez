@@ -396,4 +396,4 @@ stripe listen --forward-to localhost:8080/functions/v1/stripe-webhook
 - Add a `fulfilled` step: a second function (or a dashboard action) that flips a `paid` order to `fulfilled` once it ships.
 - Handle `checkout.session.expired` to release abandoned `pending` orders.
 - Add an admin-only `insert`/`update` policy on `products` so a store owner can manage the catalog over the API.
-- See [Code Functions](/instancez/build/functions/) for the full `req` / `ctx` reference, including `req.rawBody`.
+- See [Code Functions](/build/functions/) for the full `req` / `ctx` reference, including `req.rawBody`.

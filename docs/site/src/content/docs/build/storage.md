@@ -45,7 +45,7 @@ storage:
 
 Buckets are managed exclusively through `instancez.yaml` — the migrator creates or updates them on boot.
 
-`storage.objects` is one table shared by every bucket, so a bucket's policies are scoped to `bucket_id` under the hood. A restrictive policy (`type: restrictive`, see [RLS](/instancez/build/rls/)) only narrows access within its own bucket — it never affects other buckets' rows.
+`storage.objects` is one table shared by every bucket, so a bucket's policies are scoped to `bucket_id` under the hood. A restrictive policy (`type: restrictive`, see [RLS](/build/rls/)) only narrows access within its own bucket — it never affects other buckets' rows.
 
 ## Using from a Supabase client
 
@@ -256,6 +256,6 @@ These serverless-compatible `/storage/<bucket>` endpoints run as the calling use
 
 ## What's next
 
-- [RLS](/instancez/build/rls/) — write the policies that gate `storage.objects` access
-- [Functions](/instancez/build/functions/) — process uploads server-side with `ctx.serviceClient`
+- [RLS](/build/rls/) — write the policies that gate `storage.objects` access
+- [Functions](/build/functions/) — process uploads server-side with `ctx.serviceClient`
 

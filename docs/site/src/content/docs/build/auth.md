@@ -192,7 +192,7 @@ rls:
     using: "auth.is_authenticated()"
 ```
 
-See [RLS Policies](/instancez/build/rls/) for the full policy reference.
+See [RLS Policies](/build/rls/) for the full policy reference.
 
 ## Managing users in the dashboard
 
@@ -207,6 +207,6 @@ All operations go through the Supabase-compatible `/auth/v1/admin/users` endpoin
 
 ## What's next
 
-- [RLS Policies](/instancez/build/rls/) — write access rules in SQL expressions
-- [Tables / Schema](/instancez/build/schema/) — declare tables and fields in YAML
-- [Storage](/instancez/build/storage/) — file uploads wired to the same JWT
+- [RLS Policies](/build/rls/) — write access rules in SQL expressions
+- [Tables / Schema](/build/schema/) — declare tables and fields in YAML
+- [Storage](/build/storage/) — file uploads wired to the same JWT

@@ -31,7 +31,7 @@ INSTANCEZ_SECRET_KEY=inz_secret_your-key
 
 Roles (`instancez_owner`, `authenticator`, `anon`, `authenticated`, `service_role`) are provisioned automatically by instancez on first startup.
 
-See [Environment Variables](/instancez/deploy/env-vars/) for the full list of available variables.
+See [Environment Variables](/deploy/env-vars/) for the full list of available variables.
 
 ## Validate config
 

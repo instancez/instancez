@@ -56,7 +56,7 @@ PUBLISHABLE_KEY=inz_publishable_your-key
 SECRET_KEY=inz_secret_your-key
 ```
 
-See [Environment Variables](/instancez/deploy/env-vars/) for the full variable reference.
+See [Environment Variables](/deploy/env-vars/) for the full variable reference.
 
 Start everything:
 
@@ -106,7 +106,7 @@ On the `instancez` service set `INSTANCEZ_REALTIME_GATEWAY_URL: http://gateway:4
 | `ghcr.io/instancez/instancez:1.2.3-lambda` | Lambda-flavored image, also multi-arch |
 | `ghcr.io/instancez/instancez:dev-<sha7>` | Built from every push to `main`, not a release |
 
-There is no `latest` tag — always pin to a version. For AWS Lambda, see the [Lambda deployment guide](/instancez/deploy/lambda/) — Lambda requires a single-arch image from a private ECR registry, so the multi-arch `-lambda` tag above cannot be used directly.
+There is no `latest` tag — always pin to a version. For AWS Lambda, see the [Lambda deployment guide](/deploy/lambda/) — Lambda requires a single-arch image from a private ECR registry, so the multi-arch `-lambda` tag above cannot be used directly.
 
 ## Health checks
 

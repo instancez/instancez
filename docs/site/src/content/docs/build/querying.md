@@ -530,6 +530,6 @@ Database errors use PostgREST's status mapping. Not-null, check and invalid-inpu
 
 ## What's next
 
-- [RLS](/instancez/build/rls/) — control access to rows with row-level security policies
-- [Auth](/instancez/build/auth/) — configure authentication and JWT handling
-- [RPC reference](/instancez/api-reference/rpc/) — call Postgres functions over HTTP
+- [RLS](/build/rls/) — control access to rows with row-level security policies
+- [Auth](/build/auth/) — configure authentication and JWT handling
+- [RPC reference](/api-reference/rpc/) — call Postgres functions over HTTP
