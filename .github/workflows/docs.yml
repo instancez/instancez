@@ -46,6 +46,10 @@ jobs:
         env:
           DOCS_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
 
+      - name: Check SEO
+        run: npm run check
+        working-directory: docs/site
+
       - name: Publish to org pages repo
         uses: peaceiris/actions-gh-pages@v4
         with:
