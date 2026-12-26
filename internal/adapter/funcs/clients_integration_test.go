@@ -25,6 +25,7 @@ import (
 	"github.com/instancez/instancez/internal/cli"
 	"github.com/instancez/instancez/internal/domain"
 	"github.com/instancez/instancez/internal/testutil/dbboot"
+	"github.com/instancez/instancez/internal/testutil/nodedeps"
 )
 
 // TestInjectedClientsRLSAndEscalation proves the two injected data-access
@@ -345,9 +346,7 @@ func runFunctionsInvokeJS(t *testing.T, ctx context.Context, baseURL, publishabl
 	if err != nil {
 		t.Fatal(err)
 	}
-	install := exec.CommandContext(ctx, "npm", "ci", "--no-audit", "--no-fund", "--loglevel=error")
-	install.Dir, install.Stdout, install.Stderr = dir, os.Stderr, os.Stderr
-	if err := install.Run(); err != nil {
+	if err := nodedeps.Ensure(ctx, dir); err != nil {
 		t.Fatalf("npm ci: %v", err)
 	}
 	cmd := exec.CommandContext(ctx, "node", "functions.mjs")

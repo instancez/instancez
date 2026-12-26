@@ -38,6 +38,7 @@ import (
 	"github.com/instancez/instancez/internal/cli"
 	"github.com/instancez/instancez/internal/domain"
 	"github.com/instancez/instancez/internal/testutil/dbboot"
+	"github.com/instancez/instancez/internal/testutil/nodedeps"
 )
 
 // fakeOAuthProvider stands in for an external identity provider (Google,
@@ -983,46 +984,15 @@ func runPasswordResetFlow(t *testing.T, baseURL, publishableKey string, emails *
 	}
 }
 
-// ensureHarnessDeps runs `npm ci` unless node_modules already holds the supabase-js version package.json pins.
+// ensureHarnessDeps returns the supabase-js harness directory with its dependencies installed.
 func ensureHarnessDeps(t *testing.T, ctx context.Context) string {
 	t.Helper()
 	dir, err := filepath.Abs("../../../test/integration/supabase-js")
 	if err != nil {
 		t.Fatalf("harness path: %v", err)
 	}
-	if harnessInstalledVersion(dir) != harnessPinnedVersion(t, dir) {
-		install := exec.CommandContext(ctx, "npm", "ci", "--no-audit", "--no-fund", "--loglevel=error")
-		install.Dir, install.Stdout, install.Stderr = dir, os.Stderr, os.Stderr
-		if err := install.Run(); err != nil {
-			t.Fatalf("npm ci: %v", err)
-		}
+	if err := nodedeps.Ensure(ctx, dir); err != nil {
+		t.Fatalf("npm ci: %v", err)
 	}
 	return dir
-}
-
-func harnessPinnedVersion(t *testing.T, dir string) string {
-	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(dir, "package.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var pkg struct {
-		Dependencies map[string]string `json:"dependencies"`
-	}
-	if err := json.Unmarshal(raw, &pkg); err != nil {
-		t.Fatal(err)
-	}
-	return pkg.Dependencies["@supabase/supabase-js"]
-}
-
-func harnessInstalledVersion(dir string) string {
-	raw, err := os.ReadFile(filepath.Join(dir, "node_modules", "@supabase", "supabase-js", "package.json"))
-	if err != nil {
-		return ""
-	}
-	var pkg struct {
-		Version string `json:"version"`
-	}
-	_ = json.Unmarshal(raw, &pkg)
-	return pkg.Version
 }
