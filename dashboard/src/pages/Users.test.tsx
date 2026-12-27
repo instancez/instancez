@@ -383,6 +383,6 @@ describe("UsersPage UX", () => {
     const row = await screen.findByText("alice@example.com");
     let el: Element | null = row;
     while (el && !/overflow:hidden/.test(ruleOf(el))) el = el.parentElement;
-    expect(fillOf(el!)).toBe("bg");
+    expect(fillOf(el)).toBe("bg");
   });
 });

@@ -41,6 +41,6 @@ describe("TableData", () => {
   it("fills the results panel", async () => {
     view(mk(vi.fn(async () => ({ columns: ["id"], rows: [[1]], row_count: 1 }))));
     const table = await screen.findByRole("table");
-    expect(fillOf(table.parentElement!)).toBe("bg");
+    expect(fillOf(table.parentElement)).toBe("bg");
   });
 });

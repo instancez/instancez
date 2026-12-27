@@ -81,6 +81,6 @@ describe("ObjectBrowser", () => {
     view({ listObjects: vi.fn(async () => page(["a.png"])) });
     let el: Element | null = await screen.findByRole("table");
     while (el && !/border-width:1px/.test(ruleOf(el))) el = el.parentElement;
-    expect(fillOf(el!)).toBe("bg");
+    expect(fillOf(el)).toBe("bg");
   });
 });

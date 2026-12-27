@@ -242,7 +242,7 @@ describe("TableDetail", () => {
     renderTableDetail(baseConfig, "todos");
     fireEvent.click(screen.getByRole("tab", { name: "Fields" }));
     const header = await screen.findByText("Required");
-    expect(fillOf(header.closest("table")!.parentElement!)).toBe("bg");
+    expect(fillOf(header.closest("table")?.parentElement ?? null)).toBe("bg");
   });
 
   it("renders column names on the Fields tab", async () => {
