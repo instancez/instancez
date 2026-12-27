@@ -324,6 +324,7 @@ describe("UsersPage UX", () => {
     const listUsers = vi.fn().mockRejectedValueOnce(new Error("boom")).mockResolvedValue({ users: [alice], total: 1 });
     renderUsersPage(makeBackend({ listUsers }));
     expect(await screen.findByRole("alert")).toHaveTextContent("boom");
+    expect(ruleOf(screen.getByRole("alert"))).toContain("color:var(--chakra-colors-red-700)");
     fireEvent.click(screen.getByRole("button", { name: /retry/i }));
     expect(await screen.findByText("alice@example.com")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
