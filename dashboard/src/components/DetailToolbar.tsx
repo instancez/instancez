@@ -40,7 +40,7 @@ export function DetailToolbar({ backLabel }: DetailToolbarProps) {
 export function DangerZone({ title, description, label, onDelete }: { title: string; description: string; label: string; onDelete: () => void }) {
   return (
     <Box mt="2" pb="8">
-      <HStack justify="space-between" gap="4" px="5" py="4" borderWidth="1px" borderColor="border.error" borderRadius="xl">
+      <HStack justify="space-between" gap="4" px="5" py="4" bg="bg" borderWidth="1px" borderColor="border.error" borderRadius="xl">
         <VStack align="start" gap="0.5">
           <Text fontSize="sm" fontWeight="semibold" color="fg">{title}</Text>
           <Text fontSize="xs" color="fg.muted">{description}</Text>

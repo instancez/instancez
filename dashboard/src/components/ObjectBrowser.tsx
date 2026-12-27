@@ -106,7 +106,7 @@ export function ObjectBrowser({ bucket }: { bucket: string }) {
       ) : loading && !data ? (
         <Text px="1" py="4" fontSize="sm" color="fg.muted">Loading…</Text>
       ) : data && (data.folders.length || data.objects.length) ? (
-        <Box borderWidth="1px" borderColor="border" borderRadius="xl">
+        <Box bg="bg" borderWidth="1px" borderColor="border" borderRadius="xl">
           <ObjectTable folders={data.folders} objects={data.objects} onOpenFolder={openFolder} onAction={(a, o) => void handleAction(a, o)} />
         </Box>
       ) : (

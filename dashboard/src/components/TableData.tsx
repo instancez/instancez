@@ -37,7 +37,7 @@ export function TableData({ name, primaryKey }: { name: string; primaryKey?: str
 
   return (
     <Box>
-      <Box overflow="auto" borderWidth="1px" borderColor="border" borderRadius="xl">
+      <Box overflow="auto" bg="bg" borderWidth="1px" borderColor="border" borderRadius="xl">
         <Box as="table" width="100%" fontFamily="mono" fontSize="xs" css={{ borderCollapse: "collapse" }}>
           <Box as="thead"><Box as="tr" bg="bg.subtle" color="fg.muted">
             {data.columns.map((c) => <Box as="th" key={c} textAlign="left" px="3" py="2" borderBottomWidth="1px" borderColor="border">{c}</Box>)}

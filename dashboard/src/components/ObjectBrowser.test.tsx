@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { screen, fireEvent, waitFor } from "@testing-library/react";
 import { renderWithChakra } from "../test/helpers";
+import { fillOf, ruleOf } from "../test/fill";
 import { ObjectBrowser } from "./ObjectBrowser";
 import { DialogProvider } from "./Dialog";
 import { BackendProvider } from "../console/BackendContext";
@@ -74,5 +75,12 @@ describe("ObjectBrowser", () => {
     await waitFor(() => expect(listObjects).toHaveBeenCalledTimes(3));
     expect(await screen.findByText("first.png")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /prev/i })).toBeDisabled();
+  });
+
+  it("fills the file list panel", async () => {
+    view({ listObjects: vi.fn(async () => page(["a.png"])) });
+    let el: Element | null = await screen.findByRole("table");
+    while (el && !/border-width:1px/.test(ruleOf(el))) el = el.parentElement;
+    expect(fillOf(el!)).toBe("bg");
   });
 });
