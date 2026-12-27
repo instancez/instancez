@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { screen, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { renderWithChakra } from "../test/helpers";
+import { fillOf, ruleOf } from "../test/fill";
 import { BackendProvider } from "../console/BackendContext";
 import { DialogProvider } from "../components/Dialog";
 import { UsersPage } from "./Users";
@@ -323,6 +324,7 @@ describe("UsersPage UX", () => {
     const listUsers = vi.fn().mockRejectedValueOnce(new Error("boom")).mockResolvedValue({ users: [alice], total: 1 });
     renderUsersPage(makeBackend({ listUsers }));
     expect(await screen.findByRole("alert")).toHaveTextContent("boom");
+    expect(ruleOf(screen.getByRole("alert"))).toContain("color:var(--chakra-colors-red-700)");
     fireEvent.click(screen.getByRole("button", { name: /retry/i }));
     expect(await screen.findByText("alice@example.com")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
@@ -375,5 +377,13 @@ describe("UsersPage UX", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "Cancel" }).at(-1)!);
     await waitFor(() => expect(screen.queryByText("Delete user?")).toBeNull());
     expect(deleteUser).not.toHaveBeenCalled();
+  });
+
+  it("fills the user list panel", async () => {
+    renderUsersPage(makeBackend({ listUsers: vi.fn().mockResolvedValue({ users: [alice], total: 1 }) }));
+    const row = await screen.findByText("alice@example.com");
+    let el: Element | null = row;
+    while (el && !/overflow:hidden/.test(ruleOf(el))) el = el.parentElement;
+    expect(fillOf(el)).toBe("bg");
   });
 });

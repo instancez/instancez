@@ -189,7 +189,7 @@ export function TableDetail() {
                 <Text fontSize="xs" color="fg.muted">RLS is off, so every client receives every row.</Text>
               )}
             </Box>
-            <Box overflowX="auto">
+            <Box overflowX="auto" bg="bg" borderWidth="1px" borderRadius="xl">
               <Box as="table" w="full" fontSize="sm">
                 <Box as="thead">
                   <Box as="tr" borderBottomWidth="1px">

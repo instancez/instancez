@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { screen, fireEvent, waitFor } from "@testing-library/react";
 import { renderWithChakra } from "../test/helpers";
+import { fillOf } from "../test/fill";
 import { TableData } from "./TableData";
 import { BackendProvider } from "../console/BackendContext";
 import { fullCapabilities, type ConsoleBackend } from "../console/backend";
@@ -35,5 +36,11 @@ describe("TableData", () => {
     expect(screen.getByRole("button", { name: /next/i })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: /prev/i }));
     await waitFor(() => expect(runQuery).toHaveBeenLastCalledWith(expect.stringContaining("OFFSET 0")));
+  });
+
+  it("fills the results panel", async () => {
+    view(mk(vi.fn(async () => ({ columns: ["id"], rows: [[1]], row_count: 1 }))));
+    const table = await screen.findByRole("table");
+    expect(fillOf(table.parentElement)).toBe("bg");
   });
 });

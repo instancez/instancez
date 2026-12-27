@@ -8,6 +8,7 @@ import type { SaveOptions } from "../hooks/useConfig";
 import { BackendProvider } from "../console/BackendContext";
 import { adminBackend } from "../console/adminBackend";
 import { renderWithChakra } from "../test/helpers";
+import { fillOf } from "../test/fill";
 import type { Config, ValidationError, Table } from "../lib/types";
 import type { ConsoleBackend } from "../console/backend";
 
@@ -237,6 +238,13 @@ describe("TableDetail foreign keys", () => {
 });
 
 describe("TableDetail", () => {
+  it("fills the fields table panel", async () => {
+    renderTableDetail(baseConfig, "todos");
+    fireEvent.click(screen.getByRole("tab", { name: "Fields" }));
+    const header = await screen.findByText("Required");
+    expect(fillOf(header.closest("table")?.parentElement ?? null)).toBe("bg");
+  });
+
   it("renders column names on the Fields tab", async () => {
     renderTableDetail(baseConfig, "todos");
     fireEvent.click(screen.getByRole("tab", { name: "Fields" }));

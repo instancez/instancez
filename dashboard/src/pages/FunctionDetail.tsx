@@ -320,7 +320,7 @@ export function FunctionDetail() {
             {codeError && (
               <Text fontSize="sm" color="fg.error" mb="2">{codeError}</Text>
             )}
-            <Box borderRadius="md" borderWidth="1px" borderColor="border" overflow="hidden">
+            <Box bg="bg" borderRadius="md" borderWidth="1px" borderColor="border" overflow="hidden">
               <CodeEditor
                 value={code}
                 onChange={(v) => { setCode(v); setCodeDirty(true); }}

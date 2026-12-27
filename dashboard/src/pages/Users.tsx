@@ -250,7 +250,7 @@ export function UsersPage() {
       </HStack>
 
       {loadError && (
-        <HStack role="alert" gap="3" mb="4" px="4" py="3" borderWidth="1px" borderColor="border.error" borderRadius="lg" fontSize="sm" color="fg.error">
+        <HStack role="alert" gap="3" mb="4" px="4" py="3" bg="bg.error" borderWidth="1px" borderColor="border.error" borderRadius="lg" fontSize="sm" color={{ base: "red.700", _dark: "fg.error" }}>
           <Box as={AlertCircle} boxSize="4" flexShrink="0" />
           <Text flex="1">{loadError}</Text>
           <Button variant="outline" size="sm" onClick={() => void load(page)}>
@@ -289,7 +289,7 @@ export function UsersPage() {
       )}
 
       {shown.length > 0 && (
-        <VStack gap="0" align="stretch" borderWidth="1px" borderRadius="xl" overflow="hidden">
+        <VStack gap="0" align="stretch" bg="bg" borderWidth="1px" borderRadius="xl" overflow="hidden">
           <HStack
             px="4"
             py="2"
