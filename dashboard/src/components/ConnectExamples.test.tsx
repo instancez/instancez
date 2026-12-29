@@ -70,11 +70,13 @@ describe("ClientSnippets", () => {
     expect(screen.getByRole("button", { name: "Copy Go install command" })).toBeInTheDocument();
   });
 
-  it("groups the languages in a four column segmented control", () => {
+  it("lays the languages in one row that wraps only when out of space", () => {
     renderWithChakra(<ClientSnippets url="https://api.test" table="todos" />);
     const group = screen.getByRole("group", { name: "Client library" });
-    expect(within(group).getAllByRole("button")).toHaveLength(CLIENT_LIBS.length);
-    expect(group).toHaveStyle({ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))" });
+    const buttons = within(group).getAllByRole("button");
+    expect(buttons).toHaveLength(CLIENT_LIBS.length);
+    expect(group).toHaveStyle({ display: "flex", flexWrap: "wrap" });
+    expect(buttons[0]).toHaveStyle({ flexGrow: "1", flexShrink: "0" });
   });
 
   it("falls back to an example table when given an empty one", () => {

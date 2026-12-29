@@ -169,9 +169,9 @@ export function ClientSnippets({ url, table, publishableKey }: { url: string; ta
       <Box
         role="group"
         aria-label="Client library"
-        display="grid"
-        gridTemplateColumns="repeat(4, minmax(0, 1fr))"
-        gap="1"
+        display="flex"
+        flexWrap="wrap"
+        gap="0.5"
         p="1"
         bg="bg.muted"
         borderWidth="1px"
@@ -183,7 +183,8 @@ export function ClientSnippets({ url, table, publishableKey }: { url: string; ta
             type="button"
             onClick={() => setActiveId(lib.id)}
             aria-pressed={lib.id === activeId}
-            px="2"
+            flex="1 0 auto"
+            px="1.5"
             py="1.5"
             borderRadius="lg"
             fontSize="xs"
