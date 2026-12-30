@@ -27,14 +27,14 @@ export function OriginList({ title, icon, description, values, onChange, isValid
                 aria-label={`${itemLabel} ${i + 1}`}
                 mono
                 value={value}
-                onChange={(e) => onChange(values.map((v, j) => (j === i ? e.target.value : v)))}
+                onChange={(e) => { onChange(values.map((v, j) => (j === i ? e.target.value : v))); }}
                 placeholder="https://app.example.com"
               />
               <IconButton
                 aria-label={`Remove ${itemLabel} ${i + 1}`}
                 size="sm"
                 variant="ghost"
-                onClick={() => onChange(values.filter((_, j) => j !== i))}
+                onClick={() => { onChange(values.filter((_, j) => j !== i)); }}
               >
                 <X size={16} />
               </IconButton>
@@ -49,7 +49,7 @@ export function OriginList({ title, icon, description, values, onChange, isValid
           gap="2"
           fontSize="sm"
           color="fg.muted"
-          onClick={() => onChange([...values, ""])}
+          onClick={() => { onChange([...values, ""]); }}
           _hover={{ color: "fg" }}
           alignSelf="start"
         >

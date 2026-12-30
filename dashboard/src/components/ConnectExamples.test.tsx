@@ -42,7 +42,7 @@ describe("ClientSnippets", () => {
     expect(CLIENT_LIBS.map((l) => l.label)).toEqual(["JS/TS", "Python", "cURL", "Dart", "Swift", "Kotlin", "Go"]);
   });
 
-  const curl = () => CLIENT_LIBS.find((l) => l.id === "curl")!;
+  const curl = () => CLIENT_LIBS.find((l) => l.id === "curl") as (typeof CLIENT_LIBS)[number];
 
   it("builds a curl request the shell can expand when there is no key", () => {
     const expected = `curl 'https://api.test/rest/v1/todos?select=*' \\\n  -H "apikey: $PUBLISHABLE_KEY"`;

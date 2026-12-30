@@ -461,7 +461,7 @@ describe("AuthPage CORS origins", () => {
       target: { value: "https://app.example.com" },
     });
     fireEvent.click(await screen.findByText("Save Changes"));
-    expect(save.mock.calls[0]![0].server.cors.origins).toEqual(["https://app.example.com"]);
+    expect(save.mock.calls[0]?.[0]?.server.cors.origins).toEqual(["https://app.example.com"]);
   });
 
   it("flags an invalid origin", () => {
@@ -486,7 +486,7 @@ describe("AuthPage CORS origins", () => {
     // redirect-URL editor's behavior.
     fireEvent.click(screen.getByText("Add origin"));
     fireEvent.click(await screen.findByText("Save Changes"));
-    expect(save.mock.calls[0]![0].server.cors.origins).toEqual(["https://acme.com"]);
+    expect(save.mock.calls[0]?.[0]?.server.cors.origins).toEqual(["https://acme.com"]);
   });
 
   it("hides the save bar when there are no pending changes", () => {
@@ -501,7 +501,7 @@ describe("AuthPage CORS origins", () => {
     fireEvent.click(screen.getByText("Add origin"));
     fireEvent.change(screen.getByLabelText("CORS origin 1"), { target: { value: "https://acme.com" } });
     fireEvent.click(await screen.findByText("Save Changes"));
-    expect(save.mock.calls[0]![0].server.cors.origins).toEqual(["https://acme.com"]);
+    expect(save.mock.calls[0]?.[0]?.server.cors.origins).toEqual(["https://acme.com"]);
   });
 
   it("saves origins without writing an auth block when auth was never configured", async () => {
@@ -510,8 +510,8 @@ describe("AuthPage CORS origins", () => {
     fireEvent.click(screen.getByText("Add origin"));
     fireEvent.change(screen.getByLabelText("CORS origin 1"), { target: { value: "*" } });
     fireEvent.click(await screen.findByText("Save Changes"));
-    expect(save.mock.calls[0]![0].auth).toBeNull();
-    expect(save.mock.calls[0]![0].server.cors.origins).toEqual(["*"]);
+    expect(save.mock.calls[0]?.[0]?.auth).toBeNull();
+    expect(save.mock.calls[0]?.[0]?.server.cors.origins).toEqual(["*"]);
   });
 
   it("leaves the server block alone when only auth changes", async () => {
@@ -519,7 +519,7 @@ describe("AuthPage CORS origins", () => {
     const { save } = renderAuth(config);
     fireEvent.click(screen.getByText("Add redirect URL"));
     fireEvent.click(await screen.findByText("Save Changes"));
-    expect(save.mock.calls[0]![0].server).toBe(config.server);
+    expect(save.mock.calls[0]?.[0]?.server).toBe(config.server);
   });
 });
 

@@ -135,9 +135,9 @@ export function TableDetail() {
       <DetailToolbar backLabel="Tables" />
       <Box pb="8">
         <DetailTabs
-          tabs={tabs.map((tab) => ({ value: tab, label: tab === "rls" ? "RLS" : tab[0]!.toUpperCase() + tab.slice(1) }))}
+          tabs={tabs.map((tab) => ({ value: tab, label: tab === "rls" ? "RLS" : tab.charAt(0).toUpperCase() + tab.slice(1) }))}
           value={activeTab}
-          onValueChange={(value) => setSearchParams({ tab: value }, { replace: true, state: location.state })}
+          onValueChange={(value) => { setSearchParams({ tab: value }, { replace: true, state: location.state }); }}
         >
           {/* Data Tab */}
           {!isNew && name && (

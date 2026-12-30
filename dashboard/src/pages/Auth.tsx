@@ -14,7 +14,7 @@ import { envRefName } from "../lib/envRef";
 import { isValidRedirectOrigin } from "../lib/redirectOrigin";
 import { isValidCorsOrigin } from "../lib/corsOrigin";
 import { jsonEqual } from "../lib/jsonEqual";
-import type { Auth } from "../lib/types";
+import type { Auth, Config } from "../lib/types";
 
 function GoogleIcon({ size = 16 }: { size?: number }) {
   return (
@@ -130,6 +130,11 @@ const DEFAULT_AUTH: Auth = {
   oauth: {},
 };
 
+// The backend sends null for an unset list.
+function savedOrigins(config: Config): string[] {
+  return (config.server.cors.origins as string[] | null) ?? [];
+}
+
 export function AuthPage() {
   const backend = useBackend();
   const { config, save, saving, saveErrors, dotenvWritable, oauthCallbackBase } = useConfig();
@@ -156,7 +161,7 @@ export function AuthPage() {
   useEffect(() => {
     if (config) {
       setAuth(structuredClone(config.auth ?? DEFAULT_AUTH));
-      setOrigins(config.server?.cors?.origins ?? []);
+      setOrigins(savedOrigins(config));
     }
   }, [config]);
 
@@ -264,7 +269,7 @@ export function AuthPage() {
 
   // Dirty is derived, not a sticky flag: undoing an edit hides the save bar.
   const authDirty = !jsonEqual(auth, config.auth ?? DEFAULT_AUTH);
-  const corsDirty = !jsonEqual(origins, config.server?.cors?.origins ?? []);
+  const corsDirty = !jsonEqual(origins, savedOrigins(config));
   const dirty = authDirty || corsDirty || Object.values(pendingDotenv).some((v) => v !== "");
 
   return (
@@ -362,8 +367,8 @@ export function AuthPage() {
               title="Redirect URLs"
               icon={Link2}
               description="External origins your app can redirect to after OAuth and email flows. The server's own origin is always allowed."
-              values={auth.redirect_urls ?? []}
-              onChange={(redirect_urls) => updateAuth((a) => ({ ...a, redirect_urls }))}
+              values={(auth.redirect_urls as string[] | null) ?? []}
+              onChange={(redirect_urls) => { updateAuth((a) => ({ ...a, redirect_urls })); }}
               isValid={isValidRedirectOrigin}
               error="Enter an absolute http(s) origin, e.g. https://app.example.com"
               itemLabel="Redirect URL"

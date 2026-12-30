@@ -63,7 +63,7 @@ describe("consoleRoutes", () => {
 
 describe("old project route", () => {
   it("redirects to Auth", () => {
-    const project = consoleRoutes().find((r) => r.path === "project")!;
-    expect((project.children![0]!.element as { props: { to: string } }).props.to).toBe("/auth");
+    const project = consoleRoutes().find((r) => r.path === "project");
+    expect((project?.children?.[0]?.element as { props: { to: string } }).props.to).toBe("/auth");
   });
 });

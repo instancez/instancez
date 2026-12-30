@@ -205,7 +205,7 @@ realtime:
 - Only writes through `inz serve` emit events. `psql` writes do not.
 - No policy means private joins are denied. Public channels work without any config.
 - From SQL, use `realtime.send(payload jsonb, event, topic, private)` or `realtime.send_binary(...)` in `rpc` bodies.
-- Defaults: `max_payload` 3000KB, 100 messages per second on REST, 200 connections, 100 channels per socket.
+- Defaults: `max_payload` 3000KB, 100 messages per second on REST, 200 connections, 100 channels per socket. An operator's `INSTANCEZ_REALTIME_CAP_*` value replaces a default the YAML leaves out.
 - `INSTANCEZ_REALTIME_ENABLED=false` turns it off. A separate `inz gateway` is only for serverless or many sockets.
 
 ## RPC (SQL functions)
