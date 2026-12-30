@@ -5,6 +5,7 @@ import { Plus, Trash2, GripVertical, ListTree, ShieldAlert, ShieldCheck } from "
 import { useConfig } from "../hooks/useConfig";
 import { jsonEqual } from "../lib/jsonEqual";
 import { useDialog } from "../components/Dialog";
+import { DetailTabs } from "../components/DetailTabs";
 import { DetailToolbar } from "../components/DetailToolbar";
 import { SaveBar } from "../components/SaveBar";
 import { EmptyState } from "../components/EmptyState";
@@ -133,32 +134,11 @@ export function TableDetail() {
     <Box pb="20">
       <DetailToolbar backLabel="Tables" />
       <Box pb="8">
-        <Tabs.Root
+        <DetailTabs
+          tabs={tabs.map((tab) => ({ value: tab, label: tab === "rls" ? "RLS" : tab[0]!.toUpperCase() + tab.slice(1) }))}
           value={activeTab}
-          onValueChange={(e) => setSearchParams({ tab: e.value }, { replace: true, state: location.state })}
-          lazyMount
-          unmountOnExit
+          onValueChange={(value) => setSearchParams({ tab: value }, { replace: true, state: location.state })}
         >
-          <Tabs.List borderBottomWidth="1px" mb="6" gap="1">
-            {tabs.map((tab) => (
-              <Tabs.Trigger
-                key={tab}
-                value={tab}
-                fontSize="sm"
-                fontWeight="medium"
-                color="fg.muted"
-                px="4"
-                py="2"
-                cursor="pointer"
-                _selected={{ color: "accent", borderBottomWidth: "2px", borderColor: "accent" } as any}
-                _hover={{ color: "fg" }}
-                mb="-1px"
-              >
-                {tab === "rls" ? "RLS" : tab[0]!.toUpperCase() + tab.slice(1)}
-              </Tabs.Trigger>
-            ))}
-          </Tabs.List>
-
           {/* Data Tab */}
           {!isNew && name && (
             <Tabs.Content value="data">
@@ -385,8 +365,7 @@ export function TableDetail() {
               {canWriteConfig && policyCount > 0 && addPolicyButton}
             </VStack>
           </Tabs.Content>
-
-        </Tabs.Root>
+        </DetailTabs>
       </Box>
 
       {canWriteConfig && (

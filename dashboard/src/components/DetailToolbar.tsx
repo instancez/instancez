@@ -23,6 +23,7 @@ export function DetailToolbar({ backLabel }: DetailToolbarProps) {
         fontSize="sm"
         fontWeight="medium"
         borderWidth="1px"
+        bg="bg"
         color="fg.muted"
         _hover={{ color: "fg", bg: "bg.subtle" }}
         transition="colors"

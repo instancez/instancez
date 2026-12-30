@@ -6,6 +6,7 @@ import { useConfig } from "../hooks/useConfig";
 import { jsonEqual } from "../lib/jsonEqual";
 import { useDialog } from "../components/Dialog";
 import { ListSkeleton } from "../components/Skeletons";
+import { DetailTabs } from "../components/DetailTabs";
 import { DetailToolbar, DangerZone } from "../components/DetailToolbar";
 import { SaveBar } from "../components/SaveBar";
 import { TagInput } from "../components/TagInput";
@@ -72,31 +73,15 @@ export function StorageDetail() {
     <Box pb="20">
       <DetailToolbar backLabel="Storage" />
       <Box pb="8">
-        <Tabs.Root defaultValue="objects" lazyMount unmountOnExit>
-          <Tabs.List borderBottomWidth="1px" mb="6" gap="1">
-            {["Objects", "Settings"].map((tab) => (
-              <Tabs.Trigger
-                key={tab}
-                value={tab.toLowerCase()}
-                fontSize="sm"
-                fontWeight="medium"
-                color="fg.muted"
-                px="4"
-                py="2"
-                cursor="pointer"
-                _selected={{ color: "accent", borderBottomWidth: "2px", borderColor: "accent" }}
-                _hover={{ color: "fg" }}
-                mb="-1px"
-              >
-                {tab}
-              </Tabs.Trigger>
-            ))}
-          </Tabs.List>
+        <DetailTabs
+          tabs={[{ value: "objects", label: "Objects" }, { value: "settings", label: "Settings" }]}
+          defaultValue="objects"
+        >
           <Tabs.Content value="objects">
             <ObjectBrowser key={name} bucket={name} />
           </Tabs.Content>
           <Tabs.Content value="settings">
-      <VStack pb="8" gap="6" align="stretch">
+      <VStack gap="6" align="stretch">
             <Section
               title="Bucket Settings"
               icon={Settings2}
@@ -180,7 +165,7 @@ export function StorageDetail() {
             </Section>
           </VStack>
           </Tabs.Content>
-        </Tabs.Root>
+        </DetailTabs>
       </Box>
 
       {canWriteConfig && (
