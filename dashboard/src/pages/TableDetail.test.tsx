@@ -472,3 +472,12 @@ describe("TableDetail realtime toggle", async () => {
     expect(screen.queryByText(/RLS is off, so every client/)).not.toBeInTheDocument();
   });
 });
+
+describe("TableDetail layout", () => {
+  it.each(["Fields", "Indexes", "RLS"])("keeps the %s tab on the card", async (label) => {
+    renderTableDetail({ ...baseConfig, tables: { todos: { fields: [{ name: "id", type: "bigserial", primary_key: true }] } } } as unknown as Config, "todos");
+    fireEvent.click(screen.getByRole("tab", { name: label }));
+    const card = screen.getByTestId("detail-tabs");
+    await waitFor(() => expect(card.contains(screen.getByRole("tabpanel", { name: label }))).toBe(true));
+  });
+});

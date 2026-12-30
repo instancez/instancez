@@ -124,7 +124,7 @@ export function RpcDetail() {
   return (
     <Box pb="20">
       <DetailToolbar backLabel="Database Functions" />
-      <VStack pb="8" gap="6" maxW="3xl" mx="auto" align="stretch">
+      <VStack pb="8" gap="6" align="stretch">
         <Section
           title="Definition"
           icon={FileCode2}
@@ -311,7 +311,7 @@ export function RpcDetail() {
 
       </VStack>
 
-      <Box maxW="3xl" mx="auto">
+      <Box>
         <DangerZone
           title="Delete this function"
           description="Removes the function and its /rest/v1/rpc endpoint."

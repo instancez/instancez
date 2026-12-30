@@ -260,7 +260,7 @@ Fixed limits:
 - Each socket may send 100 broadcasts per second, with a burst of 1000. Extra frames wait their turn. With more than 2000 frames queued, the socket is closed.
 - Replay returns at most 100 messages.
 
-Operators can lower these for the whole deployment with `INSTANCEZ_REALTIME_CAP_MAX_CONNECTIONS`, `..._MESSAGES_PER_SECOND`, `..._MAX_PAYLOAD` and `..._CHANNELS_PER_CONNECTION`. The effective limit is the smaller of the YAML value and the cap. See [Environment variables](/deploy/env-vars/#realtime-serve).
+Operators can set ceilings for the whole deployment with `INSTANCEZ_REALTIME_CAP_MAX_CONNECTIONS`, `..._MESSAGES_PER_SECOND`, `..._MAX_PAYLOAD` and `..._CHANNELS_PER_CONNECTION`. A limit set in the YAML applies up to the cap. A limit the YAML leaves out takes the cap, or the default above when there is no cap. See [Environment variables](/deploy/env-vars/#realtime-serve).
 
 ## Deploying with a gateway
 

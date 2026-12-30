@@ -431,6 +431,15 @@ func TestConnectCapsClamp(t *testing.T) {
 	}
 }
 
+func TestConnectCapAboveDefaultApplies(t *testing.T) {
+	f := newFix(t)
+	f.e.s.d.Caps = realtime.Caps{MaxConnections: 1000, MessagesPerSecond: 500}
+	res := f.event(realtime.Event{V: 1, Kind: "connect", APIKey: testPK})
+	if res.Limits.MaxConnections != 1000 || res.Limits.MessagesPerSecond != 500 {
+		t.Fatalf("unset YAML limits must take the cap: %+v", res.Limits)
+	}
+}
+
 func TestEventRejectsBadInput(t *testing.T) {
 	f := newFix(t)
 	for name, ev := range map[string]realtime.Event{

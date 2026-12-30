@@ -21,6 +21,8 @@ export {
 export { DiffViewer } from "../components/DiffViewer";
 export { ConfirmSaveDialog } from "../components/ConfirmSaveDialog";
 export { VarRow } from "../components/VarRow";
+export { PageContainer } from "../components/PageContainer";
+export { PageHeader } from "../components/PageHeader";
 export { ListSkeleton } from "../components/Skeletons";
 export { SaveBarDockContext } from "../components/saveBarDock";
 export { DotGridBackground, DotGridSurface } from "../components/DotGridBackground";

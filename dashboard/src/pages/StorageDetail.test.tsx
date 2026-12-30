@@ -95,3 +95,12 @@ describe("StorageDetail delete", () => {
     expect(save.mock.calls[0]![0].storage).not.toHaveProperty("avatars");
   });
 });
+
+describe("StorageDetail layout", () => {
+  it("shows the tabs and their content on one card", () => {
+    renderStorageDetail({ storage: { avatars: { max_size: "5MB", types: [], public: false, rls: [] } } } as unknown as Config, "avatars");
+    const card = screen.getByTestId("detail-tabs");
+    expect(card.contains(screen.getByRole("tablist"))).toBe(true);
+    expect(card.contains(screen.getByRole("tabpanel"))).toBe(true);
+  });
+});

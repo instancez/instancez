@@ -276,7 +276,7 @@ realtime:
 | `realtime.policies[].with_check` | `string` | | Required for `insert`. |
 | `realtime.policies[].type` | `string` | `permissive` | `permissive` or `restrictive`. |
 
-Operators can lower the limits with `INSTANCEZ_REALTIME_CAP_*` variables. The `realtime` schema is reserved.
+Operators can set ceilings with `INSTANCEZ_REALTIME_CAP_*` variables. A limit you leave out takes the ceiling when one is set. The `realtime` schema is reserved.
 
 ## storage
 

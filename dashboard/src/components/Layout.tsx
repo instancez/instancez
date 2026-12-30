@@ -6,6 +6,7 @@ import { Navbar } from "./Navbar";
 import { DotGridBackground } from "./DotGridBackground";
 import { Sidebar } from "./Sidebar";
 import { PageHeader } from "./PageHeader";
+import { PageContainer } from "./PageContainer";
 import { Button, SurfaceProvider } from "./ui";
 import { ListSkeleton } from "./Skeletons";
 import { DriftBanner } from "./DriftBanner";
@@ -110,14 +111,14 @@ function Shell() {
                   inside it render as gray insets, and their children flip
                   back to surface, so every box contrasts with its parent. */}
               <SurfaceProvider depth={1}>
-                {/* The shell owns the title and the horizontal gutter; pages are
+                {/* The shell owns the title, width and gutter; pages are
                     chrome-free bare content panes. */}
-                <ShellHeader />
-                <Box px="8">
+                <PageContainer>
+                  <ShellHeader />
                   <Suspense fallback={<PageLoader />}>
                     <Outlet />
                   </Suspense>
-                </Box>
+                </PageContainer>
               </SurfaceProvider>
             </Box>
             <div ref={setDockNode} style={{ flexShrink: 0 }} />

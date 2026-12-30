@@ -26,20 +26,31 @@ func CapsFromEnv(getenv func(string) string) (Caps, error) {
 	return c, nil
 }
 
-// Effective returns min(YAML limit, cap) and whether any cap lowered a value.
-func Effective(l domain.EffectiveLimits, c Caps) (Limits, bool) {
+// Effective takes the YAML value up to the cap, else the cap, else the default.
+func Effective(r *domain.Realtime, c Caps) (Limits, bool) {
+	var set domain.RealtimeLimits
+	if r != nil {
+		set = r.Limits
+	}
+	d := r.EffectiveLimits()
 	clamped := false
-	clamp := func(v, cap int) int {
-		if cap > 0 && v > cap {
+	pick := func(v, limit int, explicit bool) int {
+		switch {
+		case limit <= 0:
+			return v
+		case !explicit:
+			return limit
+		case v > limit:
 			clamped = true
-			return cap
+			return limit
 		}
 		return v
 	}
+	positive := func(p *int) bool { return p != nil && *p > 0 }
 	return Limits{
-		MaxConnections:        clamp(l.MaxConnections, c.MaxConnections),
-		MessagesPerSecond:     clamp(l.MessagesPerSecond, c.MessagesPerSecond),
-		MaxPayload:            clamp(l.MaxPayloadBytes, c.MaxPayload),
-		ChannelsPerConnection: clamp(l.ChannelsPerConnection, c.ChannelsPerConnection),
+		MaxConnections:        pick(d.MaxConnections, c.MaxConnections, positive(set.MaxConnections)),
+		MessagesPerSecond:     pick(d.MessagesPerSecond, c.MessagesPerSecond, positive(set.MessagesPerSecond)),
+		MaxPayload:            pick(d.MaxPayloadBytes, c.MaxPayload, set.MaxPayload != nil && domain.ParseSizeBytes(*set.MaxPayload) > 0),
+		ChannelsPerConnection: pick(d.ChannelsPerConnection, c.ChannelsPerConnection, positive(set.ChannelsPerConnection)),
 	}, clamped
 }

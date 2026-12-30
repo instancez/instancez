@@ -4,6 +4,11 @@ All notable changes to instancez are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Changed
+
+- Dashboard: every page shares one column width and header. Table and bucket tabs sit on a card. `@instancez/console` exports `PageContainer` and `PageHeader`. CORS origins moved from the Project page to Auth.
+- Realtime: a limit the YAML leaves out now takes the operator's `INSTANCEZ_REALTIME_CAP_*` value when one is set, instead of the built-in default.
+
 ## [0.0.21] - 2026-12-21
 
 ### Added

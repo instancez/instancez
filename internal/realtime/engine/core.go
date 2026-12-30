@@ -84,6 +84,6 @@ func (c *core) realtimeConfig() *domain.Realtime {
 }
 
 func (c *core) limits() realtime.Limits {
-	l, _ := realtime.Effective(c.realtimeConfig().EffectiveLimits(), c.d.Caps)
+	l, _ := realtime.Effective(c.realtimeConfig(), c.d.Caps)
 	return l
 }

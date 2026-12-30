@@ -1,8 +1,9 @@
 import { useState, useEffect, useCallback } from "react";
-import { KeySquare, Mails, Plug2, UserPlus, Link2, Plus, X } from "lucide-react";
+import { KeySquare, Mails, Plug2, UserPlus, Link2, Globe } from "lucide-react";
 import { Box, Grid, HStack, IconButton, Text, VStack } from "@chakra-ui/react";
 import { useConfig } from "../hooks/useConfig";
 import { SaveBar } from "../components/SaveBar";
+import { OriginList } from "../components/OriginList";
 import { CodeEditor } from "../components/CodeEditor";
 import { Toggle } from "../components/Toggle";
 import { Button, Field, Input, Panel, Section } from "../components/ui";
@@ -11,8 +12,9 @@ import { CopyButton } from "../components/CopyButton";
 import { useBackend } from "../console/BackendContext";
 import { envRefName } from "../lib/envRef";
 import { isValidRedirectOrigin } from "../lib/redirectOrigin";
+import { isValidCorsOrigin } from "../lib/corsOrigin";
 import { jsonEqual } from "../lib/jsonEqual";
-import type { Auth } from "../lib/types";
+import type { Auth, Config } from "../lib/types";
 
 function GoogleIcon({ size = 16 }: { size?: number }) {
   return (
@@ -128,6 +130,11 @@ const DEFAULT_AUTH: Auth = {
   oauth: {},
 };
 
+// The backend sends null for an unset list.
+function savedOrigins(config: Config): string[] {
+  return (config.server.cors.origins as string[] | null) ?? [];
+}
+
 export function AuthPage() {
   const backend = useBackend();
   const { config, save, saving, saveErrors, dotenvWritable, oauthCallbackBase } = useConfig();
@@ -135,6 +142,7 @@ export function AuthPage() {
   const canWriteSecrets = backend.capabilities.canWriteSecrets && dotenvWritable;
   const showEnvName = backend.capabilities.showsEnvVarNames;
   const [auth, setAuth] = useState<Auth | null>(null);
+  const [origins, setOrigins] = useState<string[]>([]);
   const [envVarStatus, setEnvVarStatus] = useState<Record<string, { set: boolean; tail?: string }>>({});
   const [pendingDotenv, setPendingDotenv] = useState<Record<string, string>>({});
 
@@ -153,6 +161,7 @@ export function AuthPage() {
   useEffect(() => {
     if (config) {
       setAuth(structuredClone(config.auth ?? DEFAULT_AUTH));
+      setOrigins(savedOrigins(config));
     }
   }, [config]);
 
@@ -177,7 +186,13 @@ export function AuthPage() {
       ...auth,
       redirect_urls: auth.redirect_urls.map((u) => u.trim()).filter(Boolean),
     };
-    const updated = { ...config, auth: cleanedAuth };
+    const updated = {
+      ...config,
+      auth: authDirty ? cleanedAuth : config.auth,
+      server: corsDirty
+        ? { ...config.server, cors: { origins: origins.map((o) => o.trim()).filter(Boolean) } }
+        : config.server,
+    };
     const staged = Object.entries(pendingDotenv).filter(([, v]) => v !== "");
     const ok = await save(updated, {
       dotenvChanges: staged.map(([name, value]) => ({
@@ -250,35 +265,16 @@ export function AuthPage() {
     });
   }
 
-  function setRedirectUrl(index: number, value: string) {
-    updateAuth((a) => {
-      const urls = [...(a.redirect_urls ?? [])];
-      urls[index] = value;
-      return { ...a, redirect_urls: urls };
-    });
-  }
-
-  function addRedirectUrl() {
-    updateAuth((a) => ({ ...a, redirect_urls: [...(a.redirect_urls ?? []), ""] }));
-  }
-
-  function removeRedirectUrl(index: number) {
-    updateAuth((a) => ({
-      ...a,
-      redirect_urls: (a.redirect_urls ?? []).filter((_, i) => i !== index),
-    }));
-  }
-
   if (!config) return null;
 
   // Dirty is derived, not a sticky flag: undoing an edit hides the save bar.
-  const dirty =
-    !jsonEqual(auth, config.auth ?? DEFAULT_AUTH) ||
-    Object.values(pendingDotenv).some((v) => v !== "");
+  const authDirty = !jsonEqual(auth, config.auth ?? DEFAULT_AUTH);
+  const corsDirty = !jsonEqual(origins, savedOrigins(config));
+  const dirty = authDirty || corsDirty || Object.values(pendingDotenv).some((v) => v !== "");
 
   return (
     <Box pb="20">
-      <VStack pb="8" gap="6" maxW="3xl" mx="auto" align="stretch">
+      <VStack pb="8" gap="6" align="stretch">
         {auth && (
           <>
             <Box>
@@ -367,55 +363,29 @@ export function AuthPage() {
             </Section>
             </Box>
 
-            <Box>
-            <Section title="Redirect URLs" icon={Link2}>
-              <VStack gap="3" align="stretch">
-                <Text fontSize="xs" color="fg.muted">
-                  External origins your app can redirect to after OAuth and email flows. The server's own origin is always allowed.
-                </Text>
-                {(auth.redirect_urls ?? []).map((url, i) => {
-                  const invalid = url.trim() !== "" && !isValidRedirectOrigin(url.trim());
-                  return (
-                    <VStack key={i} gap="1" align="stretch">
-                      <HStack gap="2">
-                        <Input
-                          aria-label={`Redirect URL ${i + 1}`}
-                          value={url}
-                          onChange={(e) => setRedirectUrl(i, e.target.value)}
-                          placeholder="https://app.example.com"
-                        />
-                        <IconButton
-                          aria-label={`Remove redirect URL ${i + 1}`}
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => removeRedirectUrl(i)}
-                        >
-                          <X size={16} />
-                        </IconButton>
-                      </HStack>
-                      {invalid && (
-                        <Text fontSize="xs" color="fg.error">
-                          Enter an absolute http(s) origin, e.g. https://app.example.com
-                        </Text>
-                      )}
-                    </VStack>
-                  );
-                })}
-                <HStack
-                  as="button"
-                  gap="2"
-                  fontSize="sm"
-                  color="fg.muted"
-                  onClick={addRedirectUrl}
-                  _hover={{ color: "fg" }}
-                  alignSelf="start"
-                >
-                  <Plus size={16} />
-                  <Text>Add redirect URL</Text>
-                </HStack>
-              </VStack>
-            </Section>
-            </Box>
+            <OriginList
+              title="Redirect URLs"
+              icon={Link2}
+              description="External origins your app can redirect to after OAuth and email flows. The server's own origin is always allowed."
+              values={(auth.redirect_urls as string[] | null) ?? []}
+              onChange={(redirect_urls) => { updateAuth((a) => ({ ...a, redirect_urls })); }}
+              isValid={isValidRedirectOrigin}
+              error="Enter an absolute http(s) origin, e.g. https://app.example.com"
+              itemLabel="Redirect URL"
+              addLabel="Add redirect URL"
+            />
+
+            <OriginList
+              title="CORS Origins"
+              icon={Globe}
+              description="Browser origins allowed to read this app's API responses. Empty means no browser origin is allowed in production (server-to-server calls are unaffected). Use * to allow any origin."
+              values={origins}
+              onChange={setOrigins}
+              isValid={isValidCorsOrigin}
+              error="Enter an absolute http(s) origin (e.g. https://app.example.com) or *"
+              itemLabel="CORS origin"
+              addLabel="Add origin"
+            />
 
             <Box>
             <Section title="Email Templates" icon={Mails}>

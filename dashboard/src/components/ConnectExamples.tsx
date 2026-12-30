@@ -6,6 +6,7 @@ import { python } from "@codemirror/legacy-modes/mode/python";
 import { dart, kotlin } from "@codemirror/legacy-modes/mode/clike";
 import { swift } from "@codemirror/legacy-modes/mode/swift";
 import { go } from "@codemirror/legacy-modes/mode/go";
+import { shell } from "@codemirror/legacy-modes/mode/shell";
 import { Cable } from "lucide-react";
 import { Alert, Box, HStack, Text, chakra } from "@chakra-ui/react";
 import { Section, useSurfaceBg } from "./ui";
@@ -15,7 +16,7 @@ import { useApiBaseUrl } from "../console/BackendContext";
 interface ClientLib {
   id: string;
   label: string;
-  install: string;
+  install?: string;
   /** False when the install line isn't a shell command (Gradle). */
   shell?: boolean;
   language: StreamLanguage<unknown>;
@@ -53,6 +54,13 @@ supabase = create_client(
 )
 
 response = supabase.table("${table}").select("*").execute()`,
+  },
+  {
+    id: "curl",
+    label: "cURL",
+    language: StreamLanguage.define(shell),
+    snippet: (url, table, key) => `curl '${url.replace(/\/+$/, "")}/rest/v1/${table}?select=*' \\
+  -H ${key ? `'apikey: ${key}'` : `"apikey: $PUBLISHABLE_KEY"`}`,
   },
   {
     id: "dart",
@@ -154,39 +162,53 @@ export function ClientSnippets({ url, table, publishableKey }: { url: string; ta
   const bg = useSurfaceBg();
   const [activeId, setActiveId] = useState(CLIENT_LIBS[0]!.id);
   const active = CLIENT_LIBS.find((lib) => lib.id === activeId)!;
-  const code = active.snippet(url, table, publishableKey);
+  const code = active.snippet(url, table || "todos", publishableKey);
 
   return (
     <>
-      <HStack gap="1.5" flexWrap="wrap">
+      <Box
+        role="group"
+        aria-label="Client library"
+        display="flex"
+        flexWrap="wrap"
+        gap="0.5"
+        p="1"
+        bg="bg.muted"
+        borderWidth="1px"
+        borderRadius="xl"
+      >
         {CLIENT_LIBS.map((lib) => (
           <chakra.button
             key={lib.id}
             type="button"
             onClick={() => setActiveId(lib.id)}
             aria-pressed={lib.id === activeId}
-            px="3"
+            flex="1 0 auto"
+            px="1.5"
             py="1.5"
             borderRadius="lg"
             fontSize="xs"
-            fontWeight="medium"
+            fontWeight={lib.id === activeId ? "bold" : "medium"}
             transition="colors"
             cursor="pointer"
-            bg={lib.id === activeId ? "fg" : "transparent"}
-            color={lib.id === activeId ? "bg" : "fg.muted"}
-            _hover={lib.id === activeId ? undefined : { color: "fg", bg: "bg.subtle" }}
+            bg={lib.id === activeId ? { base: "bg.panel", _dark: "bg.emphasized" } : "transparent"}
+            boxShadow={lib.id === activeId ? "sm" : undefined}
+            color={lib.id === activeId ? "fg" : "fg.muted"}
+            _hover={lib.id === activeId ? undefined : { color: "fg" }}
           >
             {lib.label}
           </chakra.button>
         ))}
-      </HStack>
+      </Box>
       <Box bg={bg} borderRadius="xl" borderWidth="1px" overflow="hidden">
-        <HStack gap="2" px="4" py="2" borderBottomWidth="1px">
-          <Box as="code" minW="0" flex="1" whiteSpace="pre-wrap" overflowWrap="anywhere" fontSize="11px" fontFamily="mono" color="fg.muted">
-            {active.shell === false ? active.install : `$ ${active.install}`}
-          </Box>
-          <CopyButton value={active.install} label={`${active.label} install command`} />
-        </HStack>
+        {active.install && (
+          <HStack gap="2" px="4" py="2" borderBottomWidth="1px">
+            <Box as="code" minW="0" flex="1" whiteSpace="pre-wrap" overflowWrap="anywhere" fontSize="11px" fontFamily="mono" color="fg.muted">
+              {active.shell === false ? active.install : `$ ${active.install}`}
+            </Box>
+            <CopyButton value={active.install} label={`${active.label} install command`} />
+          </HStack>
+        )}
         <HStack alignItems="start" gap="2" px="4" py="3">
           <Box
             as="pre"
