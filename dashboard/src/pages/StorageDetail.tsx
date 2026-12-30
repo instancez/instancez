@@ -96,7 +96,7 @@ export function StorageDetail() {
             <ObjectBrowser key={name} bucket={name} />
           </Tabs.Content>
           <Tabs.Content value="settings">
-      <VStack pb="8" gap="6" maxW="2xl" align="stretch">
+      <VStack pb="8" gap="6" align="stretch">
             <Section
               title="Bucket Settings"
               icon={Settings2}

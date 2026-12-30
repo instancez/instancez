@@ -138,10 +138,10 @@ Read by `inz serve` and `inz dev`. See [Realtime](/build/realtime/) for how the 
 | `INSTANCEZ_REALTIME_GATEWAY_SECRET` | — | This project's secret for gateway calls. For a remote gateway, print it with `inz gateway secret --host <host>`. With several serve replicas and in-process gateways, set the same value on every replica. |
 | `INSTANCEZ_REALTIME_GATEWAY_SECRET_PREVIOUS` | — | Previous secret, still accepted while you rotate. |
 | `INSTANCEZ_REALTIME_ADVERTISE_URL` | `http://<first non-loopback IP>:<port>` | URL other replicas use to reach this replica's in-process gateway. Set it when replicas cannot reach each other on that address. |
-| `INSTANCEZ_REALTIME_CAP_MAX_CONNECTIONS` | unset | Ceiling on `realtime.limits.max_connections`. |
-| `INSTANCEZ_REALTIME_CAP_MESSAGES_PER_SECOND` | unset | Ceiling on `realtime.limits.messages_per_second`. |
-| `INSTANCEZ_REALTIME_CAP_MAX_PAYLOAD` | unset | Ceiling on `realtime.limits.max_payload`, in bytes. |
-| `INSTANCEZ_REALTIME_CAP_CHANNELS_PER_CONNECTION` | unset | Ceiling on `realtime.limits.channels_per_connection`. |
+| `INSTANCEZ_REALTIME_CAP_MAX_CONNECTIONS` | unset | Ceiling on `realtime.limits.max_connections`, and its value when the YAML leaves it out. |
+| `INSTANCEZ_REALTIME_CAP_MESSAGES_PER_SECOND` | unset | Ceiling on `realtime.limits.messages_per_second`, and its value when the YAML leaves it out. |
+| `INSTANCEZ_REALTIME_CAP_MAX_PAYLOAD` | unset | Ceiling on `realtime.limits.max_payload`, in bytes, and its value when the YAML leaves it out. |
+| `INSTANCEZ_REALTIME_CAP_CHANNELS_PER_CONNECTION` | unset | Ceiling on `realtime.limits.channels_per_connection`, and its value when the YAML leaves it out. |
 | `INSTANCEZ_REALTIME_DB_POOL_MAX` | `8` | Most database connections realtime holds per serve replica, on its own pool. Minimum 1. The pool opens on first use. |
 | `INSTANCEZ_REALTIME_DISPATCH_MODE` | `async` (`sync` on Lambda) | `async` delivers changes after the HTTP response. `sync` delivers before it. Lowercase only. |
 | `INSTANCEZ_REALTIME_DISPATCH_QUEUE` | `4096` | Most change batches waiting for delivery per replica. Minimum 1. |

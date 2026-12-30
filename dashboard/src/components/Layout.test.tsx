@@ -56,6 +56,13 @@ describe("Layout (shell owns titles)", () => {
     await waitFor(() => expect(screen.getByText("todos")).toBeInTheDocument());
   });
 
+  it("puts the title and the page inside the shared page column", async () => {
+    renderAt("/tables");
+    const column = await screen.findByTestId("page-container");
+    expect(column).toContainElement(screen.getByRole("heading", { name: "Tables", level: 1 }));
+    await waitFor(() => expect(column).toContainElement(screen.getByText("todos")));
+  });
+
   it("renders no shell title for Overview (null handle), page owns its heading", async () => {
     renderAt("/");
     // No <h1> shell title — Overview supplies its own in-content heading.

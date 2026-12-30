@@ -189,7 +189,7 @@ export function FunctionDetail() {
   return (
     <Box pb="20">
       <DetailToolbar backLabel="Code Functions" />
-      <VStack pb="8" gap="6" maxW="3xl" mx="auto" align="stretch">
+      <VStack pb="8" gap="6" align="stretch">
         <Section
           title="Runtime"
           icon={Settings2}
@@ -333,7 +333,7 @@ export function FunctionDetail() {
       </VStack>
 
       {!isNew && canWriteConfig && (
-        <Box maxW="3xl" mx="auto">
+        <Box>
           <DangerZone
             title="Delete this function"
             description="Removes the config entry; the .js file stays on disk."

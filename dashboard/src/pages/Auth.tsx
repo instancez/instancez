@@ -278,7 +278,7 @@ export function AuthPage() {
 
   return (
     <Box pb="20">
-      <VStack pb="8" gap="6" maxW="3xl" mx="auto" align="stretch">
+      <VStack pb="8" gap="6" align="stretch">
         {auth && (
           <>
             <Box>
