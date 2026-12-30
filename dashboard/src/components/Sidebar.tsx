@@ -10,7 +10,6 @@ import {
   Code2,
   Database,
   Plug,
-  Globe,
   Terminal,
   ShieldAlert,
 } from "lucide-react";
@@ -50,10 +49,6 @@ export const SECTIONS: { title: string; items: NavItem[] }[] = [
   {
     title: "Integrations",
     items: [{ to: "/providers", icon: Plug, label: "Providers" }],
-  },
-  {
-    title: "Manage",
-    items: [{ to: "/project", icon: Globe, label: "Project" }],
   },
 ];
 

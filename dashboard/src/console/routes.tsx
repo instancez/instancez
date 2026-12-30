@@ -1,5 +1,5 @@
 import { lazy } from "react";
-import type { RouteObject } from "react-router-dom";
+import { Navigate, type RouteObject } from "react-router-dom";
 
 // The area index pages are tiny config-backed lists with no heavy deps, so we
 // import them statically rather than splitting each into its own chunk. A
@@ -30,7 +30,6 @@ const RpcDetail = lazy(() => import("../pages/RpcDetail").then(m => ({ default: 
 const FunctionDetail = lazy(() => import("../pages/FunctionDetail").then(m => ({ default: m.FunctionDetail })));
 const ProvidersPage = lazy(() => import("../pages/Providers").then(m => ({ default: m.ProvidersPage })));
 const UsersPage = lazy(() => import("../pages/Users").then(m => ({ default: m.UsersPage })));
-const ProjectPage = lazy(() => import("../pages/Project").then(m => ({ default: m.ProjectPage })));
 const SecurityPage = lazy(() => import("../pages/Security").then(m => ({ default: m.SecurityPage })));
 const SqlEditor = lazy(() => import("../pages/SqlEditor").then((m) => ({ default: m.SqlEditor })));
 
@@ -78,8 +77,9 @@ export const usersRoutes = (): RouteObject[] => [
   },
 ];
 
+// CORS moved to Auth, and hosts still mounting the old page land there.
 export const projectRoutes = (): RouteObject[] => [
-  { index: true, element: <ProjectPage />, handle: { title: "Project" } satisfies ConsoleRouteHandle },
+  { index: true, element: <Navigate to="/auth" replace />, handle: { title: "Auth" } satisfies ConsoleRouteHandle },
 ];
 
 export const sqlRoutes = (): RouteObject[] => [

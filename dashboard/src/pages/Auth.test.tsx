@@ -388,7 +388,7 @@ describe("AuthPage", () => {
     const config = makeConfig();
     config.auth!.redirect_urls = ["https://a.example.com", "https://b.example.com"];
     const { save } = renderAuth(config);
-    await userEvent.click(screen.getByRole("button", { name: "Remove redirect URL 1" }));
+    await userEvent.click(screen.getByRole("button", { name: /remove redirect url 1/i }));
     await userEvent.click(screen.getByRole("button", { name: /save changes/i }));
     expect(save.mock.calls[0]![0].auth.redirect_urls).toEqual(["https://b.example.com"]);
   });
@@ -435,3 +435,91 @@ describe("AuthPage header", () => {
     expect(screen.queryByText("Off")).toBeNull();
   });
 });
+
+const withOrigins = (origins: string[]): Config => {
+  const config = makeConfig();
+  return { ...config, server: { ...config.server, cors: { origins } } };
+};
+
+describe("AuthPage CORS origins", () => {
+  it("sits right after Redirect URLs", () => {
+    renderAuth(makeConfig());
+    const after = (a: string, b: string) => screen.getByText(a).compareDocumentPosition(screen.getByText(b)) & Node.DOCUMENT_POSITION_FOLLOWING;
+    expect(after("Redirect URLs", "CORS Origins")).toBeTruthy();
+    expect(after("CORS Origins", "Email Templates")).toBeTruthy();
+  });
+
+  it("shows existing CORS origins", () => {
+    renderAuth(withOrigins(["https://acme.com"]));
+    expect(screen.getByDisplayValue("https://acme.com")).toBeInTheDocument();
+  });
+
+  it("adds an origin and saves the cleaned list", async () => {
+    const { save } = renderAuth(withOrigins([]));
+    fireEvent.click(screen.getByText("Add origin"));
+    fireEvent.change(screen.getByLabelText("CORS origin 1"), {
+      target: { value: "https://app.example.com" },
+    });
+    fireEvent.click(await screen.findByText("Save Changes"));
+    expect(save.mock.calls[0]![0].server.cors.origins).toEqual(["https://app.example.com"]);
+  });
+
+  it("flags an invalid origin", () => {
+    renderAuth(withOrigins([]));
+    fireEvent.click(screen.getByText("Add origin"));
+    fireEvent.change(screen.getByLabelText("CORS origin 1"), {
+      target: { value: "not-a-url" },
+    });
+    expect(screen.getByText(/Enter an absolute http\(s\) origin/)).toBeInTheDocument();
+  });
+
+  it("removes an origin from the list", () => {
+    renderAuth(withOrigins(["https://acme.com", "https://app.acme.com"]));
+    fireEvent.click(screen.getByLabelText("Remove CORS origin 1"));
+    expect(screen.queryByDisplayValue("https://acme.com")).not.toBeInTheDocument();
+    expect(screen.getByDisplayValue("https://app.acme.com")).toBeInTheDocument();
+  });
+
+  it("drops a blank added row on save instead of persisting an empty entry", async () => {
+    const { save } = renderAuth(withOrigins(["https://acme.com"]));
+    // Adding a row (even unfilled) surfaces the save bar, matching the
+    // redirect-URL editor's behavior.
+    fireEvent.click(screen.getByText("Add origin"));
+    fireEvent.click(await screen.findByText("Save Changes"));
+    expect(save.mock.calls[0]![0].server.cors.origins).toEqual(["https://acme.com"]);
+  });
+
+  it("hides the save bar when there are no pending changes", () => {
+    renderAuth(withOrigins(["https://acme.com"]));
+    expect(screen.queryByText("Save Changes")).not.toBeInTheDocument();
+  });
+
+  it("renders and saves when the config has no CORS origins (null from an unset block)", async () => {
+    const config = withOrigins([]);
+    (config.server.cors as { origins: string[] | null }).origins = null;
+    const { save } = renderAuth(config);
+    fireEvent.click(screen.getByText("Add origin"));
+    fireEvent.change(screen.getByLabelText("CORS origin 1"), { target: { value: "https://acme.com" } });
+    fireEvent.click(await screen.findByText("Save Changes"));
+    expect(save.mock.calls[0]![0].server.cors.origins).toEqual(["https://acme.com"]);
+  });
+
+  it("saves origins without writing an auth block when auth was never configured", async () => {
+    const config = { ...withOrigins([]), auth: null };
+    const { save } = renderAuth(config);
+    fireEvent.click(screen.getByText("Add origin"));
+    fireEvent.change(screen.getByLabelText("CORS origin 1"), { target: { value: "*" } });
+    fireEvent.click(await screen.findByText("Save Changes"));
+    expect(save.mock.calls[0]![0].auth).toBeNull();
+    expect(save.mock.calls[0]![0].server.cors.origins).toEqual(["*"]);
+  });
+
+  it("leaves the server block alone when only auth changes", async () => {
+    const config = withOrigins(["https://acme.com"]);
+    const { save } = renderAuth(config);
+    fireEvent.click(screen.getByText("Add redirect URL"));
+    fireEvent.click(await screen.findByText("Save Changes"));
+    expect(save.mock.calls[0]![0].server).toBe(config.server);
+  });
+});
+
